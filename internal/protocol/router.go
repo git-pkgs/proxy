@@ -162,6 +162,16 @@ func Mount(r chi.Router, proxy *handler.Proxy, cfg *config.Config, baseURL strin
 	}
 }
 
+// URLPrefix is where MountURL serves the open /url/ cache.
+const URLPrefix = "/url"
+
+// MountURL serves the /url/ cache at URLPrefix. Like /generic/ it forwards
+// the path as the client escaped it, so it gets /generic/'s path checks.
+func MountURL(r chi.Router, h *handler.URLHandler) {
+	r.With(sandboxUpstreamContent, rejectDotSegments).
+		Mount(URLPrefix, http.StripPrefix(URLPrefix, h.Routes()))
+}
+
 // OSVPrefix is where MountOSV serves the OSV vulnerability API.
 const OSVPrefix = "/osv/v1"
 
@@ -258,7 +268,7 @@ func routeEcosystem(path string) string {
 }
 
 var metricNames = func() map[string]string {
-	names := map[string]string{"generic": "generic", "git": "git", "osv": "osv"}
+	names := map[string]string{"generic": "generic", "git": "git", "osv": "osv", "url": "url"}
 	for _, reg := range registries {
 		names[strings.TrimPrefix(reg.prefix, "/")] = reg.key
 	}

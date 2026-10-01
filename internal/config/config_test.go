@@ -1834,6 +1834,7 @@ func TestValidateCacheArtifactsDisabled(t *testing.T) {
 		{"with scanning", func(c *Config) { c.Scanning.Enabled = true }, "scanning.enabled"},
 		{"with direct_serve", func(c *Config) { c.Storage.DirectServe = true }, "storage.direct_serve"},
 		{"with mirror_api", func(c *Config) { c.MirrorAPI = true }, "mirror_api"},
+		{"with url_proxy", func(c *Config) { c.URLProxy.Enabled = true }, "url_proxy.enabled"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -2365,5 +2366,34 @@ func TestValidateRejectsNegativeTTLs(t *testing.T) {
 	cfg.Storage.DirectServeTTL = "-5m"
 	if err := cfg.Validate(); err == nil {
 		t.Error("Validate() accepted storage.direct_serve_ttl -5m")
+	}
+}
+
+func TestValidateDirectServePublicURL(t *testing.T) {
+	for _, bad := range []string{"bucket/prefix", "s3://bucket", "http://rgw/bucket?x=1", "http://rgw/bucket#f", "http://rgw/bucket?", "http://rgw/bucket#"} {
+		cfg := Default()
+		cfg.Storage.DirectServePublicURL = bad
+		if err := cfg.Validate(); err == nil {
+			t.Errorf("direct_serve_public_url %q: expected validation error", bad)
+		}
+	}
+	cfg := Default()
+	cfg.Storage.DirectServePublicURL = "http://bucket.internal:7480/goproxy/pkgproxy"
+	if err := cfg.Validate(); err != nil {
+		t.Errorf("valid direct_serve_public_url: %v", err)
+	}
+}
+
+func TestLoadFromEnvURLProxy(t *testing.T) {
+	t.Setenv("PROXY_URL_PROXY_ENABLED", "true")
+	t.Setenv("PROXY_URL_PROXY_DIRECT_SERVE", "true")
+	t.Setenv("PROXY_STORAGE_DIRECT_SERVE_PUBLIC_URL", "http://rgw:7480/b/p")
+	cfg := Default()
+	cfg.LoadFromEnv()
+	if !cfg.URLProxy.Enabled || !cfg.URLProxy.DirectServe {
+		t.Errorf("URLProxy = %+v", cfg.URLProxy)
+	}
+	if cfg.Storage.DirectServePublicURL != "http://rgw:7480/b/p" {
+		t.Errorf("DirectServePublicURL = %q", cfg.Storage.DirectServePublicURL)
 	}
 }

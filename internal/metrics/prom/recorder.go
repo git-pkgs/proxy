@@ -39,6 +39,9 @@ func (recorder) RecordStorageError(operation string, detail FailureDetail) {
 func (recorder) RecordIntegrityFailure(ecosystem string, detail FailureDetail) {
 	RecordIntegrityFailure(ecosystem, detail)
 }
+func (recorder) RecordMissingObject(ecosystem string) {
+	RecordMissingObject(ecosystem)
+}
 func (recorder) RecordArtifactServedUncached(ecosystem string, detail FailureDetail) {
 	RecordArtifactServedUncached(ecosystem, detail)
 }

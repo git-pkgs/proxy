@@ -245,6 +245,10 @@ type Config struct {
 	// Projects configures the project inventory (/api/projects).
 	Projects ProjectsConfig `json:"projects" yaml:"projects"`
 
+	// URLProxy configures the open /url/ route, which caches any public
+	// https URL as an immutable artifact. Disabled by default.
+	URLProxy URLProxyConfig `json:"url_proxy" yaml:"url_proxy"`
+
 	// Gradle configures Gradle HttpBuildCache behavior.
 	Gradle GradleConfig `json:"gradle" yaml:"gradle"`
 
@@ -637,9 +641,34 @@ type StorageConfig struct {
 	// mirror_api, which all depend on stored artifacts. Default: true.
 	CacheArtifacts bool `json:"cache_artifacts" yaml:"cache_artifacts"`
 
+	// DirectServePublicURL is the base URL under which the bucket serves
+	// stored objects anonymously, including any key prefix of the storage
+	// URL (e.g. "http://rgw:7480/bucket/prefix"). When set, redirects point
+	// at DirectServePublicURL/{storage path} instead of a presigned URL, so
+	// they never expire. The bucket must allow anonymous reads there.
+	DirectServePublicURL string `json:"direct_serve_public_url" yaml:"direct_serve_public_url"`
+
 	// Retention evicts cached artifacts that have not been accessed for a
 	// configured time, per ecosystem and per package.
 	Retention RetentionConfig `json:"retention" yaml:"retention"`
+}
+
+// URLProxyConfig configures the /url/ route.
+//
+// The route proxies any public https URL, so unlike upstream.generic it is an
+// open HTTP proxy for its clients: keep it on a network only trusted clients
+// reach. Fetched files are assumed immutable and cached in the artifact
+// cache, so a URL whose content changes keeps serving the first copy unless
+// the client passes the expected sha256.
+type URLProxyConfig struct {
+	// Enabled mounts the /url/ route.
+	Enabled bool `json:"enabled" yaml:"enabled"`
+
+	// DirectServe redirects GET requests to the stored object, using
+	// storage.direct_serve_public_url or, failing that, a presigned URL
+	// valid for storage.direct_serve_ttl. It applies to this route only,
+	// independently of storage.direct_serve.
+	DirectServe bool `json:"direct_serve" yaml:"direct_serve"`
 }
 
 // RetentionConfig configures age-based eviction of cached artifacts. An
@@ -1764,6 +1793,7 @@ func (c *Config) LoadFromEnv() {
 	setEnvString(&c.Storage.Retention.Default, "PROXY_STORAGE_RETENTION_DEFAULT")
 	setEnvString(&c.Storage.Retention.SweepInterval, "PROXY_STORAGE_RETENTION_SWEEP_INTERVAL")
 	setEnvString(&c.Storage.Retention.Metadata, "PROXY_STORAGE_RETENTION_METADATA")
+	setEnvString(&c.Storage.DirectServePublicURL, "PROXY_STORAGE_DIRECT_SERVE_PUBLIC_URL")
 	setEnvString(&c.Database.Driver, "PROXY_DATABASE_DRIVER")
 	setEnvString(&c.Database.Path, "PROXY_DATABASE_PATH")
 	setEnvString(&c.Database.URL, "PROXY_DATABASE_URL")
@@ -1826,6 +1856,8 @@ func (c *Config) LoadFromEnv() {
 	c.setEnvBool(&c.Projects.Enabled, "PROXY_PROJECTS_ENABLED")
 	setEnvString(&c.Projects.Token, "PROXY_PROJECTS_TOKEN")
 	setEnvString(&c.Projects.MaxAge, "PROXY_PROJECTS_MAX_AGE")
+	c.setEnvBool(&c.URLProxy.Enabled, "PROXY_URL_PROXY_ENABLED")
+	c.setEnvBool(&c.URLProxy.DirectServe, "PROXY_URL_PROXY_DIRECT_SERVE")
 	setEnvString(&c.MetadataTTL, "PROXY_METADATA_TTL")
 	setEnvString(&c.MetadataRefreshWait, "PROXY_METADATA_REFRESH_WAIT")
 	setEnvString(&c.MetadataStaleMaxAge, "PROXY_METADATA_STALE_MAX_AGE")
@@ -1857,6 +1889,28 @@ func validateAbsoluteURL(fieldName, value string) error {
 	u, err := url.Parse(value)
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return fmt.Errorf("invalid %s: must be an absolute URL", fieldName)
+	}
+	return nil
+}
+
+// validateHTTPURL is validateAbsoluteURL restricted to http and https, with no
+// query or fragment, for URLs that object paths are appended to.
+func validateHTTPURL(fieldName, value string) error {
+	u, err := url.Parse(value)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
+		strings.ContainsAny(value, "?#") {
+		return fmt.Errorf("invalid %s %q: must be an http or https URL without query or fragment", fieldName, value)
+	}
+	return nil
+}
+
+// validateURLProxy checks the /url/ route settings and the public object URL
+// its redirects use.
+func (c *Config) validateURLProxy() error {
+	if c.Storage.DirectServePublicURL != "" {
+		if err := validateHTTPURL("storage.direct_serve_public_url", c.Storage.DirectServePublicURL); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -1967,6 +2021,8 @@ func (c *Config) validateCacheArtifacts() error {
 		return fmt.Errorf("storage.cache_artifacts: false cannot be combined with mirror.refresh: mirrored artifacts would never be served")
 	case c.Hosted.Enabled:
 		return fmt.Errorf("storage.cache_artifacts: false cannot be combined with hosted.enabled: pushed packages would never be served")
+	case c.URLProxy.Enabled:
+		return fmt.Errorf("storage.cache_artifacts: false cannot be combined with url_proxy.enabled: /url/ serves only stored artifacts")
 	}
 	return nil
 }
@@ -1992,6 +2048,10 @@ func (c *Config) validateComponents() error {
 	}
 	if _, err := denylist.NewExemptions(c.Cooldown.ExemptEntries()); err != nil {
 		return fmt.Errorf("cooldown.exempt: %w", err)
+	}
+
+	if err := c.validateURLProxy(); err != nil {
+		return err
 	}
 
 	if err := c.validateUpstream(); err != nil {

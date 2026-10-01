@@ -1,6 +1,10 @@
 package handler
 
-import "time"
+import (
+	"time"
+
+	"github.com/git-pkgs/registries/fetch"
+)
 
 // WithCooldown creates a policy view sharing storage, fetches and rewrite space.
 // shortest is the shortest cooldown policy configures, and longest returns
@@ -18,7 +22,7 @@ func (p *Proxy) WithCooldown(policy CooldownPolicy, shortest time.Duration, long
 		GradleReadOnly: p.GradleReadOnly, HostedEnabled: p.HostedEnabled,
 		GradleMaxUploadSize: p.GradleMaxUploadSize, NPMFullMetadata: p.NPMFullMetadata,
 		ProbeArtifactHeaders: p.ProbeArtifactHeaders,
-		DirectServe:          p.DirectServe, DirectServeTTL: p.DirectServeTTL,
+		DirectServe:          p.DirectServe, DirectServeTTL: p.DirectServeTTL, DirectServePublicURL: p.DirectServePublicURL,
 		HTTPClient: p.HTTPClient,
 		RateLimits: p.RateLimits, HexSigning: p.HexSigning, HostedNPMScopes: p.HostedNPMScopes,
 		HostedComposerVendors: p.HostedComposerVendors, StreamArtifacts: p.StreamArtifacts,
@@ -28,6 +32,14 @@ func (p *Proxy) WithCooldown(policy CooldownPolicy, shortest time.Duration, long
 	if view.cooldownEnabled() {
 		view.shared.viewCooldown.Store(true)
 	}
+	return view
+}
+
+// WithFetcher creates a view, as WithCooldown does with p's own cooldown,
+// that fetches artifacts with fetcher instead of p's.
+func (p *Proxy) WithFetcher(fetcher fetch.FetcherInterface) *Proxy {
+	view := p.WithCooldown(p.Cooldown, p.ShortestCooldown, p.LongestCooldown)
+	view.Fetcher = fetcher
 	return view
 }
 

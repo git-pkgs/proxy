@@ -131,6 +131,7 @@ storage:
 | `storage.retention.sweep_interval` | `PROXY_STORAGE_RETENTION_SWEEP_INTERVAL` | - | How often expired artifacts are looked for (default: "10m", at least "1m") |
 | `storage.retention.keep_latest` | - | - | Keep this many of the newest cached versions of each package, or images of each repository, from eviction by age (default: 0); see [Retention](#retention) |
 | `storage.retention.metadata` | `PROXY_STORAGE_RETENTION_METADATA` | - | Delete the records of versions whose files were all evicted and that were not requested for this long (e.g. "90d"; default: off); see [Pruning metadata](#pruning-metadata) |
+| `storage.direct_serve_public_url` | `PROXY_STORAGE_DIRECT_SERVE_PUBLIC_URL` | - | Anonymous bucket URL for redirects instead of presigning (see [Open URL cache](#open-url-cache)) |
 
 `storage.max_size` counts cached artifacts and cached metadata documents (`cache_metadata`). When the total goes over the limit, the least recently served entries of either kind are evicted first; an evicted metadata document is fetched from upstream again on the next request for it. Pushed artifacts are not counted or evicted. An artifact replaced by a refetch stays in storage for at least an hour, or `storage.direct_serve_ttl` if longer, so requests already reading it can finish, and storage use can exceed the limit by what was replaced in that time.
 
@@ -153,7 +154,7 @@ storage:
 
 Every download is a fresh upstream fetch, and concurrent requests for the same artifact are not combined. Artifacts with a digest known up front (OCI blobs, Swift archives, Helm charts, PyPI files the JSON API lists) are verified while streaming: the response is sent chunked, and on a mismatch the connection is aborted before the response completes so the client never receives a tampered artifact as a good one. The same happens when the upstream connection fails mid-download.
 
-`cache_artifacts: false` cannot be combined with `scanning.enabled`, `storage.direct_serve`, `mirror_api`, `mirror.schedules` or `mirror.refresh`, which all need stored artifacts, and the `mirror` command refuses to run with it.
+`cache_artifacts: false` cannot be combined with `scanning.enabled`, `storage.direct_serve`, `mirror_api`, `mirror.schedules`, `mirror.refresh` or `url_proxy.enabled`, which all need stored artifacts, and the `mirror` command refuses to run with it.
 
 ### Retention
 
@@ -673,6 +674,68 @@ route.
 
 This is the cache behind [mise](https://mise.jdx.dev)'s aqua backend; see the
 mise section in the README for the client-side `url_replacements`.
+
+### Open URL cache
+
+`/generic/` only reaches configured upstreams. For build scripts that download
+pinned source tarballs from many, changing hosts, the `/url/` route caches any
+public https URL instead:
+
+```yaml
+url_proxy:
+  enabled: true        # PROXY_URL_PROXY_ENABLED
+  direct_serve: true   # PROXY_URL_PROXY_DIRECT_SERVE
+storage:
+  # Optional: where the bucket serves objects anonymously.
+  direct_serve_public_url: "http://rgw.example.com:7480/bucket/prefix"
+```
+
+`GET /url/{host}/{path}?{query}` fetches `https://{host}/{path}?{query}` and
+`GET /url/sha256/{hex}/{host}/{path}` also checks the download against that
+SHA-256. Every file is treated as immutable. It is fetched once, streamed into
+the artifact cache with no size limit (unlike the metadata cache), and served
+from there without revalidation, including while its host is down.
+
+- **Digest.** Pass the expected `sha256` whenever the client knows it. A download
+  that does not match is not cached and returns 502; when a cold GET is
+  streamed to the client as it downloads (`url_proxy.direct_serve` off, no
+  `Range` header) the status is already sent, so the response is cut off
+  instead and the client never gets a complete body. The digest is part of the
+  cache key: each pin of a URL is cached apart from the others and from the
+  unpinned URL, so a wrong pin costs only its own failed fetch and never evicts
+  a good copy, and builds pinning different bytes for one URL (an upstream
+  that regenerated an archive) each keep theirs. The price is that a pinned
+  and an unpinned request for the same URL are fetched and stored separately.
+  Without a digest, a URL whose content changes keeps serving the first copy
+  until it is evicted.
+- **Redirects.** With `url_proxy.direct_serve`, GET requests get a 302 to the stored
+  object, on a cache hit and right after a miss is stored, so the bytes never
+  pass through the proxy again. The target is
+  `storage.direct_serve_public_url/{storage path}` when that is set, otherwise
+  a presigned URL valid for `storage.direct_serve_ttl`. Backends that support
+  neither are streamed. HEAD is answered from the cache record and never
+  redirected. This setting is independent of `storage.direct_serve`, which
+  does not apply to `/url/`.
+- **Expired objects.** Before redirecting, the proxy checks that the object still
+  exists. A record whose object was removed behind its back, for example by a
+  bucket lifecycle rule, is refetched once. Such records are counted in
+  `proxy_cache_missing_objects_total`, for every ecosystem.
+- **Reachability.** Only https on port 443 is fetched. The upstream client refuses
+  loopback, private and link-local addresses on every redirect hop, whatever
+  `upstream.allow_private_hosts` and `upstream.allow_loopback` say: those
+  open internal hosts to configured upstreams, not to `/url/` clients. It
+  ignores `HTTPS_PROXY`, and never sends `upstream.auth` credentials.
+- **Limits.** Downloads are bounded like other artifact fetches: by
+  `artifact_timeout` for the upstream download, `write_timeout` for the whole
+  response, and `artifact_max_size`, and go through a per-host circuit
+  breaker. They honour and set the same rate-limit holds as other upstream
+  requests, so a host that answers 429 is held for every route.
+
+The route is still an open proxy for its clients. Anyone who can reach it can
+make the proxy download and store any public file, so expose it only to
+trusted networks and set `storage.max_size` and `artifact_max_size`. With
+`direct_serve`, a cold miss sends no bytes until the whole file is stored, so
+keep `artifact_timeout` below your ingress or load balancer's read timeout.
 
 `upstream.oci_default` sets the registry used by unprefixed `/v2` requests,
 while `upstream.oci` selects named registries through the `upstream/{name}/`

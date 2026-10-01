@@ -38,6 +38,7 @@ func (c *calls) RecordStorageError(op string, d FailureDetail) {
 func (c *calls) RecordIntegrityFailure(e string, d FailureDetail) {
 	c.add("IntegrityFailure", e, d.PURL)
 }
+func (c *calls) RecordMissingObject(e string) { c.add("MissingObject", e) }
 func (c *calls) RecordArtifactServedUncached(e string, d FailureDetail) {
 	c.add("ArtifactServedUncached", e, d.Filename)
 }
@@ -71,6 +72,7 @@ var recordings = []struct {
 	{func() { RecordStorageOperation("read", time.Minute) }, "StorageOperation[read 1m0s]"},
 	{func() { RecordStorageError("write", FailureDetail{Path: "p"}) }, "StorageError[write p]"},
 	{func() { RecordIntegrityFailure("npm", FailureDetail{PURL: "pkg:npm/a"}) }, "IntegrityFailure[npm pkg:npm/a]"},
+	{func() { RecordMissingObject("url") }, "MissingObject[url]"},
 	{func() { RecordArtifactServedUncached("npm", FailureDetail{Filename: "a.tgz"}) }, "ArtifactServedUncached[npm a.tgz]"},
 	{func() { RecordArtifactEvicted("lru", "git") }, "ArtifactEvicted[lru git]"},
 	{func() { RecordMetadataEvicted("npm") }, "MetadataEvicted[npm]"},
