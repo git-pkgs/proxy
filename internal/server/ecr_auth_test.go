@@ -5,8 +5,12 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -326,5 +330,156 @@ func TestAuthForURLRoutesECRType(t *testing.T) {
 	name, value = s.authForURL("https://registry-1.docker.io/v2/")
 	if name != "" || value != "" {
 		t.Fatalf("unmatched authForURL() = %q, %q; want empty", name, value)
+	}
+}
+
+// TestAuthForURLFetchesFromAWS checks against a fake AWS that ECR Public is
+// asked in us-east-1 and private ECR in its own region.
+func TestAuthForURLFetchesFromAWS(t *testing.T) {
+	var mu sync.Mutex
+	var scopes []string
+	aws := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Credential=AKID/20261130/us-east-1/ecr-public/aws4_request
+		_, cred, _ := strings.Cut(r.Header.Get("Authorization"), "Credential=")
+		parts := strings.Split(strings.Split(cred, ",")[0], "/")
+		if len(parts) < 4 {
+			http.Error(w, "unsigned", http.StatusForbidden)
+			return
+		}
+		scope := strings.Join(parts[2:4], "/")
+		mu.Lock()
+		scopes = append(scopes, scope)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/x-amz-json-1.1")
+		if parts[3] == "ecr-public" {
+			_, _ = io.WriteString(w, `{"authorizationData":{"authorizationToken":"cHVibGlj","expiresAt":4102444800}}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"authorizationData":[{"authorizationToken":"cHJpdmF0ZQ==","expiresAt":4102444800}]}`)
+	}))
+	t.Cleanup(aws.Close)
+	// Only the fake and these keys, whatever the developer's AWS setup.
+	none := filepath.Join(t.TempDir(), "none")
+	for k, v := range map[string]string{
+		"AWS_ENDPOINT_URL": aws.URL, "AWS_ACCESS_KEY_ID": "AKID", "AWS_SECRET_ACCESS_KEY": "secret",
+		"AWS_CONFIG_FILE": none, "AWS_SHARED_CREDENTIALS_FILE": none, "AWS_PROFILE": "",
+		"AWS_USE_FIPS_ENDPOINT": "", "AWS_USE_DUALSTACK_ENDPOINT": "", "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS": "",
+		"AWS_ENDPOINT_URL_ECR": "", "AWS_ENDPOINT_URL_ECR_PUBLIC": "",
+	} {
+		t.Setenv(k, v)
+	}
+
+	s := &Server{
+		ecr: testECRTokens(),
+		cfg: &config.Config{Upstream: config.UpstreamConfig{
+			Auth: map[string]config.AuthConfig{
+				"https://public.ecr.aws":                               {Type: "ecr", Region: "eu-west-1"}, // ignored
+				"https://123456789012.dkr.ecr.eu-west-1.amazonaws.com": {Type: "ecr"},
+				"https://111111111111.dkr.ecr.us-east-1.amazonaws.com": {Type: "ecr"},
+				// Must not get the ECR Public token.
+				"https://210987654321.dkr.ecr.us-east-1.amazonaws.com": {Type: "ecr", Region: "public"},
+			},
+		}},
+	}
+	// The registry takes the token as Bearer; /token/ takes it as Basic.
+	for u, want := range map[string]string{
+		"https://public.ecr.aws/v2/docker/library/alpine/manifests/3":               "Bearer cHVibGlj",
+		"https://public.ecr.aws/token/?scope=repository:docker/library/alpine:pull": "Basic cHVibGlj",
+		"https://111111111111.dkr.ecr.us-east-1.amazonaws.com/v2/repo/manifests/1":  "Basic cHJpdmF0ZQ==",
+		"https://123456789012.dkr.ecr.eu-west-1.amazonaws.com/v2/repo/manifests/1":  "Basic cHJpdmF0ZQ==",
+		"https://210987654321.dkr.ecr.us-east-1.amazonaws.com/v2/repo/manifests/1":  "Basic cHJpdmF0ZQ==",
+	} {
+		if _, value := s.authForURL(u); value != want {
+			t.Errorf("authForURL(%q) = %q, want %q", u, value, want)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	slices.Sort(scopes)
+	if want := []string{"eu-west-1/ecr", "public/ecr", "us-east-1/ecr", "us-east-1/ecr-public"}; !slices.Equal(scopes, want) {
+		t.Errorf("AWS scopes = %q, want %q", scopes, want)
+	}
+}
+
+func TestECRPublic(t *testing.T) {
+	tests := map[string]bool{
+		"https://public.ecr.aws/v2/repo":                               true,
+		"https://PUBLIC.ECR.AWS/token/":                                true,
+		"https://public.ecr.aws.example/v2/repo":                       false,
+		"https://x.public.ecr.aws/v2/repo":                             false,
+		"https://123456789012.dkr.ecr.us-east-1.amazonaws.com/v2/repo": false,
+		"://invalid": false,
+	}
+	for u, want := range tests {
+		if got := ecrPublic(u); got != want {
+			t.Errorf("ecrPublic(%q) = %v, want %v", u, got, want)
+		}
+	}
+}
+
+func TestECRPublicPull(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		challenge  bool
+		tokenCalls int32
+	}{
+		{"direct", false, 0},
+		{"after 401", true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Answer like public.ecr.aws.
+			var tokenCalls atomic.Int32
+			var challenged atomic.Bool
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				auth := r.Header.Get("Authorization")
+				if strings.HasPrefix(r.URL.Path, "/token/") {
+					tokenCalls.Add(1)
+					if auth != "Basic cHVibGlj" {
+						http.Error(w, "denied", http.StatusForbidden)
+						return
+					}
+					_, _ = io.WriteString(w, `{"token":"cHVibGlj"}`)
+					return
+				}
+				if tc.challenge && !challenged.Swap(true) {
+					w.Header().Set("WWW-Authenticate", `Bearer realm="https://public.ecr.aws/token/",service="public.ecr.aws",scope="aws"`)
+					http.Error(w, "unauthorized", http.StatusUnauthorized)
+					return
+				}
+				if auth != "Bearer cHVibGlj" {
+					http.Error(w, `{"errors":[{"code":"DENIED"}]}`, http.StatusBadRequest)
+					return
+				}
+				_, _ = io.WriteString(w, "{}")
+			}))
+			t.Cleanup(srv.Close)
+			e := testECRTokens()
+			e.public.getToken = func(context.Context, string) (string, time.Time, error) {
+				return "cHVibGlj", time.Now().Add(time.Hour), nil
+			}
+			s := &Server{ecr: e, cfg: &config.Config{Upstream: config.UpstreamConfig{
+				Auth: map[string]config.AuthConfig{"https://public.ecr.aws": {Type: "ecr"}},
+			}}}
+
+			// Send public.ecr.aws to the fake server.
+			base := srv.Client().Transport.(*http.Transport).Clone()
+			base.TLSClientConfig.ServerName = "example.com"
+			base.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+			}
+			client := &http.Client{Transport: httpclient.NewTransport(base, s.authForURL)}
+
+			resp, err := client.Get("https://public.ecr.aws/v2/docker/library/redis/manifests/7-alpine")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Errorf("status = %d, want 200", resp.StatusCode)
+			}
+			if got := tokenCalls.Load(); got != tc.tokenCalls {
+				t.Errorf("/token/ calls = %d, want %d", got, tc.tokenCalls)
+			}
+		})
 	}
 }
