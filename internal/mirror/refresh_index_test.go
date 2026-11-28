@@ -241,7 +241,7 @@ func TestRefreshRPMIndex(t *testing.T) {
 	idx.set(base+"/repodata/repomd.xml", repomdFor("repodata/aaaa-primary.xml.gz"))
 	idx.set(base+"/repodata/aaaa-primary.xml.gz", primary("10"))
 	clientFetchesCurl(t, m, "rpm", idx.URL+base+"/repodata/repomd.xml",
-		"rpm", "8.6.0-10.fc40", "curl-8.6.0-10.fc40.x86_64.rpm", idx.URL+base+"/Packages/c/curl-8.6.0-10.fc40.x86_64.rpm")
+		"rpm", "8.6.0-10.fc40", "updates/40/Everything/x86_64/Packages/c/curl-8.6.0-10.fc40.x86_64.rpm", idx.URL+base+"/Packages/c/curl-8.6.0-10.fc40.x86_64.rpm")
 
 	idx.set(base+"/repodata/repomd.xml", repomdFor("repodata/bbbb-primary.xml.gz"))
 	idx.set(base+"/repodata/bbbb-primary.xml.gz", primary("11"))
@@ -252,7 +252,8 @@ func TestRefreshRPMIndex(t *testing.T) {
 	if !slices.Equal(fetcher.fetched(), want) || progress.Completed != 1 {
 		t.Fatalf("progress = %+v, fetched %v; want %v", progress, fetcher.fetched(), want)
 	}
-	if names := cachedNames(t, m, "rpm", "curl-8.6.0-11.fc40.x86_64.rpm"); !slices.Equal(names, []string{"curl"}) {
+	// Cached where the RPM handler looks for it.
+	if names := cachedNames(t, m, "rpm", "updates/40/Everything/x86_64/Packages/c/curl-8.6.0-11.fc40.x86_64.rpm"); !slices.Equal(names, []string{"curl"}) {
 		t.Errorf("cached names = %v, want [curl]", names)
 	}
 }
