@@ -190,16 +190,34 @@ func (m *Mirror) newerIndexFiles(ix osIndex, base string, cached []cachedOSFile,
 		if older == nil {
 			continue
 		}
-		cacheFilename := path.Base(n.file.Path)
-		if dir := path.Dir(older.file.Filename); dir != "." {
-			cacheFilename = dir + "/" + cacheFilename
-		}
 		items = append(items, PackageVersion{
 			Ecosystem: ix.ecosystem, Name: n.name, Version: n.version,
-			fileURL: base + "/" + n.file.Path, cacheFilename: cacheFilename, digest: n.file.Digest,
+			fileURL: base + "/" + n.file.Path, cacheFilename: ix.cacheFilename(*older, n.file.Path), digest: n.file.Digest,
 		})
 	}
 	return items
+}
+
+// cacheFilename returns the name the handler caches the file at newPath
+// under, a path below the repository base, given an older file of the
+// package that is cached. A handler names a file by its path, behind what
+// names the repository, so the newer file takes the older one's name with
+// the path replaced.
+func (ix osIndex) cacheFilename(older cachedOSFile, newPath string) string {
+	if prefix, ok := strings.CutSuffix(older.file.Filename, older.rel); ok && (prefix == "" || strings.HasSuffix(prefix, "/")) {
+		return prefix + newPath
+	}
+	dir := path.Dir(older.file.Filename)
+	// A Debian package cached before they were named by path has only its
+	// file name behind the repository. The handler reads such a name just
+	// for the URL the file was fetched from, so it isn't given to new files.
+	if ix.ecosystem != "deb" {
+		newPath = path.Base(newPath)
+	}
+	if dir == "." {
+		return newPath
+	}
+	return dir + "/" + newPath
 }
 
 // confinedIndexPath reports whether an index entry's path is relative and

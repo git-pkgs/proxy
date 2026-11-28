@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/git-pkgs/proxy/internal/handler"
 )
 
 // indexServer serves repository index documents that a test can change.
@@ -150,7 +152,7 @@ func TestRefreshDebianIndex(t *testing.T) {
 	idx.set("/debian/dists/bookworm/InRelease", release)
 	idx.set("/debian/dists/bookworm/main/binary-amd64/Packages.gz", packages("7.88.1-10"))
 	clientFetchesCurl(t, m, "debian", idx.URL+"/debian/dists/bookworm/InRelease",
-		"deb", "7.88.1-10", "curl_7.88.1-10_amd64.deb", idx.URL+"/debian/pool/main/c/curl/curl_7.88.1-10_amd64.deb")
+		"deb", "7.88.1-10", "pool/main/c/curl/curl_7.88.1-10_amd64.deb", idx.URL+"/debian/pool/main/c/curl/curl_7.88.1-10_amd64.deb")
 
 	idx.set("/debian/dists/bookworm/main/binary-amd64/Packages.gz", packages("7.88.1-10+deb12u8"))
 	fetcher.reset()
@@ -162,8 +164,48 @@ func TestRefreshDebianIndex(t *testing.T) {
 	if !slices.Equal(fetcher.fetched(), want) || progress.Completed != 1 || progress.Failed != 0 {
 		t.Fatalf("progress = %+v, fetched %v; want %v", progress, fetcher.fetched(), want)
 	}
-	if names := cachedNames(t, m, "deb", "curl_7.88.1-10+deb12u8_amd64.deb"); !slices.Equal(names, []string{"curl"}) {
+	// Cached where the Debian handler looks for it.
+	if names := cachedNames(t, m, "deb", "pool/main/c/curl/curl_7.88.1-10+deb12u8_amd64.deb"); !slices.Equal(names, []string{"curl"}) {
 		t.Errorf("cached names = %v, want [curl]", names)
+	}
+}
+
+// The Debian handler reads a package by its path in the archive, behind the
+// name of a debian_repositories archive, so that is where a refresh has to
+// cache a newer file, whatever name the older one was cached under. A file
+// cached under another name is only read for the URL it was fetched from,
+// and is otherwise fetched and stored a second time.
+func TestRefreshDebianIndexCachesWhereTheHandlerReads(t *testing.T) {
+	const older, newer = "8.14.1-1", "8.14.1-2"
+	for _, tt := range []struct {
+		name, cached, repository, newDir string
+	}{
+		{"main archive", "pool/main/c/curl/curl_" + older + "_amd64.deb", "", "pool/main/c/curl"},
+		{"named archive", "extra/pool/main/c/curl/curl_" + older + "_amd64.deb", "extra", "pool/main/c/curl"},
+		{"moved to another directory", "extra/pool/main/c/curl/curl_" + older + "_amd64.deb", "extra", "pool/main/c/curl8"},
+		{"cached by file name, main archive", "curl_" + older + "_amd64.deb", "", "pool/main/c/curl"},
+		{"cached by file name, named archive", "extra/curl_" + older + "_amd64.deb", "extra", "pool/main/c/curl"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m, fetcher, idx := setupIndexRefresh(t)
+			packages := func(dir, version string) []byte {
+				return []byte("Package: curl\nVersion: " + version + "\nArchitecture: amd64\nFilename: " + dir + "/curl_" + version + "_amd64.deb\n\n")
+			}
+			idx.set("/debian/dists/trixie/InRelease", []byte("SHA256:\n 0000 1 main/binary-amd64/Packages\n"))
+			idx.set("/debian/dists/trixie/main/binary-amd64/Packages", packages("pool/main/c/curl", older))
+			clientFetchesCurl(t, m, "debian", idx.URL+"/debian/dists/trixie/InRelease",
+				"deb", older, tt.cached, idx.URL+"/debian/pool/main/c/curl/curl_"+older+"_amd64.deb")
+			idx.set("/debian/dists/trixie/main/binary-amd64/Packages", packages(tt.newDir, newer))
+			fetcher.reset()
+
+			if progress := refreshOnce(t, m); progress.Completed != 1 || progress.Failed != 0 {
+				t.Fatalf("progress = %+v, fetched %v; want one mirrored", progress, fetcher.fetched())
+			}
+			want := handler.DebianCacheFilename(tt.repository, tt.newDir+"/curl_"+newer+"_amd64.deb")
+			if names := cachedNames(t, m, "deb", want); !slices.Equal(names, []string{"curl"}) {
+				t.Errorf("cached names under %s = %v, want [curl]", want, names)
+			}
+		})
 	}
 }
 
@@ -181,7 +223,7 @@ func TestRefreshDebianIndexChecksDigest(t *testing.T) {
 	if progress.Failed != 1 || progress.Completed != 0 {
 		t.Errorf("progress = %+v, want the file failing its digest", progress)
 	}
-	if names := cachedNames(t, m, "deb", "curl_7.88.1-11_amd64.deb"); len(names) != 0 {
+	if names := cachedNames(t, m, "deb", "pool/main/c/curl/curl_7.88.1-11_amd64.deb"); len(names) != 0 {
 		t.Errorf("a file failing its digest was cached as %v", names)
 	}
 }
