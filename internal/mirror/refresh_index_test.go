@@ -56,11 +56,16 @@ func gzipped(t *testing.T, s string) []byte {
 }
 
 // setupIndexRefresh returns a mirror whose package files come from a
-// servingFetcher and whose indexes come from an indexServer.
+// servingFetcher and whose indexes come from an indexServer, which is
+// configured as the upstream of each ecosystem.
 func setupIndexRefresh(t *testing.T) (*Mirror, *servingFetcher, *indexServer) {
 	t.Helper()
 	m, fetcher := setupRefreshMirror(t, "package")
 	idx := newIndexServer(t)
+	m.APKRepositories = map[string]string{"edge": idx.URL + "/alpine"}
+	m.DebianUpstream = idx.URL + "/debian"
+	m.DebianRepositories = map[string]string{"security": idx.URL + "/debian-security"}
+	m.RPMUpstream = idx.URL + "/fedora"
 	m.proxy.HTTPClient = idx.Client()
 	m.proxy.CacheMetadata = true
 	return m, fetcher, idx

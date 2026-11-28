@@ -5,8 +5,10 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,6 +33,9 @@ type osIndex struct {
 	// the URL of an index document a refresh starts from, or false for
 	// other documents.
 	base func(indexURL string) (string, bool)
+	// upstreams returns the configured upstreams index documents are read
+	// below.
+	upstreams func(m *Mirror) []string
 	// files lists the package files of the index document body fetched
 	// from indexURL. cached are the files of the most used packages under
 	// the repository base, for indexes that list their files in parts.
@@ -42,6 +47,9 @@ var osIndexes = map[string]osIndex{
 		ecosystem: "alpine", metaEcosystem: "alpine", scheme: "alpine",
 		base: func(u string) (string, bool) {
 			return strings.CutSuffix(u, "/APKINDEX.tar.gz")
+		},
+		upstreams: func(m *Mirror) []string {
+			return slices.Collect(maps.Values(handler.APKRepositories(m.APKRepositories)))
 		},
 		files: func(_ context.Context, _ *Mirror, indexURL string, body []byte, _ []cachedOSFile) ([]indexFile, error) {
 			return parseAPKIndex(bytes.NewReader(body), indexURL)
@@ -56,12 +64,18 @@ var osIndexes = map[string]osIndex{
 			base, _, ok := strings.Cut(u, "/dists/")
 			return base, ok
 		},
+		upstreams: func(m *Mirror) []string {
+			return append(slices.Collect(maps.Values(m.DebianRepositories)), handler.DebianUpstreamURL(m.DebianUpstream))
+		},
 		files: debIndexFiles,
 	},
 	"rpm": {
 		ecosystem: "rpm", metaEcosystem: "rpm", scheme: "rpm",
 		base: func(u string) (string, bool) {
 			return strings.CutSuffix(u, "/repodata/repomd.xml")
+		},
+		upstreams: func(m *Mirror) []string {
+			return []string{handler.RPMUpstreamURL(m.RPMUpstream)}
 		},
 		files: rpmIndexFiles,
 	},
@@ -88,9 +102,15 @@ func (m *Mirror) indexRefreshItems(ctx context.Context, ix osIndex, packages []d
 	var errs []error
 	seenIndex := map[string]bool{}
 	seenFile := map[string]bool{}
+	upstreams := ix.upstreams(m)
 	for _, doc := range docs {
 		base, ok := ix.base(doc.UpstreamURL)
 		if !ok || seenIndex[urlDir(doc.UpstreamURL)] {
+			continue
+		}
+		// An index cached from an upstream that has since been changed
+		// names files at an address the proxy no longer serves.
+		if !belowUpstream(base, upstreams) {
 			continue
 		}
 		cached := cachedUnder(ix.ecosystem, base, packages)
@@ -116,6 +136,18 @@ func (m *Mirror) indexRefreshItems(ctx context.Context, ix osIndex, packages []d
 		}
 	}
 	return items, errs
+}
+
+// belowUpstream reports whether the repository base is one of upstreams or
+// lies below one.
+func belowUpstream(base string, upstreams []string) bool {
+	for _, upstream := range upstreams {
+		upstream = strings.TrimSuffix(upstream, "/")
+		if base == upstream || strings.HasPrefix(base, upstream+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // cachedUnder returns the cached files of packages below base.
