@@ -192,32 +192,36 @@ func (m *Mirror) newerIndexFiles(ix osIndex, base string, cached []cachedOSFile,
 		}
 		items = append(items, PackageVersion{
 			Ecosystem: ix.ecosystem, Name: n.name, Version: n.version,
-			fileURL: base + "/" + n.file.Path, cacheFilename: ix.cacheFilename(*older, n.file.Path), digest: n.file.Digest,
+			fileURL: base + "/" + n.file.Path, cacheFilename: m.indexCacheFilename(ix, base, *older, n.file.Path), digest: n.file.Digest,
 		})
 	}
 	return items
 }
 
-// cacheFilename returns the name the handler caches the file at newPath
+// indexCacheFilename returns the name the handler caches the file at newPath
 // under, a path below the repository base, given an older file of the
 // package that is cached. A handler names a file by its path, behind what
 // names the repository, so the newer file takes the older one's name with
 // the path replaced.
-func (ix osIndex) cacheFilename(older cachedOSFile, newPath string) string {
+//
+// Debian and RPM packages were once named by file name alone. A handler
+// doesn't read such a name for a new file, so a newer file gets the name by
+// path instead.
+func (m *Mirror) indexCacheFilename(ix osIndex, base string, older cachedOSFile, newPath string) string {
 	if prefix, ok := strings.CutSuffix(older.file.Filename, older.rel); ok && (prefix == "" || strings.HasSuffix(prefix, "/")) {
 		return prefix + newPath
 	}
 	dir := path.Dir(older.file.Filename)
-	// A Debian package cached before they were named by path has only its
-	// file name behind the repository. The handler reads such a name just
-	// for the URL the file was fetched from, so it isn't given to new files.
-	if ix.ecosystem != "deb" {
-		newPath = path.Base(newPath)
+	switch ix.ecosystem {
+	case "deb":
+		// The older name is the file name behind the repository.
+		return path.Join(dir, newPath)
+	case "rpm":
+		if below, ok := strings.CutPrefix(base+"/", handler.RPMUpstreamURL(m.RPMUpstream)+"/"); ok {
+			return below + newPath
+		}
 	}
-	if dir == "." {
-		return newPath
-	}
-	return dir + "/" + newPath
+	return path.Join(dir, path.Base(newPath))
 }
 
 // confinedIndexPath reports whether an index entry's path is relative and
