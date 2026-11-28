@@ -208,18 +208,21 @@ func (m *Mirror) newerIndexFiles(ix osIndex, base string, cached []cachedOSFile,
 // doesn't read such a name for a new file, so a newer file gets the name by
 // path instead.
 func (m *Mirror) indexCacheFilename(ix osIndex, base string, older cachedOSFile, newPath string) string {
+	// An RPM package is named by its path below upstream.rpm, which also
+	// tells a file name from the same path in a repository that keeps its
+	// files beside repodata.
+	if ix.ecosystem == "rpm" {
+		if below, ok := strings.CutPrefix(base+"/", handler.RPMUpstreamURL(m.RPMUpstream)+"/"); ok {
+			return below + newPath
+		}
+	}
 	if prefix, ok := strings.CutSuffix(older.file.Filename, older.rel); ok && (prefix == "" || strings.HasSuffix(prefix, "/")) {
 		return prefix + newPath
 	}
 	dir := path.Dir(older.file.Filename)
-	switch ix.ecosystem {
-	case "deb":
+	if ix.ecosystem == "deb" {
 		// The older name is the file name behind the repository.
 		return path.Join(dir, newPath)
-	case "rpm":
-		if below, ok := strings.CutPrefix(base+"/", handler.RPMUpstreamURL(m.RPMUpstream)+"/"); ok {
-			return below + newPath
-		}
 	}
 	return path.Join(dir, path.Base(newPath))
 }

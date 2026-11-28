@@ -263,31 +263,42 @@ func TestRefreshRPMIndex(t *testing.T) {
 // a newer one a refresh caches by file name.
 func TestRefreshRPMIndexCachesWhereTheHandlerReads(t *testing.T) {
 	const repo = "updates/40/Everything/x86_64"
-	for _, tt := range []struct{ name, cached string }{
-		{"cached by path", repo + "/Packages/c/curl-8.6.0-10.fc40.x86_64.rpm"},
-		{"cached by file name", "curl-8.6.0-10.fc40.x86_64.rpm"},
+	for _, tt := range []struct{ name, dir, cached string }{
+		{"cached by path", "Packages/c/", repo + "/Packages/c/pkg-8.6.0-10.fc40.x86_64.rpm"},
+		{"cached by file name", "Packages/c/", "pkg-8.6.0-10.fc40.x86_64.rpm"},
+		// The file name is also the path below the repository here.
+		{"cached by file name, files beside repodata", "", "pkg-8.6.0-10.fc40.x86_64.rpm"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			m, fetcher, idx := setupIndexRefresh(t)
 			m.RPMUpstream = idx.URL + "/fedora"
 			base := "/fedora/" + repo
 			primary := func(rel string) []byte {
-				return gzipped(t, `<metadata xmlns="http://linux.duke.edu/metadata/common"><package type="rpm"><name>curl</name><arch>x86_64</arch>`+
-					`<location href="Packages/c/curl-8.6.0-`+rel+`.fc40.x86_64.rpm"/></package></metadata>`)
+				return gzipped(t, `<metadata xmlns="http://linux.duke.edu/metadata/common"><package type="rpm"><name>pkg</name><arch>x86_64</arch>`+
+					`<location href="`+tt.dir+`pkg-8.6.0-`+rel+`.fc40.x86_64.rpm"/></package></metadata>`)
 			}
 			idx.set(base+"/repodata/repomd.xml", []byte(`<repomd><data type="primary"><location href="repodata/primary.xml.gz"/></data></repomd>`))
 			idx.set(base+"/repodata/primary.xml.gz", primary("10"))
-			clientFetchesCurl(t, m, "rpm", idx.URL+base+"/repodata/repomd.xml",
-				"rpm", "8.6.0-10.fc40", tt.cached, idx.URL+base+"/Packages/c/curl-8.6.0-10.fc40.x86_64.rpm")
+			ctx := context.Background()
+			indexURL := idx.URL + base + "/repodata/repomd.xml"
+			if _, _, err := m.proxy.FetchOrCacheMetadata(ctx, "rpm", "key:"+indexURL, indexURL, "*/*"); err != nil {
+				t.Fatal(err)
+			}
+			result, err := m.proxy.GetOrFetchArtifactFromURL(ctx, "rpm", "pkg", "8.6.0-10.fc40", tt.cached,
+				idx.URL+base+"/"+tt.dir+"pkg-8.6.0-10.fc40.x86_64.rpm")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = result.Reader.Close()
 			idx.set(base+"/repodata/primary.xml.gz", primary("11"))
 			fetcher.reset()
 
 			if progress := refreshOnce(t, m); progress.Completed != 1 || progress.Failed != 0 {
 				t.Fatalf("progress = %+v, fetched %v; want one mirrored", progress, fetcher.fetched())
 			}
-			want := repo + "/Packages/c/curl-8.6.0-11.fc40.x86_64.rpm"
-			if names := cachedNames(t, m, "rpm", want); !slices.Equal(names, []string{"curl"}) {
-				t.Errorf("cached names under %s = %v, want [curl]", want, names)
+			want := repo + "/" + tt.dir + "pkg-8.6.0-11.fc40.x86_64.rpm"
+			if names := cachedNames(t, m, "rpm", want); !slices.Equal(names, []string{"pkg"}) {
+				t.Errorf("cached names under %s = %v, want [pkg]", want, names)
 			}
 		})
 	}
