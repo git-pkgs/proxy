@@ -974,6 +974,10 @@ type UpstreamConfig struct {
 	// Example: {"github": "https://github.com", "github-api": "https://api.github.com"}.
 	Generic map[string]string `json:"generic" yaml:"generic"`
 
+	// GenericDefaults adds DefaultGenericUpstreams to Generic. An upstream
+	// configured in Generic under one of their names keeps its URL.
+	GenericDefaults bool `json:"generic_defaults" yaml:"generic_defaults"`
+
 	// GenericArtifacts maps a Generic upstream name to regular expressions for
 	// its version-pinned download paths. A request path after
 	// /generic/{name}/ that one of them matches in full is cached in the
@@ -1033,6 +1037,7 @@ func (u *UpstreamConfig) AuthForURL(url string) *AuthConfig {
 
 // Validate checks upstream authentication URL scopes.
 func (u *UpstreamConfig) Validate() error {
+	u.addGenericDefaults()
 	if err := u.validateAuth(); err != nil {
 		return err
 	}
@@ -1153,6 +1158,34 @@ func (u *UpstreamConfig) validateGenericArtifacts() error {
 		}
 	}
 	return nil
+}
+
+// DefaultGenericUpstreams are the generic upstreams upstream.generic_defaults
+// adds: GitHub, for release assets and the API calls that find them, and the
+// download hosts whose version-pinned paths the generic handler knows.
+// Clients write these names into their own configuration, so they stay.
+var DefaultGenericUpstreams = map[string]string{
+	"github":     "https://github.com",
+	"github-api": "https://api.github.com",
+	"apache":     "https://archive.apache.org",
+	"nodejs":     "https://nodejs.org",
+	"golang":     "https://dl.google.com/go",
+}
+
+// addGenericDefaults adds the default generic upstreams to Generic when
+// GenericDefaults is set, leaving the names that are already configured.
+func (u *UpstreamConfig) addGenericDefaults() {
+	if !u.GenericDefaults {
+		return
+	}
+	if u.Generic == nil {
+		u.Generic = make(map[string]string, len(DefaultGenericUpstreams))
+	}
+	for name, upstreamURL := range DefaultGenericUpstreams {
+		if _, configured := u.Generic[name]; !configured {
+			u.Generic[name] = upstreamURL
+		}
+	}
 }
 
 // validateGenericPaths checks upstream.generic_paths patterns. An upstream that
@@ -1694,6 +1727,7 @@ func (c *Config) LoadFromEnv() {
 	c.setEnvBool(&c.Upstream.NPMFullMetadata, "PROXY_UPSTREAM_NPM_FULL_METADATA")
 	c.setEnvBool(&c.Upstream.NPMChangeFeed, "PROXY_UPSTREAM_NPM_CHANGE_FEED")
 	c.setEnvBool(&c.Upstream.GoSumDBsOffline, "PROXY_UPSTREAM_GO_SUMDBS_OFFLINE")
+	c.setEnvBool(&c.Upstream.GenericDefaults, "PROXY_UPSTREAM_GENERIC_DEFAULTS")
 	setEnvString(&c.Upstream.Cargo, "PROXY_UPSTREAM_CARGO")
 	setEnvString(&c.Upstream.CargoDownload, "PROXY_UPSTREAM_CARGO_DOWNLOAD")
 	setEnvString(&c.Upstream.Gem, "PROXY_UPSTREAM_GEM")

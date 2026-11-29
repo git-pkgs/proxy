@@ -361,6 +361,11 @@ upstream:
   #   github-api: "https://api.github.com"
   #   apache: "https://archive.apache.org"
 
+  # Add the default generic upstreams: github, github-api, apache
+  # (archive.apache.org), nodejs (nodejs.org) and golang (dl.google.com/go).
+  # An upstream configured under generic with one of these names keeps its URL.
+  # generic_defaults: true
+
   # Paths a generic upstream may serve, as path.Match patterns for the path
   # after /generic/{name}/; a pattern ending in /** also matches everything
   # nested below its prefix. Other paths answer 404. Required for an upstream
