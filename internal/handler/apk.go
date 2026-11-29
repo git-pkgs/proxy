@@ -163,8 +163,9 @@ func (h *APKHandler) handlePackageDownload(w http.ResponseWriter, r *http.Reques
 	h.proxy.Logger.Info("apk package download",
 		"repository", repository, "name", name, "version", version, "arch", arch)
 
-	result, err := h.proxy.GetOrFetchArtifactFromURL(
-		r.Context(), apkEcosystem, name, version, cacheFilename, downloadURL)
+	result, err := h.proxy.StreamAcquire(r.Context(), ArtifactRequest{
+		Ecosystem: apkEcosystem, Name: name, Version: version, Filename: cacheFilename, DownloadURL: downloadURL,
+	})
 	if err != nil {
 		h.proxy.serveArtifactError(w, err, "failed to fetch package")
 		return

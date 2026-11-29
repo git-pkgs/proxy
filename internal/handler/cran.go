@@ -108,7 +108,9 @@ func (h *CRANHandler) handleSourceDownload(w http.ResponseWriter, r *http.Reques
 
 	upstreamURL := h.upstreamURL + r.URL.Path
 
-	result, err := h.proxy.GetOrFetchArtifactFromURL(r.Context(), "cran", name, version, filename, upstreamURL)
+	result, err := h.proxy.StreamAcquire(r.Context(), ArtifactRequest{
+		Ecosystem: "cran", Name: name, Version: version, Filename: filename, DownloadURL: upstreamURL,
+	})
 	if err != nil {
 		h.proxy.serveArtifactError(w, err, "failed to fetch package")
 		return
@@ -150,7 +152,9 @@ func (h *CRANHandler) handleBinaryDownload(w http.ResponseWriter, r *http.Reques
 
 	upstreamURL := h.upstreamURL + r.URL.Path
 
-	result, err := h.proxy.GetOrFetchArtifactFromURL(r.Context(), "cran", name, storageVersion, filename, upstreamURL)
+	result, err := h.proxy.StreamAcquire(r.Context(), ArtifactRequest{
+		Ecosystem: "cran", Name: name, Version: storageVersion, Filename: filename, DownloadURL: upstreamURL,
+	})
 	if err != nil {
 		h.proxy.serveArtifactError(w, err, "failed to fetch package")
 		return

@@ -358,10 +358,10 @@ func TestSwiftSourceArchiveHeadLeavesStaleCacheForTheFetch(t *testing.T) {
 		ContentType: "application/zip",
 	}
 	packagePURL, versionPURL := packageurl.MakeCacheStrings("swift", "apple/example", "1.2.3")
-	cached, err := proxy.getOrFetchArtifactFromURLWithCachePURLs(
-		context.Background(), "swift", "apple/example", "1.2.3", "example-1.2.3.zip",
-		packagePURL, versionPURL, upstream.URL+"/apple/example/1.2.3.zip", nil, "",
-	)
+	cached, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "swift", Name: "apple/example", Version: "1.2.3", Filename: "example-1.2.3.zip",
+		DownloadURL: upstream.URL + "/apple/example/1.2.3.zip", cachePackagePURL: packagePURL, cacheVersionPURL: versionPURL,
+	})
 	if err != nil {
 		t.Fatalf("seeding cache: %v", err)
 	}

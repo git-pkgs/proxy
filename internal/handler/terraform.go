@@ -318,9 +318,11 @@ func (h *TerraformHandler) handleArchive(w http.ResponseWriter, r *http.Request)
 			h.writeError(w, r, provider, err)
 			return
 		}
-		cached, err = h.proxy.getOrFetchArtifactFromURLWithCachePURLs(
-			r.Context(), terraformEcosystem, name, version, filename, pkgPURL, versionPURL,
-			download.DownloadURL, nil, download.Shasum)
+		cached, err = h.proxy.StreamAcquire(r.Context(), ArtifactRequest{
+			Ecosystem: terraformEcosystem, Name: name, Version: version, Filename: filename,
+			DownloadURL: download.DownloadURL, upstreamHash: download.Shasum,
+			cachePackagePURL: pkgPURL, cacheVersionPURL: versionPURL,
+		})
 		if err != nil {
 			h.proxy.serveArtifactError(w, err, "failed to fetch provider")
 			return

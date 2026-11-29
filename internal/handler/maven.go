@@ -274,18 +274,24 @@ func (h *MavenHandler) handleDownload(w http.ResponseWriter, r *http.Request, so
 	// Each build replaces a SNAPSHOT file named without a timestamp, so a
 	// GET fetches it again rather than serving the cached copy. HEAD is
 	// answered from cache.
-	get := h.proxy.GetOrFetchArtifactFromURL
+	get := func(downloadURL string) (*CacheResult, error) {
+		return h.proxy.StreamAcquire(ctx, ArtifactRequest{
+			Ecosystem: "maven", Name: name, Version: version, Filename: cacheFilename, DownloadURL: downloadURL,
+		})
+	}
 	if h.isMutableSnapshotFile(urlPath) && r.Method != http.MethodHead {
-		get = h.proxy.refetchArtifactFromURL
+		get = func(downloadURL string) (*CacheResult, error) {
+			return h.proxy.refetchArtifactFromURL(ctx, "maven", name, version, cacheFilename, downloadURL)
+		}
 	}
 
-	result, err := get(ctx, "maven", name, version, cacheFilename, upstreamURL)
+	result, err := get(upstreamURL)
 	if err != nil && source.fallbackURL != "" {
 		if errors.Is(err, ErrUpstreamNotFound) {
 			pluginPortalURL := fmt.Sprintf("%s/%s", source.fallbackURL, urlPath)
 			h.proxy.Logger.Info("maven artifact not found in primary upstream, trying Gradle Plugin Portal",
 				"group", group, "artifact", artifact, "version", version, "filename", filename)
-			result, err = get(ctx, "maven", name, version, cacheFilename, pluginPortalURL)
+			result, err = get(pluginPortalURL)
 		}
 	}
 	if err != nil {

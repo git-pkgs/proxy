@@ -61,7 +61,10 @@ func startCancelledFetch(t *testing.T, proxy *Proxy, fetcher *gatedFetcher, ctx 
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() {
-		res, err := proxy.GetOrFetchArtifactFromURL(ctx, "arch", "big", "1.0-1", "big-1.0-1-x86_64.pkg.tar.zst", detachedFetchURL)
+		res, err := proxy.StreamAcquire(ctx, ArtifactRequest{
+			Ecosystem: "arch", Name: "big", Version: "1.0-1", Filename: "big-1.0-1-x86_64.pkg.tar.zst",
+			DownloadURL: detachedFetchURL,
+		})
 		drain(res)
 		done <- err
 	}()
@@ -97,8 +100,10 @@ func TestDetachedFetch_ClientCancelStillCaches(t *testing.T) {
 
 	_ = startCancelledFetch(t, proxy, fetcher, DetachUpstreamFetch(context.Background()))
 
-	res, err := proxy.GetOrFetchArtifactFromURL(context.Background(),
-		"arch", "big", "1.0-1", "big-1.0-1-x86_64.pkg.tar.zst", detachedFetchURL)
+	res, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "arch", Name: "big", Version: "1.0-1", Filename: "big-1.0-1-x86_64.pkg.tar.zst",
+		DownloadURL: detachedFetchURL,
+	})
 	if err != nil {
 		t.Fatalf("follow-up request: %v", err)
 	}

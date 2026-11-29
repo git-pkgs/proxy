@@ -18,13 +18,14 @@ func TestErrUpstreamNotFoundWrapsFetchErrNotFound(t *testing.T) {
 	}
 }
 
-func TestGetOrFetchArtifactFromURL_NotFound(t *testing.T) {
+func TestStreamAcquireFromURL_NotFound(t *testing.T) {
 	proxy, _, _, fetcher := setupTestProxy(t)
 	fetcher.fetchErr = fetch.ErrNotFound
 
-	_, err := proxy.GetOrFetchArtifactFromURL(context.Background(),
-		"maven", "org.example:missing", "1.0", "missing-1.0.jar",
-		"http://upstream.test/org/example/missing/1.0/missing-1.0.jar")
+	_, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "maven", Name: "org.example:missing", Version: "1.0", Filename: "missing-1.0.jar",
+		DownloadURL: "http://upstream.test/org/example/missing/1.0/missing-1.0.jar",
+	})
 
 	if !errors.Is(err, ErrUpstreamNotFound) {
 		t.Fatalf("want ErrUpstreamNotFound, got %v", err)

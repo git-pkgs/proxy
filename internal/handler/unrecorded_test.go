@@ -42,7 +42,9 @@ func setupUnrecorded(t *testing.T) (*Proxy, *mockStorage) {
 }
 
 func fetchGone(ctx context.Context, proxy *Proxy) (*CacheResult, error) {
-	return proxy.GetOrFetchArtifactFromURL(ctx, "npm", "gone", "1.0.0", "gone-1.0.0.tgz", unrecordedURL)
+	return proxy.StreamAcquire(ctx, ArtifactRequest{
+		Ecosystem: "npm", Name: "gone", Version: "1.0.0", Filename: "gone-1.0.0.tgz", DownloadURL: unrecordedURL,
+	})
 }
 
 func storedFiles(store *mockStorage) []string {

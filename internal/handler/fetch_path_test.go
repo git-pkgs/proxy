@@ -114,7 +114,9 @@ func TestFetchesWithDifferentURLsServeTheirOwnBytes(t *testing.T) {
 	var wg sync.WaitGroup
 	for url, want := range bodies {
 		wg.Go(func() {
-			res, err := proxy.GetOrFetchArtifactFromURL(ctx, "npm", "pkg", "1.0.0", staleFilename, url)
+			res, err := proxy.StreamAcquire(ctx, ArtifactRequest{
+				Ecosystem: "npm", Name: "pkg", Version: "1.0.0", Filename: staleFilename, DownloadURL: url,
+			})
 			if err != nil {
 				t.Errorf("fetch of %s: %v", url, err)
 				return
@@ -140,7 +142,10 @@ func TestDigestMismatchLeavesAnotherFetchsObject(t *testing.T) {
 
 	var wg sync.WaitGroup
 	wg.Go(func() {
-		res, err := proxy.GetOrFetchArtifactFromURLWithDigest(ctx, "npm", "pkg", "1.0.0", staleFilename, fetchPathURLA, declared)
+		res, err := proxy.StreamAcquire(ctx, ArtifactRequest{
+			Ecosystem: "npm", Name: "pkg", Version: "1.0.0", Filename: staleFilename,
+			DownloadURL: fetchPathURLA, Digest: declared,
+		})
 		if err != nil {
 			t.Errorf("good fetch: %v", err)
 			return
@@ -150,7 +155,10 @@ func TestDigestMismatchLeavesAnotherFetchsObject(t *testing.T) {
 		}
 	})
 	wg.Go(func() {
-		_, err := proxy.GetOrFetchArtifactFromURLWithDigest(ctx, "npm", "pkg", "1.0.0", staleFilename, fetchPathURLB, declared)
+		_, err := proxy.StreamAcquire(ctx, ArtifactRequest{
+			Ecosystem: "npm", Name: "pkg", Version: "1.0.0", Filename: staleFilename,
+			DownloadURL: fetchPathURLB, Digest: declared,
+		})
 		if !errors.Is(err, ErrArtifactDigestMismatch) {
 			t.Errorf("tampered fetch: got %v, want a digest mismatch", err)
 		}

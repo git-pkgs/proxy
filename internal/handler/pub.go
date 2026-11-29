@@ -108,9 +108,9 @@ func (h *PubHandler) handleDownload(w http.ResponseWriter, r *http.Request) {
 
 	downloadURL := fmt.Sprintf("%s/packages/%s/versions/%s%s",
 		h.upstreamURL, url.PathEscape(name), url.PathEscape(version), pubArchiveExt)
-	result, err := h.proxy.GetOrFetchArtifactFromURL(
-		r.Context(), "pub", name, version, filename, downloadURL,
-	)
+	result, err := h.proxy.StreamAcquire(r.Context(), ArtifactRequest{
+		Ecosystem: "pub", Name: name, Version: version, Filename: filename, DownloadURL: downloadURL,
+	})
 	if err != nil {
 		h.proxy.serveArtifactError(w, err, "failed to fetch package")
 		return

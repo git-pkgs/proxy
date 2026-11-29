@@ -522,8 +522,10 @@ func TestGenericHandler_ServesReleaseAssetCachedUnderUnhashedKey(t *testing.T) {
 	t.Cleanup(func() { _ = fetcher.Close() })
 
 	// Cache the asset the way releases before hashed keys did.
-	result, err := proxy.GetOrFetchArtifactFromURL(context.Background(), genericEcosystem,
-		"jqlang/jq", "jq-1.7.1", "github/jq-linux-amd64", upstream.URL+testReleaseAssetPath)
+	result, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: genericEcosystem, Name: "jqlang/jq", Version: "jq-1.7.1", Filename: "github/jq-linux-amd64",
+		DownloadURL: upstream.URL + testReleaseAssetPath,
+	})
 	if err != nil {
 		t.Fatalf("priming legacy entry: %v", err)
 	}
@@ -567,8 +569,10 @@ func TestGenericHandler_ServesConfiguredArtifactCachedUnderUnhashedKeyOnlyForIts
 	t.Cleanup(func() { _ = fetcher.Close() })
 
 	const path = "/releases/tool/1.0.0/linux/tool.tar.gz"
-	result, err := proxy.GetOrFetchArtifactFromURL(context.Background(), genericEcosystem,
-		"tool", "1.0.0", "downloads/tool.tar.gz", upstream.URL+path+"?variant=a")
+	result, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: genericEcosystem, Name: "tool", Version: "1.0.0", Filename: "downloads/tool.tar.gz",
+		DownloadURL: upstream.URL + path + "?variant=a",
+	})
 	if err != nil {
 		t.Fatalf("priming legacy entry: %v", err)
 	}

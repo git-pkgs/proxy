@@ -71,7 +71,9 @@ func BenchmarkArtifactCacheHit(b *testing.B) {
 		b.ResetTimer()
 
 		for b.Loop() {
-			result, err := proxy.GetOrFetchArtifact(ctx, "npm", "lodash", "4.17.21", "lodash-4.17.21.tgz")
+			result, err := proxy.StreamAcquire(ctx, ArtifactRequest{
+				Ecosystem: "npm", Name: "lodash", Version: "4.17.21", Filename: "lodash-4.17.21.tgz",
+			})
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -88,7 +90,9 @@ func BenchmarkArtifactCacheHit(b *testing.B) {
 		b.ResetTimer()
 
 		for b.Loop() {
-			result, err := proxy.GetOrFetchArtifact(ctx, "npm", "lodash", "4.17.21", "lodash-4.17.21.tgz")
+			result, err := proxy.StreamAcquire(ctx, ArtifactRequest{
+				Ecosystem: "npm", Name: "lodash", Version: "4.17.21", Filename: "lodash-4.17.21.tgz",
+			})
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -107,7 +111,9 @@ func BenchmarkArtifactCacheHitParallel(b *testing.B) {
 	b.RunParallel(func(pb *testing.PB) {
 		w := &benchmarkResponseWriter{header: make(http.Header)}
 		for pb.Next() {
-			result, err := proxy.GetOrFetchArtifact(ctx, "npm", "lodash", "4.17.21", "lodash-4.17.21.tgz")
+			result, err := proxy.StreamAcquire(ctx, ArtifactRequest{
+				Ecosystem: "npm", Name: "lodash", Version: "4.17.21", Filename: "lodash-4.17.21.tgz",
+			})
 			if err != nil {
 				b.Error(err)
 				return

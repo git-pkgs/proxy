@@ -55,10 +55,10 @@ func (f *countingFetcher) Head(context.Context, string) (int64, string, error) {
 	return 0, "", nil
 }
 
-// TestGetOrFetchArtifactFromURL_ConcurrentMissesCoalesce asserts that N
+// TestStreamAcquireFromURL_ConcurrentMissesCoalesce asserts that N
 // simultaneous misses for one artifact produce a single upstream fetch. That is
 // the CI shape: parallel jobs installing overlapping dependencies cold.
-func TestGetOrFetchArtifactFromURL_ConcurrentMissesCoalesce(t *testing.T) {
+func TestStreamAcquireFromURL_ConcurrentMissesCoalesce(t *testing.T) {
 	const goroutines = 8
 	const content = "left-pad tarball bytes"
 
@@ -76,9 +76,10 @@ func TestGetOrFetchArtifactFromURL_ConcurrentMissesCoalesce(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			<-start
-			res, err := proxy.GetOrFetchArtifactFromURL(context.Background(),
-				"npm", "left-pad", "1.3.0", "left-pad-1.3.0.tgz",
-				"https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz")
+			res, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+				Ecosystem: "npm", Name: "left-pad", Version: "1.3.0", Filename: "left-pad-1.3.0.tgz",
+				DownloadURL: "https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz",
+			})
 			if err != nil {
 				errs[i] = err
 				return
@@ -109,7 +110,7 @@ func TestGetOrFetchArtifactFromURL_ConcurrentMissesCoalesce(t *testing.T) {
 	}
 }
 
-// TestGetOrFetchArtifactFromURL_ConcurrentMissesFileStorage runs the same
+// TestStreamAcquireFromURL_ConcurrentMissesFileStorage runs the same
 // scenario against the real file:// backend, the default in production.
 //
 // Uncoalesced this fails outright, not merely wastefully. Every caller stores
@@ -119,7 +120,7 @@ func TestGetOrFetchArtifactFromURL_ConcurrentMissesCoalesce(t *testing.T) {
 //
 // Only the fetcher is stubbed, because the real one refuses loopback so an
 // httptest upstream is unreachable. The storage, where this fails, is real.
-func TestGetOrFetchArtifactFromURL_ConcurrentMissesFileStorage(t *testing.T) {
+func TestStreamAcquireFromURL_ConcurrentMissesFileStorage(t *testing.T) {
 	const goroutines = 16
 	content := bytes.Repeat([]byte("tarball-bytes-"), 512)
 
@@ -152,9 +153,10 @@ func TestGetOrFetchArtifactFromURL_ConcurrentMissesFileStorage(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			<-start
-			res, err := proxy.GetOrFetchArtifactFromURL(ctx,
-				"npm", "left-pad", "1.3.0", "left-pad-1.3.0.tgz",
-				"https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz")
+			res, err := proxy.StreamAcquire(ctx, ArtifactRequest{
+				Ecosystem: "npm", Name: "left-pad", Version: "1.3.0", Filename: "left-pad-1.3.0.tgz",
+				DownloadURL: "https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz",
+			})
 			if err != nil {
 				errs[i] = err
 				return

@@ -66,9 +66,10 @@ func TestCoalesceKey_DifferentUpstreamHashDoesNotShare(t *testing.T) {
 	}
 
 	_ = runConcurrent(2, func(i int) error {
-		res, err := proxy.GetOrFetchArtifactFromURLWithDigest(context.Background(),
-			"npm", "pkg", "1.0.0", "pkg-1.0.0.tgz",
-			"https://registry.npmjs.org/pkg/-/pkg-1.0.0.tgz", hashes[i])
+		res, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+			Ecosystem: "npm", Name: "pkg", Version: "1.0.0", Filename: "pkg-1.0.0.tgz",
+			DownloadURL: "https://registry.npmjs.org/pkg/-/pkg-1.0.0.tgz", Digest: hashes[i],
+		})
 		drain(res)
 		return err
 	})
@@ -91,9 +92,10 @@ func TestCoalesceKey_HashCasingSharesOneFetch(t *testing.T) {
 	digests := []string{"sha256:" + hex, "sha256:" + strings.ToUpper(hex)}
 
 	for i, err := range runConcurrent(2, func(i int) error {
-		res, err := proxy.GetOrFetchArtifactFromURLWithDigest(context.Background(),
-			"npm", "pkg", "1.0.0", "pkg-1.0.0.tgz",
-			"https://registry.npmjs.org/pkg/-/pkg-1.0.0.tgz", digests[i])
+		res, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+			Ecosystem: "npm", Name: "pkg", Version: "1.0.0", Filename: "pkg-1.0.0.tgz",
+			DownloadURL: "https://registry.npmjs.org/pkg/-/pkg-1.0.0.tgz", Digest: digests[i],
+		})
 		drain(res)
 		return err
 	}) {
@@ -120,8 +122,9 @@ func TestCoalesceKey_DifferentDownloadURLDoesNotShare(t *testing.T) {
 	}
 
 	_ = runConcurrent(2, func(i int) error {
-		res, err := proxy.GetOrFetchArtifactFromURL(context.Background(),
-			"npm", "pkg", "1.0.0", "pkg-1.0.0.tgz", urls[i])
+		res, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+			Ecosystem: "npm", Name: "pkg", Version: "1.0.0", Filename: "pkg-1.0.0.tgz", DownloadURL: urls[i],
+		})
 		drain(res)
 		return err
 	})
@@ -141,9 +144,10 @@ func TestCoalesceKey_DistinctArtifactsDoNotSerialize(t *testing.T) {
 
 	names := []string{"alpha", "beta", "gamma", "delta"}
 	errs := runConcurrent(n, func(i int) error {
-		res, err := proxy.GetOrFetchArtifactFromURL(context.Background(),
-			"npm", names[i], "1.0.0", names[i]+"-1.0.0.tgz",
-			"https://registry.npmjs.org/"+names[i]+"/-/"+names[i]+"-1.0.0.tgz")
+		res, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+			Ecosystem: "npm", Name: names[i], Version: "1.0.0", Filename: names[i] + "-1.0.0.tgz",
+			DownloadURL: "https://registry.npmjs.org/" + names[i] + "/-/" + names[i] + "-1.0.0.tgz",
+		})
 		drain(res)
 		return err
 	})
@@ -167,9 +171,10 @@ func TestCoalesce_FailedFetchReachesEveryCallerAndIsRetriable(t *testing.T) {
 	fetcher.fetchErr = boom
 
 	errs := runConcurrent(callers, func(int) error {
-		res, err := proxy.GetOrFetchArtifactFromURL(context.Background(),
-			"npm", "pkg", "1.0.0", "pkg-1.0.0.tgz",
-			"https://registry.npmjs.org/pkg/-/pkg-1.0.0.tgz")
+		res, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+			Ecosystem: "npm", Name: "pkg", Version: "1.0.0", Filename: "pkg-1.0.0.tgz",
+			DownloadURL: "https://registry.npmjs.org/pkg/-/pkg-1.0.0.tgz",
+		})
 		drain(res)
 		return err
 	})
@@ -185,9 +190,10 @@ func TestCoalesce_FailedFetchReachesEveryCallerAndIsRetriable(t *testing.T) {
 	// the failure.
 	fetcher.fetchErr = nil
 	fetcher.artifact = artifactBody("recovered bytes")
-	res, err := proxy.GetOrFetchArtifactFromURL(context.Background(),
-		"npm", "pkg", "1.0.0", "pkg-1.0.0.tgz",
-		"https://registry.npmjs.org/pkg/-/pkg-1.0.0.tgz")
+	res, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "npm", Name: "pkg", Version: "1.0.0", Filename: "pkg-1.0.0.tgz",
+		DownloadURL: "https://registry.npmjs.org/pkg/-/pkg-1.0.0.tgz",
+	})
 	if err != nil {
 		t.Fatalf("retry after failed coalesced fetch: %v", err)
 	}
@@ -198,8 +204,8 @@ func TestCoalesce_FailedFetchReachesEveryCallerAndIsRetriable(t *testing.T) {
 	}
 }
 
-// TestCoalesce_ResolverPath covers the other entry point: GetOrFetchArtifact
-// resolves the URL itself, so it is keyed without one.
+// TestCoalesce_ResolverPath covers the other entry point: without a
+// DownloadURL StreamAcquire resolves the URL itself, so it is keyed without one.
 func TestCoalesce_ResolverPath(t *testing.T) {
 	const callers = 8
 	proxy, _, _, _ := setupTestProxy(t)
@@ -207,8 +213,9 @@ func TestCoalesce_ResolverPath(t *testing.T) {
 	proxy.Fetcher = fetcher
 
 	errs := runConcurrent(callers, func(int) error {
-		res, err := proxy.GetOrFetchArtifact(context.Background(),
-			"npm", "left-pad", "1.3.0", "left-pad-1.3.0.tgz")
+		res, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+			Ecosystem: "npm", Name: "left-pad", Version: "1.3.0", Filename: "left-pad-1.3.0.tgz",
+		})
 		drain(res)
 		return err
 	})
@@ -231,7 +238,9 @@ func TestCoalesce_ResolverPathEmptyFilename(t *testing.T) {
 	proxy.Fetcher = fetcher
 
 	errs := runConcurrent(callers, func(int) error {
-		res, err := proxy.GetOrFetchArtifact(context.Background(), "npm", "left-pad", "1.3.0", "")
+		res, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+			Ecosystem: "npm", Name: "left-pad", Version: "1.3.0",
+		})
 		drain(res)
 		return err
 	})
@@ -255,14 +264,16 @@ func TestCoalesce_SubsequentRequestIsACacheHit(t *testing.T) {
 	proxy.Fetcher = fetcher
 
 	_ = runConcurrent(callers, func(int) error {
-		res, err := proxy.GetOrFetchArtifactFromURL(context.Background(),
-			"npm", "pkg", "1.0.0", "pkg-1.0.0.tgz", url)
+		res, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+			Ecosystem: "npm", Name: "pkg", Version: "1.0.0", Filename: "pkg-1.0.0.tgz", DownloadURL: url,
+		})
 		drain(res)
 		return err
 	})
 
-	res, err := proxy.GetOrFetchArtifactFromURL(context.Background(),
-		"npm", "pkg", "1.0.0", "pkg-1.0.0.tgz", url)
+	res, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "npm", Name: "pkg", Version: "1.0.0", Filename: "pkg-1.0.0.tgz", DownloadURL: url,
+	})
 	if err != nil {
 		t.Fatalf("follow-up request: %v", err)
 	}
@@ -286,9 +297,10 @@ func TestCoalesce_ReadersAreIndependent(t *testing.T) {
 
 	results := make([]*CacheResult, callers)
 	errs := runConcurrent(callers, func(i int) error {
-		res, err := proxy.GetOrFetchArtifactFromURL(context.Background(),
-			"npm", "pkg", "1.0.0", "pkg-1.0.0.tgz",
-			"https://registry.npmjs.org/pkg/-/pkg-1.0.0.tgz")
+		res, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+			Ecosystem: "npm", Name: "pkg", Version: "1.0.0", Filename: "pkg-1.0.0.tgz",
+			DownloadURL: "https://registry.npmjs.org/pkg/-/pkg-1.0.0.tgz",
+		})
 		results[i] = res
 		return err
 	})
@@ -329,8 +341,9 @@ func TestCoalesce_CanceledWaiterDoesNotWaitForTheSharedFetch(t *testing.T) {
 
 	leaderDone := make(chan error, 1)
 	go func() {
-		res, err := proxy.GetOrFetchArtifactFromURL(context.Background(),
-			"npm", "pkg", "1.0.0", "pkg-1.0.0.tgz", url)
+		res, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+			Ecosystem: "npm", Name: "pkg", Version: "1.0.0", Filename: "pkg-1.0.0.tgz", DownloadURL: url,
+		})
 		drain(res)
 		leaderDone <- err
 	}()
@@ -344,7 +357,9 @@ func TestCoalesce_CanceledWaiterDoesNotWaitForTheSharedFetch(t *testing.T) {
 	cancel()
 
 	start := time.Now()
-	_, err := proxy.GetOrFetchArtifactFromURL(ctx, "npm", "pkg", "1.0.0", "pkg-1.0.0.tgz", url)
+	_, err := proxy.StreamAcquire(ctx, ArtifactRequest{
+		Ecosystem: "npm", Name: "pkg", Version: "1.0.0", Filename: "pkg-1.0.0.tgz", DownloadURL: url,
+	})
 	blocked := time.Since(start)
 
 	if !errors.Is(err, context.Canceled) {
@@ -359,8 +374,9 @@ func TestCoalesce_CanceledWaiterDoesNotWaitForTheSharedFetch(t *testing.T) {
 	if err := <-leaderDone; err != nil {
 		t.Fatalf("leader failed after a waiter canceled: %v", err)
 	}
-	res, err := proxy.GetOrFetchArtifactFromURL(context.Background(),
-		"npm", "pkg", "1.0.0", "pkg-1.0.0.tgz", url)
+	res, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "npm", Name: "pkg", Version: "1.0.0", Filename: "pkg-1.0.0.tgz", DownloadURL: url,
+	})
 	if err != nil {
 		t.Fatalf("follow-up after leader completed: %v", err)
 	}
@@ -391,8 +407,9 @@ func TestCoalesce_KeyIsReleasedAfterFetch(t *testing.T) {
 	proxy.Fetcher = fetcher
 
 	_ = runConcurrent(8, func(int) error {
-		res, err := proxy.GetOrFetchArtifactFromURL(context.Background(),
-			"npm", "pkg", "1.0.0", "pkg-1.0.0.tgz", url)
+		res, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+			Ecosystem: "npm", Name: "pkg", Version: "1.0.0", Filename: "pkg-1.0.0.tgz", DownloadURL: url,
+		})
 		drain(res)
 		return err
 	})
@@ -405,8 +422,9 @@ func TestCoalesce_KeyIsReleasedAfterFetch(t *testing.T) {
 	if err := proxy.ClearCachedArtifact("npm", "pkg", "1.0.0", "pkg-1.0.0.tgz"); err != nil {
 		t.Fatalf("clear cached artifact: %v", err)
 	}
-	res, err := proxy.GetOrFetchArtifactFromURL(context.Background(),
-		"npm", "pkg", "1.0.0", "pkg-1.0.0.tgz", url)
+	res, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "npm", Name: "pkg", Version: "1.0.0", Filename: "pkg-1.0.0.tgz", DownloadURL: url,
+	})
 	if err != nil {
 		t.Fatalf("second miss for the same key: %v", err)
 	}
@@ -622,8 +640,10 @@ func TestCoalesce_ClientJoiningAMirrorFetchCountsAsADownload(t *testing.T) {
 	fetcher := &countingFetcher{content: "bytes", delay: fetchHoldTime, entered: make(chan struct{})}
 	proxy.Fetcher = fetcher
 	get := func(ctx context.Context) error {
-		res, err := proxy.GetOrFetchArtifactFromURL(ctx, "npm", "pkg", "1.0.0", "pkg-1.0.0.tgz",
-			"https://registry.npmjs.org/pkg/-/pkg-1.0.0.tgz")
+		res, err := proxy.StreamAcquire(ctx, ArtifactRequest{
+			Ecosystem: "npm", Name: "pkg", Version: "1.0.0", Filename: "pkg-1.0.0.tgz",
+			DownloadURL: "https://registry.npmjs.org/pkg/-/pkg-1.0.0.tgz",
+		})
 		drain(res)
 		return err
 	}
@@ -657,8 +677,10 @@ func TestCoalesce_MirrorJoiningAClientFetchIsNotADownload(t *testing.T) {
 	fetcher := &countingFetcher{content: "bytes", delay: fetchHoldTime, entered: make(chan struct{})}
 	proxy.Fetcher = fetcher
 	get := func(ctx context.Context) error {
-		res, err := proxy.GetOrFetchArtifactFromURL(ctx, "npm", "pkg", "1.0.0", "pkg-1.0.0.tgz",
-			"https://registry.npmjs.org/pkg/-/pkg-1.0.0.tgz")
+		res, err := proxy.StreamAcquire(ctx, ArtifactRequest{
+			Ecosystem: "npm", Name: "pkg", Version: "1.0.0", Filename: "pkg-1.0.0.tgz",
+			DownloadURL: "https://registry.npmjs.org/pkg/-/pkg-1.0.0.tgz",
+		})
 		drain(res)
 		return err
 	}

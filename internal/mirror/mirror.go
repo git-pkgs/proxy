@@ -283,7 +283,10 @@ func (m *Mirror) mirrorOne(ctx context.Context, pv PackageVersion, tracker *prog
 		return
 	}
 	if pv.fileURL != "" {
-		result, err := m.proxy.GetOrFetchArtifactFromURLWithDigest(ctx, pv.Ecosystem, pv.Name, pv.Version, pv.cacheFilename, pv.fileURL, pv.digest)
+		result, err := m.proxy.StreamAcquire(ctx, handler.ArtifactRequest{
+			Ecosystem: pv.Ecosystem, Name: pv.Name, Version: pv.Version, Filename: pv.cacheFilename,
+			DownloadURL: pv.fileURL, Digest: pv.digest,
+		})
 		if err != nil {
 			m.recordFailure(tracker, pv, err)
 			return
@@ -331,7 +334,9 @@ func (m *Mirror) mirrorOne(ctx context.Context, pv PackageVersion, tracker *prog
 		m.mirrorGit(ctx, pv, tracker)
 		return
 	}
-	result, err := m.proxy.GetOrFetchArtifact(ctx, pv.Ecosystem, pv.Name, pv.Version, "")
+	result, err := m.proxy.StreamAcquire(ctx, handler.ArtifactRequest{
+		Ecosystem: pv.Ecosystem, Name: pv.Name, Version: pv.Version,
+	})
 	if err != nil {
 		m.recordFailure(tracker, pv, err)
 		return
@@ -394,7 +399,10 @@ func (m *Mirror) mirrorComposer(ctx context.Context, pv PackageVersion, tracker 
 		m.recordFailure(tracker, pv, err)
 		return
 	}
-	result, err := m.proxy.GetOrFetchArtifactFromURLWithIntegrity(ctx, pv.Ecosystem, name, v.Number, filename, distURL, declared)
+	result, err := m.proxy.StreamAcquire(ctx, handler.ArtifactRequest{
+		Ecosystem: pv.Ecosystem, Name: name, Version: v.Number, Filename: filename,
+		DownloadURL: distURL, Integrity: declared,
+	})
 	if err != nil {
 		m.recordFailure(tracker, pv, err)
 		return
@@ -443,7 +451,10 @@ func (m *Mirror) mirrorFiles(ctx context.Context, pv PackageVersion, eco fileEco
 			continue
 		}
 		matched++
-		result, err := m.proxy.GetOrFetchArtifactFromURLWithDigest(ctx, pv.Ecosystem, name, version, filename, file.URL, fileDigest(file.Integrity))
+		result, err := m.proxy.StreamAcquire(ctx, handler.ArtifactRequest{
+			Ecosystem: pv.Ecosystem, Name: name, Version: version, Filename: filename,
+			DownloadURL: file.URL, Digest: fileDigest(file.Integrity),
+		})
 		if err != nil {
 			fail(fmt.Errorf("%s: %w", file.Filename, err))
 			return
@@ -475,10 +486,10 @@ func (m *Mirror) mirrorFiles(ctx context.Context, pv PackageVersion, eco fileEco
 }
 
 // fileDigest returns the SHA-256 of one file as a digest, which is checked
-// against that file alone. The integrity GetOrFetchArtifactFromURLWithIntegrity
-// takes is kept with the version instead, and the files of a version that
-// share a name and version would overwrite each other's. Other checksums are
-// not checked, as the download handlers don't check them either.
+// against that file alone. An ArtifactRequest's Integrity is kept with the
+// version instead, and the files of a version that share a name and version
+// would overwrite each other's. Other checksums are not checked, as the
+// download handlers don't check them either.
 func fileDigest(integrity string) string {
 	if sum, ok := strings.CutPrefix(integrity, "sha256-"); ok {
 		return "sha256:" + sum

@@ -873,7 +873,10 @@ func (h *NPMHandler) getTarball(r *http.Request, registryURL, packageName, versi
 		}
 	}
 	sri := npmEntryIntegrity(data.entry)
-	return h.proxy.GetOrFetchArtifactFromURLWithIntegrity(r.Context(), "npm", packageName, version, cacheFilename, downloadURL, sri)
+	return h.proxy.StreamAcquire(r.Context(), ArtifactRequest{
+		Ecosystem: "npm", Name: packageName, Version: version, Filename: cacheFilename,
+		DownloadURL: downloadURL, Integrity: sri,
+	})
 }
 
 // npmEntryIntegrity returns the integrity a version's packument entry

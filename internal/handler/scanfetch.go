@@ -32,7 +32,7 @@ func hmacHex(key []byte, path string, exp int64) string {
 // ServeScanFetch streams a storage object to a caller presenting a valid
 // short-lived HMAC token, so external scanners can pull a staged artifact
 // without going through cooldown or the scan hook themselves. This handler
-// never calls GetOrFetchArtifact/fetchAndCache/storeArtifact — the
+// never calls StreamAcquire/fetchAndCache/storeArtifact — the
 // separation from the normal request path is structural, not a
 // conditional bypass flag.
 //

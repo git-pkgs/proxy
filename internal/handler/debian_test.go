@@ -381,8 +381,10 @@ func TestDebianHandler_LegacyPackageEntryServedForItsPath(t *testing.T) {
 	h := NewDebianHandler(proxy, "http://proxy.example", "https://archive.test", map[string]string{"docker": archive.URL})
 
 	// The entry an earlier version cached for the bullseye path.
-	legacy, err := proxy.GetOrFetchArtifactFromURL(context.Background(), "deb", "containerd.io", "1.7.25-1",
-		"docker/containerd.io_1.7.25-1_amd64.deb", archive.URL+strings.TrimPrefix(debianBullseyePackage, "/docker"))
+	legacy, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "deb", Name: "containerd.io", Version: "1.7.25-1", Filename: "docker/containerd.io_1.7.25-1_amd64.deb",
+		DownloadURL: archive.URL + strings.TrimPrefix(debianBullseyePackage, "/docker"),
+	})
 	if err != nil {
 		t.Fatalf("seed legacy entry: %v", err)
 	}

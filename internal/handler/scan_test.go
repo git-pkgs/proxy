@@ -53,7 +53,7 @@ func newTestScanGroup(t testing.TB, scanURL string, failOpen bool) *scanner.Grou
 	return g
 }
 
-func TestGetOrFetchArtifact_ScanAllowed(t *testing.T) {
+func TestStreamAcquire_ScanAllowed(t *testing.T) {
 	proxy, db, store, fetcher := setupTestProxy(t)
 	proxy.ScanSigningKey = []byte("test-signing-key")
 	proxy.Scanners = newTestScanGroup(t, newTestScanServer(t, true, "").URL, false)
@@ -63,7 +63,9 @@ func TestGetOrFetchArtifact_ScanAllowed(t *testing.T) {
 		ContentType: "application/gzip",
 	}
 
-	result, err := proxy.GetOrFetchArtifact(context.Background(), "npm", "leftpad", "1.0.0", "leftpad-1.0.0.tgz")
+	result, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "npm", Name: "leftpad", Version: "1.0.0", Filename: "leftpad-1.0.0.tgz",
+	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -87,7 +89,7 @@ func TestGetOrFetchArtifact_ScanAllowed(t *testing.T) {
 	}
 }
 
-func TestGetOrFetchArtifact_ScanBlocked(t *testing.T) {
+func TestStreamAcquire_ScanBlocked(t *testing.T) {
 	proxy, db, store, fetcher := setupTestProxy(t)
 	proxy.ScanSigningKey = []byte("test-signing-key")
 	proxy.Scanners = newTestScanGroup(t, newTestScanServer(t, false, "malware detected").URL, false)
@@ -97,7 +99,9 @@ func TestGetOrFetchArtifact_ScanBlocked(t *testing.T) {
 		ContentType: "application/gzip",
 	}
 
-	_, err := proxy.GetOrFetchArtifact(context.Background(), "npm", "evilpkg", "1.0.0", "evilpkg-1.0.0.tgz")
+	_, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "npm", Name: "evilpkg", Version: "1.0.0", Filename: "evilpkg-1.0.0.tgz",
+	})
 	if err == nil {
 		t.Fatal("expected error for blocked artifact")
 	}
@@ -121,7 +125,7 @@ func TestGetOrFetchArtifact_ScanBlocked(t *testing.T) {
 	}
 }
 
-func TestGetOrFetchArtifact_BlockedDeleteSurvivesClientDisconnect(t *testing.T) {
+func TestStreamAcquire_BlockedDeleteSurvivesClientDisconnect(t *testing.T) {
 	proxy, db, store, fetcher := setupTestProxy(t)
 	proxy.ScanSigningKey = []byte("test-signing-key")
 
@@ -144,7 +148,9 @@ func TestGetOrFetchArtifact_BlockedDeleteSurvivesClientDisconnect(t *testing.T) 
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(20*time.Millisecond, cancel)
 
-	_, err := proxy.GetOrFetchArtifact(ctx, "npm", "evilpkg", "1.0.0", "evilpkg-1.0.0.tgz")
+	_, err := proxy.StreamAcquire(ctx, ArtifactRequest{
+		Ecosystem: "npm", Name: "evilpkg", Version: "1.0.0", Filename: "evilpkg-1.0.0.tgz",
+	})
 	if err == nil {
 		t.Fatal("expected error for blocked artifact")
 	}
@@ -162,7 +168,7 @@ func TestGetOrFetchArtifact_BlockedDeleteSurvivesClientDisconnect(t *testing.T) 
 	}
 }
 
-func TestGetOrFetchArtifact_ScanErrorFailClosed(t *testing.T) {
+func TestStreamAcquire_ScanErrorFailClosed(t *testing.T) {
 	proxy, db, store, fetcher := setupTestProxy(t)
 	proxy.ScanSigningKey = []byte("test-signing-key")
 
@@ -177,7 +183,9 @@ func TestGetOrFetchArtifact_ScanErrorFailClosed(t *testing.T) {
 		ContentType: "application/gzip",
 	}
 
-	_, err := proxy.GetOrFetchArtifact(context.Background(), "npm", "flaky", "1.0.0", "flaky-1.0.0.tgz")
+	_, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "npm", Name: "flaky", Version: "1.0.0", Filename: "flaky-1.0.0.tgz",
+	})
 	if err == nil {
 		t.Fatal("expected error when scanner infrastructure fails")
 	}
@@ -201,7 +209,7 @@ func TestGetOrFetchArtifact_ScanErrorFailClosed(t *testing.T) {
 	}
 }
 
-func TestGetOrFetchArtifact_ScanErrorFailOpen(t *testing.T) {
+func TestStreamAcquire_ScanErrorFailOpen(t *testing.T) {
 	proxy, db, store, fetcher := setupTestProxy(t)
 	proxy.ScanSigningKey = []byte("test-signing-key")
 
@@ -216,7 +224,9 @@ func TestGetOrFetchArtifact_ScanErrorFailOpen(t *testing.T) {
 		ContentType: "application/gzip",
 	}
 
-	result, err := proxy.GetOrFetchArtifact(context.Background(), "npm", "flaky", "1.0.0", "flaky-1.0.0.tgz")
+	result, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "npm", Name: "flaky", Version: "1.0.0", Filename: "flaky-1.0.0.tgz",
+	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v (FailOpen must treat scanner infra failure as allowed)", err)
 	}
@@ -235,7 +245,7 @@ func TestGetOrFetchArtifact_ScanErrorFailOpen(t *testing.T) {
 	}
 }
 
-func TestGetOrFetchArtifact_ScanSurvivesClientDisconnect(t *testing.T) {
+func TestStreamAcquire_ScanSurvivesClientDisconnect(t *testing.T) {
 	proxy, db, store, fetcher := setupTestProxy(t)
 	proxy.ScanSigningKey = []byte("test-signing-key")
 
@@ -260,7 +270,9 @@ func TestGetOrFetchArtifact_ScanSurvivesClientDisconnect(t *testing.T) {
 	time.AfterFunc(20*time.Millisecond, cancel)
 
 	start := time.Now()
-	result, err := proxy.GetOrFetchArtifact(ctx, "npm", "leftpad", "1.0.0", "leftpad-1.0.0.tgz")
+	result, err := proxy.StreamAcquire(ctx, ArtifactRequest{
+		Ecosystem: "npm", Name: "leftpad", Version: "1.0.0", Filename: "leftpad-1.0.0.tgz",
+	})
 	elapsed := time.Since(start)
 	if err != nil {
 		t.Fatalf("unexpected error: %v (a cancelled client context must not be mistaken for a scanner failure)", err)
@@ -268,7 +280,7 @@ func TestGetOrFetchArtifact_ScanSurvivesClientDisconnect(t *testing.T) {
 	defer func() { _ = result.Reader.Close() }()
 
 	if elapsed < scanDelay {
-		t.Errorf("GetOrFetchArtifact returned after %v, want it to wait out the full scan (%v) despite client cancellation", elapsed, scanDelay)
+		t.Errorf("StreamAcquire returned after %v, want it to wait out the full scan (%v) despite client cancellation", elapsed, scanDelay)
 	}
 
 	cached, err := db.GetCachedArtifact(
@@ -284,7 +296,7 @@ func TestGetOrFetchArtifact_ScanSurvivesClientDisconnect(t *testing.T) {
 	}
 }
 
-func TestGetOrFetchArtifact_ScanDisabledIsNoOp(t *testing.T) {
+func TestStreamAcquire_ScanDisabledIsNoOp(t *testing.T) {
 	proxy, db, _, fetcher := setupTestProxy(t)
 	// proxy.Scanners left nil: scanning disabled.
 
@@ -293,7 +305,9 @@ func TestGetOrFetchArtifact_ScanDisabledIsNoOp(t *testing.T) {
 		ContentType: "application/gzip",
 	}
 
-	result, err := proxy.GetOrFetchArtifact(context.Background(), "npm", "plainpkg", "1.0.0", "plainpkg-1.0.0.tgz")
+	result, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "npm", Name: "plainpkg", Version: "1.0.0", Filename: "plainpkg-1.0.0.tgz",
+	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

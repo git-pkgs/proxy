@@ -502,8 +502,10 @@ func (m *imageMirror) mirrorBlob(ctx context.Context, digest string) (int64, boo
 		}
 		return 0, false, nil
 	}
-	result, err := proxy.GetOrFetchArtifactFromURLWithDigest(ctx, "oci", m.cacheName, digest, digest,
-		fmt.Sprintf("%s/v2/%s/blobs/%s", m.registryURL, m.upstreamName, digest), digest)
+	result, err := proxy.StreamAcquire(ctx, ArtifactRequest{
+		Ecosystem: "oci", Name: m.cacheName, Version: digest, Filename: digest,
+		DownloadURL: fmt.Sprintf("%s/v2/%s/blobs/%s", m.registryURL, m.upstreamName, digest), Digest: digest,
+	})
 	if err != nil {
 		return 0, false, fmt.Errorf("blob %s: %w", digest, err)
 	}

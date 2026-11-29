@@ -177,8 +177,9 @@ func (h *DebianHandler) handlePackageDownload(
 		"repository", repository,
 		"name", name, "version", version, "arch", arch, "filename", filename)
 
-	result, err := h.proxy.GetOrFetchArtifactFromURL(
-		r.Context(), "deb", name, version, cacheFilename, downloadURL)
+	result, err := h.proxy.StreamAcquire(r.Context(), ArtifactRequest{
+		Ecosystem: "deb", Name: name, Version: version, Filename: cacheFilename, DownloadURL: downloadURL,
+	})
 	if err != nil {
 		h.proxy.serveArtifactError(w, err, "failed to fetch package")
 		return

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/git-pkgs/proxy/internal/handler"
 	"github.com/git-pkgs/registries"
 )
 
@@ -22,7 +23,10 @@ func refreshRetries(t *testing.T, ecosystem, name string, cached []cachedFile, r
 	m, fetcher := setupRefreshMirror(t, "file")
 	ctx := context.Background()
 	for _, f := range cached {
-		result, err := m.proxy.GetOrFetchArtifactFromURLWithDigest(ctx, ecosystem, name, f.version, f.filename, "https://files.example/"+f.filename, "")
+		result, err := m.proxy.StreamAcquire(ctx, handler.ArtifactRequest{
+			Ecosystem: ecosystem, Name: name, Version: f.version, Filename: f.filename,
+			DownloadURL: "https://files.example/" + f.filename, Digest: "",
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -128,7 +132,10 @@ func TestRefreshLeavesACompleteReleaseAlone(t *testing.T) {
 	m, fetcher := setupRefreshMirror(t, "gem")
 	ctx := context.Background()
 	for _, f := range []cachedFile{{"1.13.6-java", "nokogiri-1.13.6-java.gem"}, {"1.13.7", "nokogiri-1.13.7.gem"}} {
-		result, err := m.proxy.GetOrFetchArtifactFromURLWithDigest(ctx, "gem", "nokogiri", f.version, f.filename, "https://rubygems.example/downloads/"+f.filename, "")
+		result, err := m.proxy.StreamAcquire(ctx, handler.ArtifactRequest{
+			Ecosystem: "gem", Name: "nokogiri", Version: f.version, Filename: f.filename,
+			DownloadURL: "https://rubygems.example/downloads/" + f.filename, Digest: "",
+		})
 		if err != nil {
 			t.Fatal(err)
 		}

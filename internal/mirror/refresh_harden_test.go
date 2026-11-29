@@ -220,7 +220,10 @@ func TestRefreshDebianArchitectureAll(t *testing.T) {
 	if _, _, err := m.proxy.FetchOrCacheMetadata(t.Context(), "debian", "key:bookworm", idx.URL+"/debian/dists/bookworm/InRelease", "*/*"); err != nil {
 		t.Fatal(err)
 	}
-	result, err := m.proxy.GetOrFetchArtifactFromURL(t.Context(), "deb", "ca-certificates", "20230311", "ca-certificates_20230311_all.deb", pool+"ca-certificates_20230311_all.deb")
+	result, err := m.proxy.StreamAcquire(t.Context(), handler.ArtifactRequest{
+		Ecosystem: "deb", Name: "ca-certificates", Version: "20230311", Filename: "ca-certificates_20230311_all.deb",
+		DownloadURL: pool + "ca-certificates_20230311_all.deb",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

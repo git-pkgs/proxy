@@ -330,11 +330,13 @@ func assertRoutesBasics(t *testing.T, handler http.Handler, postPath, traversalP
 	}
 }
 
-func TestGetOrFetchArtifact_CacheHit(t *testing.T) {
+func TestStreamAcquire_CacheHit(t *testing.T) {
 	proxy, db, store, fetcher := setupTestProxy(t)
 	seedPackage(t, db, store, "npm", "lodash", "4.17.21", "lodash-4.17.21.tgz", "cached content")
 
-	result, err := proxy.GetOrFetchArtifact(context.Background(), "npm", "lodash", "4.17.21", "lodash-4.17.21.tgz")
+	result, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "npm", Name: "lodash", Version: "4.17.21", Filename: "lodash-4.17.21.tgz",
+	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -520,7 +522,7 @@ func assertQueuedForDeletion(t *testing.T, db *database.DB, path string) {
 	}
 }
 
-func TestGetOrFetchArtifact_CacheMiss_NoPackage(t *testing.T) {
+func TestStreamAcquire_CacheMiss_NoPackage(t *testing.T) {
 	proxy, _, _, fetcher := setupTestProxy(t)
 	missesBefore := testutil.ToFloat64(metrics.CacheMisses.WithLabelValues("npm", metrics.CacheKindArtifact))
 
@@ -528,7 +530,9 @@ func TestGetOrFetchArtifact_CacheMiss_NoPackage(t *testing.T) {
 	// but we're testing that it tries to fetch (doesn't return from cache).
 	fetcher.fetchErr = errors.New("upstream unavailable")
 
-	_, err := proxy.GetOrFetchArtifact(context.Background(), "npm", "nonexistent", "1.0.0", "nonexistent-1.0.0.tgz")
+	_, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "npm", Name: "nonexistent", Version: "1.0.0", Filename: "nonexistent-1.0.0.tgz",
+	})
 	if err == nil {
 		t.Fatal("expected error for uncached package")
 	}
@@ -538,7 +542,7 @@ func TestGetOrFetchArtifact_CacheMiss_NoPackage(t *testing.T) {
 	}
 }
 
-func TestGetOrFetchArtifactFromURL_CacheMiss_StorageMissing(t *testing.T) {
+func TestStreamAcquireFromURL_CacheMiss_StorageMissing(t *testing.T) {
 	proxy, db, store, fetcher := setupTestProxy(t)
 
 	// Seed DB but don't put the file in storage
@@ -564,7 +568,10 @@ func TestGetOrFetchArtifactFromURL_CacheMiss_StorageMissing(t *testing.T) {
 		ContentType: "application/gzip",
 	}
 
-	result, err := proxy.GetOrFetchArtifactFromURL(context.Background(), "npm", "missing", "1.0.0", "missing-1.0.0.tgz", "https://example.com/missing.tgz")
+	result, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "npm", Name: "missing", Version: "1.0.0", Filename: "missing-1.0.0.tgz",
+		DownloadURL: "https://example.com/missing.tgz",
+	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -594,19 +601,19 @@ func TestArtifactCacheRejectsUnsupportedPackageIdentity(t *testing.T) {
 		t.Fatalf("GetCachedArtifact() error = %v, want unsupported package identity", err)
 	}
 
-	_, err = proxy.GetOrFetchArtifactFromURL(
-		context.Background(), "swift", "apple/example", "1.2.3", "example-1.2.3.zip",
-		"https://registry.example/apple/example/1.2.3.zip",
-	)
+	_, err = proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "swift", Name: "apple/example", Version: "1.2.3", Filename: "example-1.2.3.zip",
+		DownloadURL: "https://registry.example/apple/example/1.2.3.zip",
+	})
 	if !errors.Is(err, errUnsupportedPackageIdentity) {
-		t.Fatalf("GetOrFetchArtifactFromURL() error = %v, want unsupported package identity", err)
+		t.Fatalf("StreamAcquire() error = %v, want unsupported package identity", err)
 	}
 	if fetcher.fetchCalled {
 		t.Error("unsupported package identity reached the artifact fetcher")
 	}
 }
 
-func TestGetOrFetchArtifact_DirectServe_Redirect(t *testing.T) {
+func TestStreamAcquire_DirectServe_Redirect(t *testing.T) {
 	proxy, db, store, fetcher := setupTestProxy(t)
 	seedPackage(t, db, store, "npm", "lodash", "4.17.21", "lodash-4.17.21.tgz", "cached content")
 
@@ -614,7 +621,9 @@ func TestGetOrFetchArtifact_DirectServe_Redirect(t *testing.T) {
 	proxy.DirectServeTTL = 15 * time.Minute
 	store.signedURL = "https://bucket.s3.amazonaws.com/npm/lodash?X-Amz-Signature=abc"
 
-	result, err := proxy.GetOrFetchArtifact(context.Background(), "npm", "lodash", "4.17.21", "lodash-4.17.21.tgz")
+	result, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "npm", Name: "lodash", Version: "4.17.21", Filename: "lodash-4.17.21.tgz",
+	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -639,14 +648,16 @@ func TestGetOrFetchArtifact_DirectServe_Redirect(t *testing.T) {
 	}
 }
 
-func TestGetOrFetchArtifact_DirectServe_FallbackOnUnsupported(t *testing.T) {
+func TestStreamAcquire_DirectServe_FallbackOnUnsupported(t *testing.T) {
 	proxy, db, store, _ := setupTestProxy(t)
 	seedPackage(t, db, store, "npm", "lodash", "4.17.21", "lodash-4.17.21.tgz", "cached content")
 
 	proxy.DirectServe = true
 	// store.signedURL is empty so SignedURL returns ErrSignedURLUnsupported.
 
-	result, err := proxy.GetOrFetchArtifact(context.Background(), "npm", "lodash", "4.17.21", "lodash-4.17.21.tgz")
+	result, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "npm", Name: "lodash", Version: "4.17.21", Filename: "lodash-4.17.21.tgz",
+	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -664,14 +675,16 @@ func TestGetOrFetchArtifact_DirectServe_FallbackOnUnsupported(t *testing.T) {
 	}
 }
 
-func TestGetOrFetchArtifact_DirectServe_FallbackOnError(t *testing.T) {
+func TestStreamAcquire_DirectServe_FallbackOnError(t *testing.T) {
 	proxy, db, store, _ := setupTestProxy(t)
 	seedPackage(t, db, store, "npm", "lodash", "4.17.21", "lodash-4.17.21.tgz", "cached content")
 
 	proxy.DirectServe = true
 	store.signErr = errors.New("signing failed")
 
-	result, err := proxy.GetOrFetchArtifact(context.Background(), "npm", "lodash", "4.17.21", "lodash-4.17.21.tgz")
+	result, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "npm", Name: "lodash", Version: "4.17.21", Filename: "lodash-4.17.21.tgz",
+	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -685,14 +698,16 @@ func TestGetOrFetchArtifact_DirectServe_FallbackOnError(t *testing.T) {
 	}
 }
 
-func TestGetOrFetchArtifact_DirectServe_DisabledIgnoresSigning(t *testing.T) {
+func TestStreamAcquire_DirectServe_DisabledIgnoresSigning(t *testing.T) {
 	proxy, db, store, _ := setupTestProxy(t)
 	seedPackage(t, db, store, "npm", "lodash", "4.17.21", "lodash-4.17.21.tgz", "cached content")
 
 	proxy.DirectServe = false
 	store.signedURL = "https://bucket.example/should-not-be-used"
 
-	result, err := proxy.GetOrFetchArtifact(context.Background(), "npm", "lodash", "4.17.21", "lodash-4.17.21.tgz")
+	result, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "npm", Name: "lodash", Version: "4.17.21", Filename: "lodash-4.17.21.tgz",
+	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -905,12 +920,15 @@ func newRangeTestResult(payload string) *CacheResult {
 	}
 }
 
-func TestGetOrFetchArtifactFromURL_CacheHit(t *testing.T) {
+func TestStreamAcquireFromURL_CacheHit(t *testing.T) {
 	proxy, db, store, fetcher := setupTestProxy(t)
 	seedPackage(t, db, store, "pypi", "requests", "2.28.0", "requests-2.28.0.tar.gz", "pypi content")
 	missesBefore := testutil.ToFloat64(metrics.CacheMisses.WithLabelValues("pypi", metrics.CacheKindArtifact))
 
-	result, err := proxy.GetOrFetchArtifactFromURL(context.Background(), "pypi", "requests", "2.28.0", "requests-2.28.0.tar.gz", "https://pypi.org/files/requests-2.28.0.tar.gz")
+	result, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "pypi", Name: "requests", Version: "2.28.0", Filename: "requests-2.28.0.tar.gz",
+		DownloadURL: "https://pypi.org/files/requests-2.28.0.tar.gz",
+	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -928,7 +946,7 @@ func TestGetOrFetchArtifactFromURL_CacheHit(t *testing.T) {
 	}
 }
 
-func TestGetOrFetchArtifactFromURL_CacheMiss(t *testing.T) {
+func TestStreamAcquireFromURL_CacheMiss(t *testing.T) {
 	proxy, db, store, fetcher := setupTestProxy(t)
 	missesBefore := testutil.ToFloat64(metrics.CacheMisses.WithLabelValues("pypi", metrics.CacheKindArtifact))
 	fetchesBefore := histogramSampleCount(t, metrics.UpstreamFetchDuration.WithLabelValues("pypi"))
@@ -940,7 +958,10 @@ func TestGetOrFetchArtifactFromURL_CacheMiss(t *testing.T) {
 		ContentType: "application/gzip",
 	}
 
-	result, err := proxy.GetOrFetchArtifactFromURL(context.Background(), "pypi", "newpkg", "1.0.0", "newpkg-1.0.0.tar.gz", "https://pypi.org/files/newpkg-1.0.0.tar.gz")
+	result, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "pypi", Name: "newpkg", Version: "1.0.0", Filename: "newpkg-1.0.0.tar.gz",
+		DownloadURL: "https://pypi.org/files/newpkg-1.0.0.tar.gz",
+	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -993,12 +1014,15 @@ func TestGetOrFetchArtifactFromURL_CacheMiss(t *testing.T) {
 	}
 }
 
-func TestGetOrFetchArtifactFromURL_FetchError(t *testing.T) {
+func TestStreamAcquireFromURL_FetchError(t *testing.T) {
 	proxy, _, _, fetcher := setupTestProxy(t)
 	fetcher.fetchErr = errors.New("connection refused")
 	errorsBefore := testutil.ToFloat64(metrics.UpstreamErrors.WithLabelValues("pypi", "fetch_failed"))
 
-	_, err := proxy.GetOrFetchArtifactFromURL(context.Background(), "pypi", "fail", "1.0.0", "fail-1.0.0.tar.gz", "https://pypi.org/files/fail-1.0.0.tar.gz")
+	_, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "pypi", Name: "fail", Version: "1.0.0", Filename: "fail-1.0.0.tar.gz",
+		DownloadURL: "https://pypi.org/files/fail-1.0.0.tar.gz",
+	})
 	if err == nil {
 		t.Fatal("expected error on fetch failure")
 	}
@@ -1015,7 +1039,7 @@ func TestGetOrFetchArtifactFromURL_FetchError(t *testing.T) {
 	}
 }
 
-func TestGetOrFetchArtifactFromURL_StoreError(t *testing.T) {
+func TestStreamAcquireFromURL_StoreError(t *testing.T) {
 	proxy, _, store, fetcher := setupTestProxy(t)
 	store.storeErr = errors.New("disk full")
 	errorsBefore := testutil.ToFloat64(metrics.StorageErrors.WithLabelValues("write"))
@@ -1024,7 +1048,10 @@ func TestGetOrFetchArtifactFromURL_StoreError(t *testing.T) {
 		ContentType: "application/gzip",
 	}
 
-	_, err := proxy.GetOrFetchArtifactFromURL(context.Background(), "pypi", "fail", "1.0.0", "fail-1.0.0.tar.gz", "https://pypi.org/files/fail.tar.gz")
+	_, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "pypi", Name: "fail", Version: "1.0.0", Filename: "fail-1.0.0.tar.gz",
+		DownloadURL: "https://pypi.org/files/fail.tar.gz",
+	})
 	if err == nil {
 		t.Fatal("expected error on store failure")
 	}

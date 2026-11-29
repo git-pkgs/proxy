@@ -231,8 +231,9 @@ func (h *FreeBSDHandler) handlePackageDownload(w http.ResponseWriter, r *http.Re
 	h.proxy.Logger.Info("freebsd package download",
 		"repository", repository, "name", name, "version", version)
 
-	result, err := h.proxy.GetOrFetchArtifactFromURL(
-		r.Context(), freebsdEcosystem, name, version, cacheFilename, downloadURL)
+	result, err := h.proxy.StreamAcquire(r.Context(), ArtifactRequest{
+		Ecosystem: freebsdEcosystem, Name: name, Version: version, Filename: cacheFilename, DownloadURL: downloadURL,
+	})
 	if err != nil {
 		h.proxy.serveArtifactError(w, err, "failed to fetch package")
 		return
