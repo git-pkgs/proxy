@@ -1,0 +1,128 @@
+// Package cli implements the proxy command line.
+package cli
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"strings"
+
+	"github.com/spf13/cobra"
+)
+
+const (
+	exitError = 1
+	exitUsage = 2
+)
+
+// Build identifies the running binary.
+type Build struct {
+	Version string
+	Commit  string
+}
+
+// flagError marks a flag parsing failure so Run can exit with exitUsage.
+type flagError struct{ err error }
+
+func (e *flagError) Error() string { return e.err.Error() }
+func (e *flagError) Unwrap() error { return e.err }
+
+// Run executes the CLI and returns its exit code.
+func Run(args []string, build Build) int {
+	root := Root(build)
+	root.SetArgs(prepareArgs(root, args))
+	cmd, err := root.ExecuteC()
+	if err == nil {
+		return 0
+	}
+	fmt.Fprintln(os.Stderr, err)
+	var fe *flagError
+	if errors.As(err, &fe) {
+		fmt.Fprint(os.Stderr, cmd.UsageString())
+		return exitUsage
+	}
+	return exitError
+}
+
+// Root returns the full command tree. The root command is serve, so proxy
+// with no command starts the server.
+func Root(build Build) *cobra.Command {
+	root := newServeCmd(build)
+	root.Use = "proxy"
+	root.Short = "Package registry caching proxy"
+	root.Long = "git-pkgs proxy caches package artifacts from upstream registries.\n\n" +
+		"With no command, proxy runs serve.\n\n" + serveEnvHelp
+	root.SilenceErrors = true
+	root.SilenceUsage = true
+	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
+		return &flagError{err: err}
+	})
+	root.AddCommand(
+		newServeCmd(build),
+		newStatsCmd(),
+		newMirrorCmd(),
+		newHostedCmd(os.Getenv, os.Stdout, &http.Client{Timeout: hostedClientTimeout}),
+	)
+	return root
+}
+
+// prepareArgs rewrites single-dash long flags to the two-dash form cobra
+// parses. It follows command words the way cobra does, so the value after a
+// flag of the selected command is copied through untouched.
+func prepareArgs(root *cobra.Command, args []string) []string {
+	root.InitDefaultCompletionCmd()
+	cmd, descend := root, true
+
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			return append(out, args[i:]...)
+		}
+		name := longFlagName(arg)
+		if name == "" {
+			out = append(out, arg)
+			if descend && !strings.HasPrefix(arg, "-") {
+				next := subcommand(cmd, arg)
+				descend = next != nil
+				if descend {
+					cmd = next
+				}
+			}
+			continue
+		}
+		out = append(out, "--"+strings.TrimLeft(arg, "-"))
+		f := cmd.Flags().Lookup(name)
+		takesValue := f != nil && f.NoOptDefVal == "" && !strings.Contains(arg, "=")
+		if takesValue && i+1 < len(args) {
+			i++
+			out = append(out, args[i])
+		}
+	}
+	return out
+}
+
+func subcommand(cmd *cobra.Command, name string) *cobra.Command {
+	for _, sub := range cmd.Commands() {
+		if sub.Name() == name {
+			return sub
+		}
+	}
+	return nil
+}
+
+// longFlagName returns the flag name in -name, --name, -name=v or --name=v.
+// It returns "" for anything else, including single-letter shorthands.
+func longFlagName(arg string) string {
+	rest, ok := strings.CutPrefix(arg, "-")
+	if !ok {
+		return ""
+	}
+	rest, doubleDash := strings.CutPrefix(rest, "-")
+	name, _, _ := strings.Cut(rest, "=")
+	if !doubleDash && len(name) == 1 {
+		return ""
+	}
+	return name
+}

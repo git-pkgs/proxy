@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"bytes"
@@ -40,6 +40,26 @@ func hostedTestServer(t *testing.T, status int, response string) (*httptest.Serv
 
 func hostedEnv(vars map[string]string) func(string) string {
 	return func(key string) string { return vars[key] }
+}
+
+// runHosted runs proxy hosted with args, the subcommand first.
+func runHosted(args []string, getenv func(string) string, stdout io.Writer, client *http.Client) error {
+	cmd := newHostedCmd(getenv, stdout, client)
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	cmd.SetArgs(prepareArgs(cmd, args))
+	return cmd.Execute()
+}
+
+func runPush(args []string, getenv func(string) string, stdout io.Writer, client *http.Client) error {
+	return runHosted(append([]string{"push"}, args...), getenv, stdout, client)
+}
+
+func runList(args []string, getenv func(string) string, stdout io.Writer, client *http.Client) error {
+	return runHosted(append([]string{"list"}, args...), getenv, stdout, client)
+}
+
+func runDelete(args []string, getenv func(string) string, stdout io.Writer, client *http.Client) error {
+	return runHosted(append([]string{"delete"}, args...), getenv, stdout, client)
 }
 
 func writeArchive(t *testing.T, name, content string) string {

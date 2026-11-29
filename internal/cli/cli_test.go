@@ -1,14 +1,17 @@
-package main
+package cli
 
 import (
 	"bytes"
 	"errors"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/git-pkgs/proxy/internal/database"
 )
@@ -16,20 +19,27 @@ import (
 const (
 	cliHelperEnv     = "PROXY_TEST_CLI"
 	cliHelperArgsEnv = "PROXY_TEST_CLI_ARGS"
+
+	serveStartTimeout = 30 * time.Second
+	serveStartPoll    = 100 * time.Millisecond
 )
 
+// runMain runs the CLI with args as cmd/proxy does and exits with its status.
+func runMain(args ...string) {
+	os.Exit(Run(args, Build{Version: "dev", Commit: "unknown"}))
+}
+
 // TestCLIHelperProcess is not a test: runCLI re-executes the test binary
-// with cliHelperEnv set so main() runs with the arguments in cliHelperArgsEnv.
+// with cliHelperEnv set so Run gets the arguments in cliHelperArgsEnv.
 func TestCLIHelperProcess(*testing.T) {
 	if os.Getenv(cliHelperEnv) != "1" {
 		return
 	}
-	os.Args = []string{"proxy"}
-	if args := os.Getenv(cliHelperArgsEnv); args != "" {
-		os.Args = append(os.Args, strings.Split(args, "\n")...)
+	var args []string
+	if joined := os.Getenv(cliHelperArgsEnv); joined != "" {
+		args = strings.Split(joined, "\n")
 	}
-	main()
-	os.Exit(0)
+	runMain(args...)
 }
 
 type cliResult struct {
@@ -39,12 +49,12 @@ type cliResult struct {
 
 func (r cliResult) output() string { return r.stdout + r.stderr }
 
-// runCLI runs proxy with args in a helper process. PROXY_* variables of the
-// test environment are dropped; env adds the ones the invocation needs.
-func runCLI(t *testing.T, env []string, args ...string) cliResult {
-	t.Helper()
+// helperCommand builds the helper process that runs proxy with args in dir.
+// PROXY_* variables of the test environment are dropped; env adds the ones
+// the invocation needs.
+func helperCommand(dir string, env, args []string) *exec.Cmd {
 	cmd := exec.Command(os.Args[0], "-test.run=^TestCLIHelperProcess$")
-	cmd.Dir = t.TempDir()
+	cmd.Dir = dir
 	for _, kv := range os.Environ() {
 		if !strings.HasPrefix(kv, "PROXY_") {
 			cmd.Env = append(cmd.Env, kv)
@@ -52,6 +62,13 @@ func runCLI(t *testing.T, env []string, args ...string) cliResult {
 	}
 	cmd.Env = append(cmd.Env, env...)
 	cmd.Env = append(cmd.Env, cliHelperEnv+"=1", cliHelperArgsEnv+"="+strings.Join(args, "\n"))
+	return cmd
+}
+
+// runCLI runs proxy with args in a helper process.
+func runCLI(t *testing.T, env []string, args ...string) cliResult {
+	t.Helper()
+	cmd := helperCommand(t.TempDir(), env, args)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 
@@ -116,6 +133,7 @@ func TestCLIInvocations(t *testing.T) {
 		{name: "serve unknown flag", args: []string{"serve", "-nope"}, code: 2},
 		{name: "stats unknown flag", args: []string{"stats", "--nope"}, code: 2},
 		{name: "mirror unknown flag", args: []string{"mirror", "-nope"}, code: 2},
+		{name: "unknown dotted flag", args: []string{"-test.v=true", "-version"}, code: 2},
 
 		{name: "default serve config", args: []string{"-config", missing}, code: 1, output: []string{"error loading config"}},
 		{name: "serve config equals", args: []string{"serve", "--config=" + missing}, code: 1, output: []string{"error loading config"}},
@@ -172,5 +190,109 @@ func TestCLIInvocations(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCLIAddedByCobra(t *testing.T) {
+	dir := t.TempDir()
+	srv, _ := hostedTestServer(t, http.StatusOK, `{"ecosystem":"npm","name":"request","artifacts":[]}`)
+	mirrorStore := []string{"-storage-url", "file://" + filepath.Join(dir, "store"), "-database-path", filepath.Join(dir, "mirror.db")}
+
+	tests := []struct {
+		name   string
+		args   []string
+		code   int
+		output []string
+	}{
+		{name: "help command", args: []string{"help"}, output: []string{"serve", "stats", "mirror", "hosted", "completion"}},
+		{name: "help for a command", args: []string{"help", "mirror"}, output: []string{"--sbom", "--dry-run"}},
+		{name: "help for a nested command", args: []string{"help", "hosted", "push"}, output: []string{"--url", "<ecosystem>"}},
+		{name: "hosted help", args: []string{"hosted", "push", "-h"}, output: []string{"--url"}},
+		{name: "completion", args: []string{"completion", "bash"}, output: []string{"bash completion"}},
+		{name: "completion single-dash flag", args: []string{"completion", "bash", "-no-descriptions"}, output: []string{"bash completion"}},
+		{name: "command after flags", args: append(slices.Clone(mirrorStore), "mirror", "-dry-run", "pkg:npm/lodash@4.17.21"),
+			output: []string{"Would mirror 1 package versions"}},
+		{name: "flags after arguments", args: append([]string{"mirror", "pkg:npm/lodash@4.17.21", "-dry-run"}, mirrorStore...),
+			output: []string{"Would mirror 1 package versions"}},
+		{name: "hosted flags after arguments", args: []string{"hosted", "list", "npm", "request", "-url", srv.URL},
+			output: []string{"VERSION"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := runCLI(t, nil, tt.args...)
+			if got.code != tt.code {
+				t.Fatalf("proxy %v exited with status %d, want %d\n%s", tt.args, got.code, tt.code, got.output())
+			}
+			for _, want := range tt.output {
+				if !strings.Contains(got.output(), want) {
+					t.Errorf("proxy %v output does not contain %q:\n%s", tt.args, want, got.output())
+				}
+			}
+		})
+	}
+}
+
+// proxy with flags and no command is how the Docker image and most service
+// files start the server. A word that is not a command is ignored.
+func TestCLIDefaultCommandServes(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("finding a free port: %v", err)
+	}
+	addr := listener.Addr().String()
+	_ = listener.Close()
+
+	dir := t.TempDir()
+	args := []string{"-listen", addr, "--storage-url=file://" + filepath.ToSlash(filepath.Join(dir, "store")),
+		"-database-path", filepath.Join(dir, "proxy.db"), "server"}
+	cmd := helperCommand(dir, nil, args)
+	var output bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &output, &output
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("starting proxy: %v", err)
+	}
+	defer func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}()
+
+	deadline := time.Now().Add(serveStartTimeout)
+	for time.Now().Before(deadline) {
+		resp, err := http.Get("http://" + addr + "/health")
+		if err == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				return
+			}
+		}
+		time.Sleep(serveStartPoll)
+	}
+	t.Fatalf("proxy %v did not serve /health within %s\n%s", args, serveStartTimeout, output.String())
+}
+
+func TestPrepareArgs(t *testing.T) {
+	tests := []struct {
+		args, want []string
+	}{
+		{nil, []string{}},
+		{[]string{"-listen", ":3000"}, []string{"--listen", ":3000"}},
+		{[]string{"--listen=:3000", "-version"}, []string{"--listen=:3000", "--version"}},
+		{[]string{"serve", "-log-level=debug"}, []string{"serve", "--log-level=debug"}},
+		{[]string{"stats", "-json", "-popular", "5"}, []string{"stats", "--json", "--popular", "5"}},
+		{[]string{"hosted", "push", "-url", "-json", "npm"}, []string{"hosted", "push", "--url", "-json", "npm"}},
+		{[]string{"mirror", "pkg:npm/a", "-dry-run", "--", "-latest"}, []string{"mirror", "pkg:npm/a", "--dry-run", "--", "-latest"}},
+		{[]string{"stats", "-h", "-nope"}, []string{"stats", "-h", "--nope"}},
+		{[]string{"-test.v=true"}, []string{"--test.v=true"}},
+		{[]string{"-config", "x", "mirror", "-dry-run", "pkg:npm/a"}, []string{"--config", "x", "mirror", "--dry-run", "pkg:npm/a"}},
+		{[]string{"-config", "stats", "-json"}, []string{"--config", "stats", "--json"}},
+		{[]string{"server", "stats", "-popular", "5"}, []string{"server", "stats", "--popular", "5"}},
+		{[]string{"completion", "bash", "-no-descriptions"}, []string{"completion", "bash", "--no-descriptions"}},
+		{[]string{"-help"}, []string{"--help"}},
+	}
+	for _, tt := range tests {
+		got := prepareArgs(Root(Build{}), tt.args)
+		if got == nil || !slices.Equal(got, tt.want) {
+			t.Errorf("prepareArgs(%q) = %q, want %q", tt.args, got, tt.want)
+		}
 	}
 }
