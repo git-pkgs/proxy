@@ -283,7 +283,7 @@ func (m *Mirror) mirrorOne(ctx context.Context, pv PackageVersion, tracker *prog
 		return
 	}
 	if pv.fileURL != "" {
-		result, err := m.proxy.StreamAcquire(ctx, handler.ArtifactRequest{
+		result, err := m.proxy.Acquire(ctx, handler.ArtifactRequest{
 			Ecosystem: pv.Ecosystem, Name: pv.Name, Version: pv.Version, Filename: pv.cacheFilename,
 			DownloadURL: pv.fileURL, Digest: pv.digest,
 		})
@@ -334,7 +334,7 @@ func (m *Mirror) mirrorOne(ctx context.Context, pv PackageVersion, tracker *prog
 		m.mirrorGit(ctx, pv, tracker)
 		return
 	}
-	result, err := m.proxy.StreamAcquire(ctx, handler.ArtifactRequest{
+	result, err := m.proxy.Acquire(ctx, handler.ArtifactRequest{
 		Ecosystem: pv.Ecosystem, Name: pv.Name, Version: pv.Version,
 	})
 	if err != nil {
@@ -362,12 +362,11 @@ func (m *Mirror) recordFailure(tracker *progressTracker, pv PackageVersion, err 
 
 // recordResult closes the fetched artifact and counts it as mirrored, or as
 // skipped when it was already cached.
-func (m *Mirror) recordResult(tracker *progressTracker, pv PackageVersion, result *handler.CacheResult) {
-	if result.Reader != nil {
-		_ = result.Reader.Close()
-	}
+func (m *Mirror) recordResult(tracker *progressTracker, pv PackageVersion, result *handler.ApprovedArtifact) {
+	// A mirror run only stores the artifact; nothing is delivered.
+	result.Release()
 
-	if result.Cached {
+	if result.Cached() {
 		tracker.skipped.Add(1)
 		m.logger.Debug("already cached",
 			"ecosystem", pv.Ecosystem, "name", pv.Name, "version", pv.Version)
@@ -399,7 +398,7 @@ func (m *Mirror) mirrorComposer(ctx context.Context, pv PackageVersion, tracker 
 		m.recordFailure(tracker, pv, err)
 		return
 	}
-	result, err := m.proxy.StreamAcquire(ctx, handler.ArtifactRequest{
+	result, err := m.proxy.Acquire(ctx, handler.ArtifactRequest{
 		Ecosystem: pv.Ecosystem, Name: name, Version: v.Number, Filename: filename,
 		DownloadURL: distURL, Integrity: declared,
 	})
@@ -451,7 +450,7 @@ func (m *Mirror) mirrorFiles(ctx context.Context, pv PackageVersion, eco fileEco
 			continue
 		}
 		matched++
-		result, err := m.proxy.StreamAcquire(ctx, handler.ArtifactRequest{
+		result, err := m.proxy.Acquire(ctx, handler.ArtifactRequest{
 			Ecosystem: pv.Ecosystem, Name: name, Version: version, Filename: filename,
 			DownloadURL: file.URL, Digest: fileDigest(file.Integrity),
 		})
@@ -459,10 +458,8 @@ func (m *Mirror) mirrorFiles(ctx context.Context, pv PackageVersion, eco fileEco
 			fail(fmt.Errorf("%s: %w", file.Filename, err))
 			return
 		}
-		if result.Reader != nil {
-			_ = result.Reader.Close()
-		}
-		if !result.Cached {
+		result.Release()
+		if !result.Cached() {
 			fetched++
 			size += result.Artifact.Size
 		}

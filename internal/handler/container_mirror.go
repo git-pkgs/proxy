@@ -502,17 +502,15 @@ func (m *imageMirror) mirrorBlob(ctx context.Context, digest string) (int64, boo
 		}
 		return 0, false, nil
 	}
-	result, err := proxy.StreamAcquire(ctx, ArtifactRequest{
+	blob, err := proxy.Acquire(ctx, ArtifactRequest{
 		Ecosystem: "oci", Name: m.cacheName, Version: digest, Filename: digest,
 		DownloadURL: fmt.Sprintf("%s/v2/%s/blobs/%s", m.registryURL, m.upstreamName, digest), Digest: digest,
 	})
 	if err != nil {
 		return 0, false, fmt.Errorf("blob %s: %w", digest, err)
 	}
-	if result.Reader != nil {
-		_ = result.Reader.Close()
-	}
-	return result.Artifact.Size, true, nil
+	blob.Release()
+	return blob.Artifact.Size, true, nil
 }
 
 // mirrorResponse collects the handler's manifest response in memory.

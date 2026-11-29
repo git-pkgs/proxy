@@ -120,7 +120,7 @@ func (m *Mirror) mirrorDeb(ctx context.Context, pv PackageVersion, tracker *prog
 		fail(fmt.Errorf("%s isn't a package file the Debian handler serves", path))
 		return
 	}
-	result, err := m.proxy.StreamAcquire(ctx, handler.ArtifactRequest{
+	result, err := m.proxy.Acquire(ctx, handler.ArtifactRequest{
 		Ecosystem: pv.Ecosystem, Name: name, Version: fileVersion, Filename: handler.DebianCacheFilename(repository, path),
 		DownloadURL: artifact.URL, Digest: fileDigest(artifact.Integrity),
 	})

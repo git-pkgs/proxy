@@ -77,7 +77,7 @@ func (m *Mirror) mirrorCRAN(ctx context.Context, pv PackageVersion, tracker *pro
 	if sum != "" {
 		declared = "md5-" + sum
 	}
-	result, err := m.proxy.StreamAcquire(ctx, handler.ArtifactRequest{
+	result, err := m.proxy.Acquire(ctx, handler.ArtifactRequest{
 		Ecosystem: pv.Ecosystem, Name: pv.Name, Version: pv.Version, Filename: filename,
 		DownloadURL: downloadURL, Integrity: declared,
 	})

@@ -13,7 +13,7 @@ import (
 // lists. The index is read through the metadata cache, as handleIndex reads
 // it, so with metadata caching on helm finds the chart there as well while
 // the repository is down.
-func (h *HelmHandler) MirrorChart(ctx context.Context, repository, chart, version string) (*CacheResult, error) {
+func (h *HelmHandler) MirrorChart(ctx context.Context, repository, chart, version string) (*ApprovedArtifact, error) {
 	upstreamURL, ok := h.repositories[repository]
 	if !ok {
 		return nil, h.unknownRepositoryError(repository)
@@ -37,7 +37,7 @@ func (h *HelmHandler) MirrorChart(ctx context.Context, repository, chart, versio
 	case h.chartOnCooldown(chart, release.Created):
 		return nil, fmt.Errorf("%s %s is in cooldown, so the index doesn't list it", chart, version)
 	}
-	return h.proxy.StreamAcquire(ctx, ArtifactRequest{
+	return h.proxy.Acquire(ctx, ArtifactRequest{
 		Ecosystem: helmMetadataEcosystem, Name: repository, Version: release.Digest, Filename: release.First.Filename,
 		DownloadURL: release.First.URL, Digest: "sha256:" + release.Digest,
 	})

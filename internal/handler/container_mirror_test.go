@@ -683,3 +683,42 @@ func TestMirrorImageSHA512ReferenceMatchesTag(t *testing.T) {
 		t.Errorf("fetched = %d, want %d as for a sha256 reference", got.Fetched, want.Fetched)
 	}
 }
+
+// A blob fetched but not recorded is deleted once nobody holds it. A mirror
+// run delivers nothing, so it has to let go of the blob.
+func TestMirrorImageReleasesAnUnrecordedBlob(t *testing.T) {
+	registry, image := newFakeImageRegistry(t)
+	proxy, db, store, _ := setupTestProxy(t)
+	proxy.HTTPClient = registry.server.Client()
+	proxy.Fetcher = fetch.NewFetcher(fetch.WithHTTPClient(registry.server.Client()), fetch.WithMaxRetries(0))
+	proxy.MetadataTTL = 0
+	h := NewContainerHandlerWithRegistry(proxy, "http://proxy.example", registry.server.URL)
+	ref := ImageRef{Name: "team/app", References: []string{"multi"}}
+
+	if _, err := h.MirrorImage(context.Background(), ref, nil); err != nil {
+		t.Fatalf("first MirrorImage: %v", err)
+	}
+	var path string
+	if err := db.QueryRow("SELECT storage_path FROM artifacts WHERE filename = ?", image.amd64Layer).Scan(&path); err != nil {
+		t.Fatal(err)
+	}
+	if err := proxy.Storage.Delete(context.Background(), path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TRIGGER refuse_queue BEFORE INSERT ON pending_deletes
+		BEGIN SELECT RAISE(ABORT, 'queue refused'); END`); err != nil {
+		t.Fatal(err)
+	}
+	before := storedFiles(store)
+	gets := registry.blobGets.Load()
+
+	if _, err := h.MirrorImage(context.Background(), ref, nil); err != nil {
+		t.Fatalf("second MirrorImage: %v", err)
+	}
+	if got := registry.blobGets.Load() - gets; got != 1 {
+		t.Fatalf("second run fetched %d blobs, want the one missing from storage", got)
+	}
+	if after := storedFiles(store); len(after) != len(before) {
+		t.Errorf("stored objects went from %d to %d, want the unrecorded blob deleted", len(before), len(after))
+	}
+}

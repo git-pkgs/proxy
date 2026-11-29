@@ -317,14 +317,20 @@ func swiftSourceArchiveKey(scope, name, version string) (swiftArchiveKey, error)
 	return key, nil
 }
 
-// fetchSourceArchive returns the source archive under key from the cache, or
-// fetches it from upstreamURL, verified against the checksum in info.
-func (h *SwiftHandler) fetchSourceArchive(ctx context.Context, key swiftArchiveKey, version, upstreamURL string, headers http.Header, info swiftArchiveInfo) (*CacheResult, error) {
-	return h.proxy.StreamAcquire(ctx, ArtifactRequest{
+// sourceArchiveRequest names the source archive under key, fetched from
+// upstreamURL on a cache miss and verified against the checksum in info.
+func sourceArchiveRequest(key swiftArchiveKey, version, upstreamURL string, headers http.Header, info swiftArchiveInfo) ArtifactRequest {
+	return ArtifactRequest{
 		Ecosystem: "swift", Name: key.packageName, Version: version, Filename: key.filename,
 		DownloadURL: upstreamURL, Headers: headers, upstreamHash: info.checksum,
 		cachePackagePURL: key.packagePURL, cacheVersionPURL: key.versionPURL,
-	})
+	}
+}
+
+// fetchSourceArchive serves the source archive under key from the cache, or
+// fetches it; see sourceArchiveRequest.
+func (h *SwiftHandler) fetchSourceArchive(ctx context.Context, key swiftArchiveKey, version, upstreamURL string, headers http.Header, info swiftArchiveInfo) (*CacheResult, error) {
+	return h.proxy.StreamAcquire(ctx, sourceArchiveRequest(key, version, upstreamURL, headers, info))
 }
 
 func (h *SwiftHandler) handleSourceArchiveHead(
