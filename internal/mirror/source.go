@@ -216,6 +216,8 @@ func (s *SBOMSource) extractPURLs() ([]string, error) {
 		return nil, err
 	}
 	var purls []string
+	// A package listed more than once is mirrored once.
+	seen := make(map[string]bool)
 	for _, p := range doc.Packages {
 		for _, ref := range p.ExternalRefs {
 			if ref.Type != "purl" || ref.Locator == "" {
@@ -231,6 +233,10 @@ func (s *SBOMSource) extractPURLs() ([]string, error) {
 					locator = parsed.WithVersion(p.Version).String()
 				}
 			}
+			if seen[locator] {
+				continue
+			}
+			seen[locator] = true
 			purls = append(purls, locator)
 		}
 	}
