@@ -392,6 +392,14 @@ upstream:
       token: "${SUPERMARKET_TOKEN}"
 ```
 
+### Changing an upstream
+
+Pointing an ecosystem at another upstream keeps its cache. Cached files are found by package name, version and filename, not by the upstream they came from.
+
+The index follows the configured upstream. Versions the new upstream doesn't list drop out of the index the proxy serves: at once without `cache_metadata`, and once the cached copy is older than `metadata_ttl` with it. Their cached files stay downloadable for clients that request them by URL, for example from a lockfile.
+
+A cached file can differ from the one the new upstream serves under the same name, and a client that checks its download against the index then refuses the cached copy. For PyPI the proxy reads the SHA-256 the upstream's JSON API (`/pypi/{name}/json`) lists for each file it serves. A cached file with another SHA-256 is fetched again, and a fetched file with another SHA-256 is neither served nor cached. This costs one read of the JSON API for each download, which `cache_metadata` answers from the cache within `metadata_ttl`. A file is served unchecked when the upstream has no JSON API for the package or its document doesn't list the file.
+
 ### Turning ecosystems off
 
 Every built-in package route is served by default. `disabled_ecosystems` (`PROXY_DISABLED_ECOSYSTEMS`, a comma-separated list) turns ecosystems off by key:
