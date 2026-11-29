@@ -11,6 +11,7 @@ import (
 
 	"github.com/git-pkgs/cooldown"
 	"github.com/git-pkgs/proxy/internal/database"
+	"github.com/git-pkgs/proxy/internal/metadata/golang"
 )
 
 // withheldTestProxy returns a proxy with a database and a three day cooldown,
@@ -504,7 +505,7 @@ func TestGoListOfModuleWithCapitalsRecordsNoSecondRow(t *testing.T) {
 		case "/example.com/!mod/@v/list":
 			_, _ = w.Write([]byte("v1.1.0\n"))
 		case "/example.com/!mod/@v/v1.1.0.info":
-			_ = json.NewEncoder(w).Encode(goInfo{Version: "v1.1.0", Time: now.Add(-time.Hour)})
+			_ = json.NewEncoder(w).Encode(golang.Info{Version: "v1.1.0", Time: now.Add(-time.Hour)})
 		default:
 			http.NotFound(w, r)
 		}

@@ -2,16 +2,13 @@ package handler
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/git-pkgs/proxy/internal/metadata/golang"
 	gomodule "golang.org/x/mod/module"
-	"golang.org/x/mod/semver"
-	"golang.org/x/sync/errgroup"
 )
 
 // Go cooldown measures a version by the Time in its .info, which the module
@@ -23,16 +20,7 @@ import (
 // GOPROXY entry on 404 and 410, so with GOPROXY=proxy,direct a 404 would let
 // it fetch the version directly.
 
-// goInfoFetchLimit bounds the .info requests made at once to filter a list.
-const goInfoFetchLimit = 8
-
 const errGoCooldown = "version is in cooldown"
-
-// goInfo is the JSON served for a version's .info and for @latest.
-type goInfo struct {
-	Version string    `json:"Version"`
-	Time    time.Time `json:"Time"`
-}
 
 func (h *GoHandler) cooldownEnabled() bool {
 	return h.proxy.Cooldown != nil && h.proxy.Cooldown.Enabled()
@@ -107,8 +95,8 @@ func (h *GoHandler) publishTime(ctx context.Context, escapedModule, module, vers
 	if err != nil {
 		return time.Time{}, err
 	}
-	var info goInfo
-	if err := json.Unmarshal(body, &info); err != nil {
+	info, err := golang.ParseInfo(body)
+	if err != nil {
 		return time.Time{}, err
 	}
 	if !info.Time.IsZero() {
@@ -154,48 +142,23 @@ func (h *GoHandler) refuseCooldown(w http.ResponseWriter, module, version string
 }
 
 // allowedVersions returns the listed versions of module that are out of
-// cooldown, in their upstream order.
+// cooldown, in their upstream order; see golang.FilterList.
 func (h *GoHandler) allowedVersions(ctx context.Context, escapedModule, module string) ([]string, error) {
 	body, err := h.fetchGoMetadata(ctx, escapedModule, module, "@v/list")
 	if err != nil {
 		return nil, err
 	}
-	var versions []string
-	for line := range strings.SplitSeq(string(body), "\n") {
-		if v := strings.TrimSpace(line); v != "" {
-			versions = append(versions, v)
-		}
-	}
-
-	keep := make([]bool, len(versions))
-	times := make([]time.Time, len(versions))
-	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(goInfoFetchLimit)
-	for i, v := range versions {
-		g.Go(func() error {
-			published, err := h.publishTime(gctx, escapedModule, module, v)
-			if err != nil {
-				return fmt.Errorf("reading time of %s: %w", v, err)
-			}
-			keep[i] = h.allowedAt(module, published)
-			times[i] = published
-			return nil
-		})
-	}
-	if err := g.Wait(); err != nil {
-		return nil, err
-	}
-
-	allowed := versions[:0]
-	for i, v := range versions {
-		if keep[i] {
-			allowed = append(allowed, v)
-		} else {
-			h.proxy.Logger.Info("cooldown: filtering go module version", "module", module, "version", v)
-			h.recordWithheld(module, v, times[i])
-		}
-	}
-	return allowed, nil
+	return golang.FilterList(ctx, canonicalPackagePURL("golang", module), body, golang.CooldownOptions{
+		Cooldown:    h.proxy.cooldown(),
+		EvaluatedAt: time.Now(),
+		PublishTime: func(ctx context.Context, version string) (time.Time, error) {
+			return h.publishTime(ctx, escapedModule, module, version)
+		},
+		OnWithheld: func(version string, published time.Time) {
+			h.proxy.Logger.Info("cooldown: filtering go module version", "module", module, "version", version)
+			h.recordWithheld(module, version, published)
+		},
+	})
 }
 
 // recordWithheld records a version the list filter held back. Publish times
@@ -217,9 +180,7 @@ func (h *GoHandler) serveCooldownList(w http.ResponseWriter, r *http.Request, es
 		return
 	}
 	w.Header().Set(headerContentType, "text/plain; charset=utf-8")
-	if len(allowed) > 0 {
-		_, _ = w.Write([]byte(strings.Join(allowed, "\n") + "\n"))
-	}
+	_, _ = w.Write(golang.FormatList(allowed))
 }
 
 // serveCooldownInfo serves a .info, refusing it when the version it names is
@@ -231,8 +192,7 @@ func (h *GoHandler) serveCooldownInfo(w http.ResponseWriter, r *http.Request, es
 		h.writeGoMetadataError(w, err)
 		return
 	}
-	var info goInfo
-	if err := json.Unmarshal(body, &info); err == nil && info.Version != "" {
+	if info, err := golang.ParseInfo(body); err == nil && info.Version != "" {
 		if !h.allowedAt(module, info.Time) {
 			h.recordWithheld(module, info.Version, info.Time)
 			h.refuseCooldown(w, module, info.Version)
@@ -256,8 +216,8 @@ func (h *GoHandler) serveCooldownLatest(w http.ResponseWriter, r *http.Request, 
 		h.writeGoMetadataError(w, err)
 		return
 	}
-	var info goInfo
-	if err := json.Unmarshal(body, &info); err != nil || h.allowedAt(module, info.Time) {
+	info, err := golang.ParseInfo(body)
+	if err != nil || h.allowedAt(module, info.Time) {
 		w.Header().Set(headerContentType, contentTypeJSON)
 		_, _ = w.Write(body)
 		return
@@ -268,7 +228,7 @@ func (h *GoHandler) serveCooldownLatest(w http.ResponseWriter, r *http.Request, 
 		h.writeGoMetadataError(w, err)
 		return
 	}
-	best := newestGoVersion(allowed)
+	best := golang.Newest(allowed)
 	if best == "" {
 		h.refuseCooldown(w, module, info.Version)
 		return
@@ -279,26 +239,4 @@ func (h *GoHandler) serveCooldownLatest(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	h.serveCooldownInfo(w, r, escapedModule, module, escapedVersion+".info")
-}
-
-// newestGoVersion returns the highest release in versions, or the highest
-// pre-release when there is no release.
-func newestGoVersion(versions []string) string {
-	var release, prerelease string
-	for _, v := range versions {
-		if !semver.IsValid(v) {
-			continue
-		}
-		if semver.Prerelease(v) == "" {
-			if release == "" || semver.Compare(v, release) > 0 {
-				release = v
-			}
-		} else if prerelease == "" || semver.Compare(v, prerelease) > 0 {
-			prerelease = v
-		}
-	}
-	if release != "" {
-		return release
-	}
-	return prerelease
 }
