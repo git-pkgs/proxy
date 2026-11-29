@@ -2,6 +2,7 @@ package golang
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -41,10 +42,10 @@ func (o CooldownOptions) enabled() bool {
 	return o.Cooldown != nil && o.Cooldown.Enabled()
 }
 
-// Allowed reports whether a version of packagePURL published at publishedAt
+// allowed reports whether a version of packagePURL published at publishedAt
 // is out of cooldown. A version without a time is, as is every version when
 // no enabled policy is set.
-func (o CooldownOptions) Allowed(packagePURL string, publishedAt time.Time) bool {
+func (o CooldownOptions) allowed(packagePURL string, publishedAt time.Time) bool {
 	if publishedAt.IsZero() || !o.enabled() {
 		return true
 	}
@@ -54,12 +55,15 @@ func (o CooldownOptions) Allowed(packagePURL string, publishedAt time.Time) bool
 // FilterList returns the versions of an @v/list document that are out of
 // cooldown, in its order. The list has no times, so each version's time is
 // read through PublishTime; if one can't be read the filter fails rather
-// than let the version through. With no enabled policy every version is
-// returned and no time is read.
+// than let the version through, as it does when PublishTime is nil. With no
+// enabled policy every version is returned and no time is read.
 func FilterList(ctx context.Context, packagePURL string, list []byte, o CooldownOptions) ([]string, error) {
 	versions := ListVersions(list)
-	if !o.enabled() || o.PublishTime == nil {
+	if !o.enabled() {
 		return versions, nil
+	}
+	if o.PublishTime == nil {
+		return nil, errors.New("filtering go version list: no PublishTime to read version times with")
 	}
 
 	times := make([]time.Time, len(versions))
@@ -81,7 +85,7 @@ func FilterList(ctx context.Context, packagePURL string, list []byte, o Cooldown
 
 	allowed := versions[:0]
 	for i, v := range versions {
-		if o.Allowed(packagePURL, times[i]) {
+		if o.allowed(packagePURL, times[i]) {
 			allowed = append(allowed, v)
 		} else if o.OnWithheld != nil {
 			o.OnWithheld(v, times[i])

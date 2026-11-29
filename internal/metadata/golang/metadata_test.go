@@ -184,6 +184,15 @@ func TestFilterListFailsWhenATimeCannotBeRead(t *testing.T) {
 	}
 }
 
+func TestFilterListFailsWithoutPublishTime(t *testing.T) {
+	got, err := FilterList(context.Background(), testPackagePURL, []byte("v1.0.0\n"), CooldownOptions{
+		Cooldown: testCooldown(), EvaluatedAt: evaluatedAt,
+	})
+	if err == nil {
+		t.Fatalf("allowed = %q, want an error", got)
+	}
+}
+
 func TestFilterListBoundsLookups(t *testing.T) {
 	var versions []string
 	for i := range 40 {
@@ -218,16 +227,16 @@ func TestFilterListBoundsLookups(t *testing.T) {
 
 func TestAllowed(t *testing.T) {
 	o := CooldownOptions{Cooldown: testCooldown(), EvaluatedAt: evaluatedAt}
-	if !o.Allowed(testPackagePURL, time.Time{}) {
+	if !o.allowed(testPackagePURL, time.Time{}) {
 		t.Error("a version without a time is not allowed")
 	}
-	if o.Allowed(testPackagePURL, evaluatedAt.Add(-time.Hour)) {
+	if o.allowed(testPackagePURL, evaluatedAt.Add(-time.Hour)) {
 		t.Error("a version published an hour ago is allowed")
 	}
-	if !o.Allowed(testPackagePURL, evaluatedAt.Add(-4*24*time.Hour)) {
+	if !o.allowed(testPackagePURL, evaluatedAt.Add(-4*24*time.Hour)) {
 		t.Error("a version published four days ago is not allowed")
 	}
-	if !(CooldownOptions{}).Allowed(testPackagePURL, evaluatedAt) {
+	if !(CooldownOptions{}).allowed(testPackagePURL, evaluatedAt) {
 		t.Error("without a policy a version is not allowed")
 	}
 }
