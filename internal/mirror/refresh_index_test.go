@@ -170,11 +170,8 @@ func TestRefreshDebianIndex(t *testing.T) {
 	}
 }
 
-// The Debian handler reads a package by its path in the archive, behind the
-// name of a debian_repositories archive, so that is where a refresh has to
-// cache a newer file, whatever name the older one was cached under. A file
-// cached under another name is only read for the URL it was fetched from,
-// and is otherwise fetched and stored a second time.
+// A file cached under any name but the handler's path key is fetched and
+// stored a second time on the first client request.
 func TestRefreshDebianIndexCachesWhereTheHandlerReads(t *testing.T) {
 	const older, newer = "8.14.1-1", "8.14.1-2"
 	for _, tt := range []struct {

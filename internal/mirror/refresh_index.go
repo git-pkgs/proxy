@@ -198,19 +198,11 @@ func (m *Mirror) newerIndexFiles(ix osIndex, base string, cached []cachedOSFile,
 	return items
 }
 
-// indexCacheFilename returns the name the handler caches the file at newPath
-// under, a path below the repository base, given an older file of the
-// package that is cached. A handler names a file by its path, behind what
-// names the repository, so the newer file takes the older one's name with
-// the path replaced.
-//
-// Debian and RPM packages were once named by file name alone. A handler
-// doesn't read such a name for a new file, so a newer file gets the name by
-// path instead.
+// indexCacheFilename returns the name the handler reads the file at newPath
+// under: the older cached file's name with its path replaced. An older file
+// cached by file name alone gets the path name instead.
 func (m *Mirror) indexCacheFilename(ix osIndex, base string, older cachedOSFile, newPath string) string {
-	// An RPM package is named by its path below upstream.rpm, which also
-	// tells a file name from the same path in a repository that keeps its
-	// files beside repodata.
+	// Checked first, since a file name is also a path beside repodata.
 	if ix.ecosystem == "rpm" {
 		if below, ok := strings.CutPrefix(base+"/", handler.RPMUpstreamURL(m.RPMUpstream)+"/"); ok {
 			return below + newPath
