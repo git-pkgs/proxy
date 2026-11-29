@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/git-pkgs/proxy/internal/handler"
 )
 
 // indexServer serves repository index documents that a test can change.
@@ -155,7 +157,7 @@ func TestRefreshDebianIndex(t *testing.T) {
 	idx.set("/debian/dists/bookworm/InRelease", release)
 	idx.set("/debian/dists/bookworm/main/binary-amd64/Packages.gz", packages("7.88.1-10"))
 	clientFetchesCurl(t, m, "debian", idx.URL+"/debian/dists/bookworm/InRelease",
-		"deb", "7.88.1-10", "curl_7.88.1-10_amd64.deb", idx.URL+"/debian/pool/main/c/curl/curl_7.88.1-10_amd64.deb")
+		"deb", "7.88.1-10", "pool/main/c/curl/curl_7.88.1-10_amd64.deb", idx.URL+"/debian/pool/main/c/curl/curl_7.88.1-10_amd64.deb")
 
 	idx.set("/debian/dists/bookworm/main/binary-amd64/Packages.gz", packages("7.88.1-10+deb12u8"))
 	fetcher.reset()
@@ -167,8 +169,45 @@ func TestRefreshDebianIndex(t *testing.T) {
 	if !slices.Equal(fetcher.fetched(), want) || progress.Completed != 1 || progress.Failed != 0 {
 		t.Fatalf("progress = %+v, fetched %v; want %v", progress, fetcher.fetched(), want)
 	}
-	if names := cachedNames(t, m, "deb", "curl_7.88.1-10+deb12u8_amd64.deb"); !slices.Equal(names, []string{"curl"}) {
+	// Cached where the Debian handler looks for it.
+	if names := cachedNames(t, m, "deb", "pool/main/c/curl/curl_7.88.1-10+deb12u8_amd64.deb"); !slices.Equal(names, []string{"curl"}) {
 		t.Errorf("cached names = %v, want [curl]", names)
+	}
+}
+
+// A file cached under any name but the handler's path key is fetched and
+// stored a second time on the first client request.
+func TestRefreshDebianIndexCachesWhereTheHandlerReads(t *testing.T) {
+	const older, newer = "8.14.1-1", "8.14.1-2"
+	for _, tt := range []struct {
+		name, cached, repository, newDir string
+	}{
+		{"main archive", "pool/main/c/curl/curl_" + older + "_amd64.deb", "", "pool/main/c/curl"},
+		{"named archive", "extra/pool/main/c/curl/curl_" + older + "_amd64.deb", "extra", "pool/main/c/curl"},
+		{"moved to another directory", "extra/pool/main/c/curl/curl_" + older + "_amd64.deb", "extra", "pool/main/c/curl8"},
+		{"cached by file name, main archive", "curl_" + older + "_amd64.deb", "", "pool/main/c/curl"},
+		{"cached by file name, named archive", "extra/curl_" + older + "_amd64.deb", "extra", "pool/main/c/curl"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m, fetcher, idx := setupIndexRefresh(t)
+			packages := func(dir, version string) []byte {
+				return []byte("Package: curl\nVersion: " + version + "\nArchitecture: amd64\nFilename: " + dir + "/curl_" + version + "_amd64.deb\n\n")
+			}
+			idx.set("/debian/dists/trixie/InRelease", []byte("SHA256:\n 0000 1 main/binary-amd64/Packages\n"))
+			idx.set("/debian/dists/trixie/main/binary-amd64/Packages", packages("pool/main/c/curl", older))
+			clientFetchesCurl(t, m, "debian", idx.URL+"/debian/dists/trixie/InRelease",
+				"deb", older, tt.cached, idx.URL+"/debian/pool/main/c/curl/curl_"+older+"_amd64.deb")
+			idx.set("/debian/dists/trixie/main/binary-amd64/Packages", packages(tt.newDir, newer))
+			fetcher.reset()
+
+			if progress := refreshOnce(t, m); progress.Completed != 1 || progress.Failed != 0 {
+				t.Fatalf("progress = %+v, fetched %v; want one mirrored", progress, fetcher.fetched())
+			}
+			want := handler.DebianCacheFilename(tt.repository, tt.newDir+"/curl_"+newer+"_amd64.deb")
+			if names := cachedNames(t, m, "deb", want); !slices.Equal(names, []string{"curl"}) {
+				t.Errorf("cached names under %s = %v, want [curl]", want, names)
+			}
+		})
 	}
 }
 
@@ -186,7 +225,7 @@ func TestRefreshDebianIndexChecksDigest(t *testing.T) {
 	if progress.Failed != 1 || progress.Completed != 0 {
 		t.Errorf("progress = %+v, want the file failing its digest", progress)
 	}
-	if names := cachedNames(t, m, "deb", "curl_7.88.1-11_amd64.deb"); len(names) != 0 {
+	if names := cachedNames(t, m, "deb", "pool/main/c/curl/curl_7.88.1-11_amd64.deb"); len(names) != 0 {
 		t.Errorf("a file failing its digest was cached as %v", names)
 	}
 }
@@ -204,7 +243,7 @@ func TestRefreshRPMIndex(t *testing.T) {
 	idx.set(base+"/repodata/repomd.xml", repomdFor("repodata/aaaa-primary.xml.gz"))
 	idx.set(base+"/repodata/aaaa-primary.xml.gz", primary("10"))
 	clientFetchesCurl(t, m, "rpm", idx.URL+base+"/repodata/repomd.xml",
-		"rpm", "8.6.0-10.fc40", "curl-8.6.0-10.fc40.x86_64.rpm", idx.URL+base+"/Packages/c/curl-8.6.0-10.fc40.x86_64.rpm")
+		"rpm", "8.6.0-10.fc40", "updates/40/Everything/x86_64/Packages/c/curl-8.6.0-10.fc40.x86_64.rpm", idx.URL+base+"/Packages/c/curl-8.6.0-10.fc40.x86_64.rpm")
 
 	idx.set(base+"/repodata/repomd.xml", repomdFor("repodata/bbbb-primary.xml.gz"))
 	idx.set(base+"/repodata/bbbb-primary.xml.gz", primary("11"))
@@ -215,8 +254,55 @@ func TestRefreshRPMIndex(t *testing.T) {
 	if !slices.Equal(fetcher.fetched(), want) || progress.Completed != 1 {
 		t.Fatalf("progress = %+v, fetched %v; want %v", progress, fetcher.fetched(), want)
 	}
-	if names := cachedNames(t, m, "rpm", "curl-8.6.0-11.fc40.x86_64.rpm"); !slices.Equal(names, []string{"curl"}) {
+	// Cached where the RPM handler looks for it.
+	if names := cachedNames(t, m, "rpm", "updates/40/Everything/x86_64/Packages/c/curl-8.6.0-11.fc40.x86_64.rpm"); !slices.Equal(names, []string{"curl"}) {
 		t.Errorf("cached names = %v, want [curl]", names)
+	}
+}
+
+// The RPM handler reads a package by its path below upstream.rpm. A package
+// cached before that, by its file name, is never read again, and neither is
+// a newer one a refresh caches by file name.
+func TestRefreshRPMIndexCachesWhereTheHandlerReads(t *testing.T) {
+	const repo = "updates/40/Everything/x86_64"
+	for _, tt := range []struct{ name, dir, cached string }{
+		{"cached by path", "Packages/c/", repo + "/Packages/c/pkg-8.6.0-10.fc40.x86_64.rpm"},
+		{"cached by file name", "Packages/c/", "pkg-8.6.0-10.fc40.x86_64.rpm"},
+		// The file name is also the path below the repository here.
+		{"cached by file name, files beside repodata", "", "pkg-8.6.0-10.fc40.x86_64.rpm"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m, fetcher, idx := setupIndexRefresh(t)
+			m.RPMUpstream = idx.URL + "/fedora"
+			base := "/fedora/" + repo
+			primary := func(rel string) []byte {
+				return gzipped(t, `<metadata xmlns="http://linux.duke.edu/metadata/common"><package type="rpm"><name>pkg</name><arch>x86_64</arch>`+
+					`<location href="`+tt.dir+`pkg-8.6.0-`+rel+`.fc40.x86_64.rpm"/></package></metadata>`)
+			}
+			idx.set(base+"/repodata/repomd.xml", []byte(`<repomd><data type="primary"><location href="repodata/primary.xml.gz"/></data></repomd>`))
+			idx.set(base+"/repodata/primary.xml.gz", primary("10"))
+			ctx := context.Background()
+			indexURL := idx.URL + base + "/repodata/repomd.xml"
+			if _, _, err := m.proxy.FetchOrCacheMetadata(ctx, "rpm", "key:"+indexURL, indexURL, "*/*"); err != nil {
+				t.Fatal(err)
+			}
+			result, err := m.proxy.GetOrFetchArtifactFromURL(ctx, "rpm", "pkg", "8.6.0-10.fc40", tt.cached,
+				idx.URL+base+"/"+tt.dir+"pkg-8.6.0-10.fc40.x86_64.rpm")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = result.Reader.Close()
+			idx.set(base+"/repodata/primary.xml.gz", primary("11"))
+			fetcher.reset()
+
+			if progress := refreshOnce(t, m); progress.Completed != 1 || progress.Failed != 0 {
+				t.Fatalf("progress = %+v, fetched %v; want one mirrored", progress, fetcher.fetched())
+			}
+			want := repo + "/" + tt.dir + "pkg-8.6.0-11.fc40.x86_64.rpm"
+			if names := cachedNames(t, m, "rpm", want); !slices.Equal(names, []string{"pkg"}) {
+				t.Errorf("cached names under %s = %v, want [pkg]", want, names)
+			}
+		})
 	}
 }
 

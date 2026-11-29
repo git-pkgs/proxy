@@ -222,16 +222,33 @@ func (m *Mirror) newerIndexFiles(ix osIndex, base string, cached []cachedOSFile,
 		if older == nil {
 			continue
 		}
-		cacheFilename := path.Base(n.file.Path)
-		if dir := path.Dir(older.file.Filename); dir != "." {
-			cacheFilename = dir + "/" + cacheFilename
-		}
 		items = append(items, PackageVersion{
 			Ecosystem: ix.ecosystem, Name: n.name, Version: n.version,
-			fileURL: base + "/" + n.file.Path, cacheFilename: cacheFilename, digest: n.file.Digest,
+			fileURL: base + "/" + n.file.Path, cacheFilename: m.indexCacheFilename(ix, base, *older, n.file.Path), digest: n.file.Digest,
 		})
 	}
 	return items
+}
+
+// indexCacheFilename returns the name the handler reads the file at newPath
+// under: the older cached file's name with its path replaced. An older file
+// cached by file name alone gets the path name instead.
+func (m *Mirror) indexCacheFilename(ix osIndex, base string, older cachedOSFile, newPath string) string {
+	// Checked first, since a file name is also a path beside repodata.
+	if ix.ecosystem == "rpm" {
+		if below, ok := strings.CutPrefix(base+"/", handler.RPMUpstreamURL(m.RPMUpstream)+"/"); ok {
+			return below + newPath
+		}
+	}
+	if prefix, ok := strings.CutSuffix(older.file.Filename, older.rel); ok && (prefix == "" || strings.HasSuffix(prefix, "/")) {
+		return prefix + newPath
+	}
+	dir := path.Dir(older.file.Filename)
+	if ix.ecosystem == "deb" {
+		// The older name is the file name behind the repository.
+		return path.Join(dir, newPath)
+	}
+	return path.Join(dir, path.Base(newPath))
 }
 
 // confinedIndexPath reports whether an index entry's path is relative and
