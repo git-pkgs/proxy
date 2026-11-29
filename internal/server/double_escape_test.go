@@ -7,11 +7,6 @@ import (
 	"testing"
 )
 
-// TestProtocolHandlersRejectDoubleEscapedPath sends a path whose escapes were
-// escaped again. Handlers check the path decoded once (rails-7.0.%30.gem)
-// and append the same string to the upstream URL, where the upstream decodes
-// it once more and serves rails-7.0.0.gem: a file other than the one the
-// denylist and cooldown checked.
 func TestProtocolHandlersRejectDoubleEscapedPath(t *testing.T) {
 	transport := &countingTransport{}
 	r := newProtocolRouter(t, &http.Client{Transport: transport}, nil)
