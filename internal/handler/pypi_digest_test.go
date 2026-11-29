@@ -27,11 +27,15 @@ func pypiDigestSetup(t *testing.T) (h http.Handler, proxy *Proxy, setJSON func(s
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
-		if r.URL.Path != "/pypi/demo/json" || document == "" {
+		if r.URL.Path != "/pypi/demo/json" {
 			http.NotFound(w, r)
 			return
 		}
 		jsonRequests.Add(1)
+		if document == "" {
+			http.NotFound(w, r)
+			return
+		}
 		w.Header().Set("Content-Type", contentTypeJSON)
 		_, _ = io.WriteString(w, document)
 	}))
@@ -159,6 +163,19 @@ func TestPyPIDownloadReadsTheJSONAPIOnce(t *testing.T) {
 	if w := pypiDigestGet(t, h, fetcher, "tampered"); w.Code == http.StatusOK {
 		t.Fatalf("served a file whose SHA-256 differs from the declared one: %q", w.Body.String())
 	}
+	if got := jsonRequests.Load(); got != 1 {
+		t.Errorf("JSON API requests = %d, want 1", got)
+	}
+}
+
+// TestPyPIDownloadReadsAMissingJSONAPIOnce checks that with cooldown on, a
+// package the JSON API doesn't know is asked for once: the cooldown check's
+// 404 also answers the SHA-256 lookup.
+func TestPyPIDownloadReadsAMissingJSONAPIOnce(t *testing.T) {
+	h, proxy, _, jsonRequests, fetcher := pypiDigestSetup(t)
+	proxy.Cooldown = &cooldown.Config{Default: "7d"}
+
+	wantPyPIFile(t, pypiDigestGet(t, h, fetcher, "sdist"), "sdist")
 	if got := jsonRequests.Load(); got != 1 {
 		t.Errorf("JSON API requests = %d, want 1", got)
 	}

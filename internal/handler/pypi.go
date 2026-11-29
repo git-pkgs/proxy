@@ -516,7 +516,8 @@ func (h *PyPIHandler) rewriteJSONMetadata(body []byte) ([]byte, []string, error)
 // The time read is stored for storedCooldown, and a newer one stored
 // meanwhile decides.
 //
-// seen, when set, is called with each JSON API document read.
+// seen, when set, is called with each JSON API document read, and with nil
+// when the JSON API has none for the package.
 func (h *PyPIHandler) versionInCooldown(r *http.Request, name, version string, seen func(body []byte)) (bool, error) {
 	if !h.proxy.cooldownApplies("pypi", name) {
 		return false, nil
@@ -532,6 +533,11 @@ func (h *PyPIHandler) versionInCooldown(r *http.Request, name, version string, s
 			return published, listed, err
 		})
 	if errors.Is(err, ErrUpstreamNotFound) {
+		// The JSON API has no document for the package, which lists no
+		// file either.
+		if seen != nil {
+			seen(nil)
+		}
 		return false, nil
 	}
 	if err != nil {
