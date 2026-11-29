@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/git-pkgs/cooldown"
+	"github.com/git-pkgs/proxy/internal/metadata/golang"
 )
 
 type goCooldownUpstream struct {
@@ -45,7 +46,7 @@ func newGoCooldownUpstream(t *testing.T, latest string) *goCooldownUpstream {
 			return
 		}
 		writeInfo := func(v string) {
-			_ = json.NewEncoder(w).Encode(goInfo{Version: v, Time: times[v]})
+			_ = json.NewEncoder(w).Encode(golang.Info{Version: v, Time: times[v]})
 		}
 		switch {
 		case rest == "@v/list":
@@ -137,7 +138,7 @@ func TestGoCooldownLatest(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d: %s", w.Code, w.Body)
 	}
-	var info goInfo
+	var info golang.Info
 	if err := json.Unmarshal(w.Body.Bytes(), &info); err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +152,7 @@ func TestGoCooldownLatestAllowed(t *testing.T) {
 	h, _, _ := goCooldownHandler(t, u)
 
 	w := goGet(h, "/example.com/mod/@latest")
-	var info goInfo
+	var info golang.Info
 	if err := json.Unmarshal(w.Body.Bytes(), &info); err != nil || info.Version != "v1.0.0" {
 		t.Fatalf("@latest = %d %s, want v1.0.0", w.Code, w.Body)
 	}
@@ -170,23 +171,6 @@ func TestGoCooldownDisabledPassesThrough(t *testing.T) {
 	}
 	if w := goGet(h, "/example.com/mod/@v/v1.1.0.info"); w.Code != http.StatusOK {
 		t.Fatalf("info status = %d", w.Code)
-	}
-}
-
-func TestNewestGoVersion(t *testing.T) {
-	tests := []struct {
-		versions []string
-		want     string
-	}{
-		{[]string{"v1.0.0", "v1.10.0", "v1.9.0", "v2.0.0-rc.1"}, "v1.10.0"},
-		{[]string{"v1.0.0-alpha", "v1.0.0-beta"}, "v1.0.0-beta"},
-		{[]string{"v2.0.0+incompatible", "v1.5.0"}, "v2.0.0+incompatible"},
-		{nil, ""},
-	}
-	for _, tt := range tests {
-		if got := newestGoVersion(tt.versions); got != tt.want {
-			t.Errorf("newestGoVersion(%v) = %q, want %q", tt.versions, got, tt.want)
-		}
 	}
 }
 

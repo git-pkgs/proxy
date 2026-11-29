@@ -10,6 +10,7 @@ import (
 
 	"github.com/git-pkgs/cooldown"
 	"github.com/git-pkgs/proxy/internal/config"
+	"github.com/git-pkgs/proxy/internal/metadata/golang"
 )
 
 func TestGoCooldownOverridesIgnoreModuleCase(t *testing.T) {
@@ -25,7 +26,7 @@ func TestGoCooldownOverridesIgnoreModuleCase(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if strings.HasSuffix(r.URL.Path, ".info") {
-					_ = json.NewEncoder(w).Encode(goInfo{Version: "v1.0.0", Time: time.Now()})
+					_ = json.NewEncoder(w).Encode(golang.Info{Version: "v1.0.0", Time: time.Now()})
 					return
 				}
 				_, _ = w.Write([]byte("module zip"))
