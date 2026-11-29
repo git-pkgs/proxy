@@ -1256,6 +1256,8 @@ gcloud iam service-accounts add-iam-policy-binding \
 
 ## CLI Commands
 
+Flags are accepted with one dash or two (`-listen` or `--listen`) and can go before or after positional arguments. `proxy help [command]` prints usage for a command, and `proxy completion <shell>` prints a completion script for bash, zsh, fish or PowerShell. Release archives include man pages under `man/`.
+
 ### serve (default)
 
 Start the proxy server. This is the default command if none is specified.
