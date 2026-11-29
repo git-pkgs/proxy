@@ -66,7 +66,9 @@ func (m *Mirror) mirrorJulia(ctx context.Context, pv PackageVersion, tracker *pr
 		fail(err)
 		return
 	}
-	result, err := m.proxy.GetOrFetchArtifactFromURL(ctx, pv.Ecosystem, name, treeHash, filename, url)
+	result, err := m.proxy.StreamAcquire(ctx, handler.ArtifactRequest{
+		Ecosystem: pv.Ecosystem, Name: name, Version: treeHash, Filename: filename, DownloadURL: url,
+	})
 	if err != nil {
 		fail(err)
 		return

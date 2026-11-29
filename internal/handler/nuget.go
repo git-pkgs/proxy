@@ -170,7 +170,9 @@ func (h *NuGetHandler) handleDownload(w http.ResponseWriter, r *http.Request) {
 	name := strings.ToLower(id)
 	upstreamURL := fmt.Sprintf("%s/v3-flatcontainer/%s/%s/%s", h.upstreamURL, name, version, filename)
 
-	result, err := h.proxy.GetOrFetchArtifactFromURL(r.Context(), "nuget", name, version, filename, upstreamURL)
+	result, err := h.proxy.StreamAcquire(r.Context(), ArtifactRequest{
+		Ecosystem: "nuget", Name: name, Version: version, Filename: filename, DownloadURL: upstreamURL,
+	})
 	if err != nil {
 		h.proxy.serveArtifactError(w, err, "failed to fetch package")
 		return

@@ -359,8 +359,10 @@ func (h *GitHandler) cacheLFSObject(ctx context.Context, repo gitRepository, obj
 			h.proxy.Logger.Warn("git: copying a stored LFS object failed, downloading it", "oid", object.OID, "error", err)
 		}
 	}
-	return h.proxy.getOrFetchArtifactFromURL(ctx, gitEcosystem, repo.lfsName(), object.OID, object.OID,
-		recorded, header, object.OID, "")
+	return h.proxy.StreamAcquire(ctx, ArtifactRequest{
+		Ecosystem: gitEcosystem, Name: repo.lfsName(), Version: object.OID, Filename: object.OID,
+		DownloadURL: recorded, Headers: header, upstreamHash: object.OID,
+	})
 }
 
 // retryLFSDownload reports whether a download from a kept URL failed in a way

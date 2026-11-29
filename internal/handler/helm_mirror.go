@@ -37,8 +37,10 @@ func (h *HelmHandler) MirrorChart(ctx context.Context, repository, chart, versio
 	case h.chartOnCooldown(chart, release.Created):
 		return nil, fmt.Errorf("%s %s is in cooldown, so the index doesn't list it", chart, version)
 	}
-	return h.proxy.GetOrFetchArtifactFromURLWithDigest(ctx, helmMetadataEcosystem, repository, release.Digest,
-		release.First.Filename, release.First.URL, "sha256:"+release.Digest)
+	return h.proxy.StreamAcquire(ctx, ArtifactRequest{
+		Ecosystem: helmMetadataEcosystem, Name: repository, Version: release.Digest, Filename: release.First.Filename,
+		DownloadURL: release.First.URL, Digest: "sha256:" + release.Digest,
+	})
 }
 
 func (h *HelmHandler) unknownRepositoryError(repository string) error {

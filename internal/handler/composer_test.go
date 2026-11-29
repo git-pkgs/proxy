@@ -703,8 +703,10 @@ func TestComposerDownloadBranchMovesOn(t *testing.T) {
 func TestComposerDownloadGitLabSharedName(t *testing.T) {
 	distPath := "/api/v4/projects/v%%2Fp/repository/archive.zip?sha=%s"
 	b := setupComposerMovingBranch(t, distPath)
-	shared, err := b.proxy.GetOrFetchArtifactFromURL(context.Background(), "composer", "v/p", "dev-master",
-		"archive.zip", b.url+fmt.Sprintf(distPath, composerCommitB))
+	shared, err := b.proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "composer", Name: "v/p", Version: "dev-master", Filename: "archive.zip",
+		DownloadURL: b.url + fmt.Sprintf(distPath, composerCommitB),
+	})
 	if err != nil {
 		t.Fatalf("seeding shared entry: %v", err)
 	}
@@ -750,8 +752,10 @@ func TestComposerDownloadCachedFromOtherCommit(t *testing.T) {
 
 	// What proxy versions before the pinned-commit fix stored: the head
 	// under the name of the commit the lock file pins.
-	stale, err := proxy.GetOrFetchArtifactFromURL(context.Background(), "composer", "v/p", "dev-master",
-		composerCommitA+".zip", srv.URL+zipball+composerCommitB)
+	stale, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "composer", Name: "v/p", Version: "dev-master", Filename: composerCommitA + ".zip",
+		DownloadURL: srv.URL + zipball + composerCommitB,
+	})
 	if err != nil {
 		t.Fatalf("seeding stale entry: %v", err)
 	}

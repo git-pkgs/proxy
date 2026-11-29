@@ -216,9 +216,9 @@ func (h *CargoHandler) handleDownload(w http.ResponseWriter, r *http.Request) {
 		url.PathEscape(name),
 		url.PathEscape(filename),
 	)
-	result, err := h.proxy.GetOrFetchArtifactFromURL(
-		r.Context(), "cargo", name, version, filename, downloadURL,
-	)
+	result, err := h.proxy.StreamAcquire(r.Context(), ArtifactRequest{
+		Ecosystem: "cargo", Name: name, Version: version, Filename: filename, DownloadURL: downloadURL,
+	})
 	if err != nil {
 		h.proxy.serveArtifactError(w, err, "failed to fetch crate")
 		return

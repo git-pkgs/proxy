@@ -116,7 +116,9 @@ func setupRefreshMirror(t *testing.T, body string) (*Mirror, *servingFetcher) {
 // cacheNPM downloads a version the way a client would, so it counts as used.
 func cacheNPM(t *testing.T, m *Mirror, name, version string) {
 	t.Helper()
-	result, err := m.proxy.GetOrFetchArtifact(context.Background(), "npm", name, version, "")
+	result, err := m.proxy.StreamAcquire(context.Background(), handler.ArtifactRequest{
+		Ecosystem: "npm", Name: name, Version: version,
+	})
 	if err != nil {
 		t.Fatalf("caching %s@%s: %v", name, version, err)
 	}
@@ -261,7 +263,10 @@ func TestRefreshMirrorsTheFileVariantsClientsFetched(t *testing.T) {
 	m, fetcher := setupRefreshMirror(t, "wheel")
 	ctx := context.Background()
 	for _, f := range []string{"demo-1.0.0-py3-none-any.whl", "demo-1.0.0-cp312-cp312-manylinux_2_17_x86_64.whl"} {
-		result, err := m.proxy.GetOrFetchArtifactFromURLWithDigest(ctx, "pypi", "demo", "1.0.0", f, "https://files.example/"+f, "")
+		result, err := m.proxy.StreamAcquire(ctx, handler.ArtifactRequest{
+			Ecosystem: "pypi", Name: "demo", Version: "1.0.0", Filename: f,
+			DownloadURL: "https://files.example/" + f, Digest: "",
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -303,7 +308,10 @@ func TestRefreshMirrorsTheFileVariantsClientsFetched(t *testing.T) {
 func TestRefreshSelectsVariantsOnlyFromFilesClientsFetched(t *testing.T) {
 	m, fetcher := setupRefreshMirror(t, "wheel")
 	ctx := context.Background()
-	result, err := m.proxy.GetOrFetchArtifactFromURLWithDigest(ctx, "pypi", "demo", "1.0.0", "demo-1.0.0-py3-none-any.whl", "https://files.example/demo-1.0.0-py3-none-any.whl", "")
+	result, err := m.proxy.StreamAcquire(ctx, handler.ArtifactRequest{
+		Ecosystem: "pypi", Name: "demo", Version: "1.0.0", Filename: "demo-1.0.0-py3-none-any.whl",
+		DownloadURL: "https://files.example/demo-1.0.0-py3-none-any.whl", Digest: "",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -343,7 +351,10 @@ func TestRefreshSelectsVariantsOnlyFromFilesClientsFetched(t *testing.T) {
 func TestRefreshRetryDoesNotCountCachedFilesAsDownloaded(t *testing.T) {
 	m, fetcher := setupRefreshMirror(t, "wheel")
 	ctx := context.Background()
-	result, err := m.proxy.GetOrFetchArtifactFromURLWithDigest(ctx, "pypi", "demo", "1.0.0", "demo-1.0.0-py3-none-any.whl", "https://files.example/demo-1.0.0-py3-none-any.whl", "")
+	result, err := m.proxy.StreamAcquire(ctx, handler.ArtifactRequest{
+		Ecosystem: "pypi", Name: "demo", Version: "1.0.0", Filename: "demo-1.0.0-py3-none-any.whl",
+		DownloadURL: "https://files.example/demo-1.0.0-py3-none-any.whl", Digest: "",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -408,7 +419,9 @@ func TestRefreshRetryDoesNotCountCachedFilesAsDownloaded(t *testing.T) {
 func TestRefreshSeesBufferedDownloads(t *testing.T) {
 	m, fetcher := setupRefreshMirror(t, "tarball")
 	m.db.BatchHits(time.Hour, nil)
-	result, err := m.proxy.GetOrFetchArtifact(handler.MirrorFetch(context.Background()), "npm", "lodash", "4.17.20", "")
+	result, err := m.proxy.StreamAcquire(handler.MirrorFetch(context.Background()), handler.ArtifactRequest{
+		Ecosystem: "npm", Name: "lodash", Version: "4.17.20",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -506,7 +519,10 @@ func refreshFetches(t *testing.T, ecosystem, name, oldVersion string, cached []s
 	ctx := context.Background()
 	old := registries.Version{Number: oldVersion, PublishedAt: time.Now().Add(-60 * 24 * time.Hour)}
 	for _, f := range cached {
-		result, err := m.proxy.GetOrFetchArtifactFromURLWithDigest(ctx, ecosystem, name, oldVersion, f, "https://files.example/"+f, "")
+		result, err := m.proxy.StreamAcquire(ctx, handler.ArtifactRequest{
+			Ecosystem: ecosystem, Name: name, Version: oldVersion, Filename: f,
+			DownloadURL: "https://files.example/" + f, Digest: "",
+		})
 		if err != nil {
 			t.Fatal(err)
 		}

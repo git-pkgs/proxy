@@ -65,7 +65,10 @@ func useSharedGate(p *Proxy, db *database.DB, u *limitedUpstream) *upstreamhttp.
 }
 
 func fetchLimited(ctx context.Context, p *Proxy, u *limitedUpstream) error {
-	res, err := p.GetOrFetchArtifactFromURL(ctx, "npm", "left-pad", "1.3.0", "left-pad-1.3.0.tgz", u.artifactURL())
+	res, err := p.StreamAcquire(ctx, ArtifactRequest{
+		Ecosystem: "npm", Name: "left-pad", Version: "1.3.0", Filename: "left-pad-1.3.0.tgz",
+		DownloadURL: u.artifactURL(),
+	})
 	if err == nil {
 		_ = res.Reader.Close()
 	}

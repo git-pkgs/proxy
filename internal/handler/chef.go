@@ -130,8 +130,10 @@ func (h *ChefHandler) handleDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result, err := h.proxy.GetOrFetchArtifactFromURL(
-		r.Context(), chefEcosystem, name, version, h.archiveFilename(name, version), h.upstreamVersionURL(name, version)+"/download")
+	result, err := h.proxy.StreamAcquire(r.Context(), ArtifactRequest{
+		Ecosystem: chefEcosystem, Name: name, Version: version, Filename: h.archiveFilename(name, version),
+		DownloadURL: h.upstreamVersionURL(name, version) + "/download",
+	})
 	if err != nil {
 		h.proxy.serveArtifactError(w, err, "failed to fetch cookbook")
 		return

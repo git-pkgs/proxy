@@ -34,8 +34,10 @@ func newStreamingProxy(t *testing.T, body string) (*Proxy, *mockStorage, *mockFe
 func TestStreamArtifactsFromURLStreamsWithoutStoring(t *testing.T) {
 	proxy, store, fetcher := newStreamingProxy(t, "fetched content")
 
-	result, err := proxy.GetOrFetchArtifactFromURL(context.Background(), "pypi", "newpkg", "1.0.0",
-		"newpkg-1.0.0.tar.gz", "https://pypi.org/files/newpkg-1.0.0.tar.gz")
+	result, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "pypi", Name: "newpkg", Version: "1.0.0", Filename: "newpkg-1.0.0.tar.gz",
+		DownloadURL: "https://pypi.org/files/newpkg-1.0.0.tar.gz",
+	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -72,10 +74,12 @@ func TestStreamArtifactsFromURLStreamsWithoutStoring(t *testing.T) {
 	}
 }
 
-func TestStreamArtifactsGetOrFetchArtifactStreamsWithoutStoring(t *testing.T) {
+func TestStreamArtifactsStreamAcquireStreamsWithoutStoring(t *testing.T) {
 	proxy, store, fetcher := newStreamingProxy(t, "tarball data")
 
-	result, err := proxy.GetOrFetchArtifact(context.Background(), "npm", "leftpad", testVersion100, "leftpad-1.0.0.tgz")
+	result, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "npm", Name: "leftpad", Version: testVersion100, Filename: "leftpad-1.0.0.tgz",
+	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -99,7 +103,9 @@ func TestStreamArtifactsIgnoresCachedArtifacts(t *testing.T) {
 	url := "https://pypi.org/files/newpkg-1.0.0.tar.gz"
 
 	// Populate the cache in normal mode first.
-	result, err := proxy.GetOrFetchArtifactFromURL(context.Background(), "pypi", "newpkg", "1.0.0", "newpkg-1.0.0.tar.gz", url)
+	result, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "pypi", Name: "newpkg", Version: "1.0.0", Filename: "newpkg-1.0.0.tar.gz", DownloadURL: url,
+	})
 	if err != nil {
 		t.Fatalf("priming cache: %v", err)
 	}
@@ -116,7 +122,9 @@ func TestStreamArtifactsIgnoresCachedArtifacts(t *testing.T) {
 
 	fetcher.fetchCalled = false
 	fetcher.artifact = &fetch.Artifact{Body: io.NopCloser(strings.NewReader("new bytes"))}
-	result, err = proxy.GetOrFetchArtifactFromURL(context.Background(), "pypi", "newpkg", "1.0.0", "newpkg-1.0.0.tar.gz", url)
+	result, err = proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "pypi", Name: "newpkg", Version: "1.0.0", Filename: "newpkg-1.0.0.tar.gz", DownloadURL: url,
+	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -132,8 +140,10 @@ func TestStreamArtifactsVerifiesUpstreamDigest(t *testing.T) {
 
 	t.Run("matching digest streams the body", func(t *testing.T) {
 		proxy, _, _ := newStreamingProxy(t, content)
-		result, err := proxy.GetOrFetchArtifactFromURLWithDigest(context.Background(), "oci", "library/app", "v1",
-			"blob", "https://registry.test/blob", "sha256:"+sha256Hex(content))
+		result, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+			Ecosystem: "oci", Name: "library/app", Version: "v1", Filename: "blob",
+			DownloadURL: "https://registry.test/blob", Digest: "sha256:" + sha256Hex(content),
+		})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -156,8 +166,10 @@ func TestStreamArtifactsVerifiesUpstreamDigest(t *testing.T) {
 
 	t.Run("mismatched digest fails the read", func(t *testing.T) {
 		proxy, _, _ := newStreamingProxy(t, content)
-		result, err := proxy.GetOrFetchArtifactFromURLWithDigest(context.Background(), "oci", "library/app", "v1",
-			"blob", "https://registry.test/blob", "sha256:"+sha256Hex("other bytes"))
+		result, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+			Ecosystem: "oci", Name: "library/app", Version: "v1", Filename: "blob",
+			DownloadURL: "https://registry.test/blob", Digest: "sha256:" + sha256Hex("other bytes"),
+		})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -171,8 +183,10 @@ func TestStreamArtifactsVerifiesUpstreamDigest(t *testing.T) {
 
 func TestServeArtifactAbortsOnStreamedDigestMismatch(t *testing.T) {
 	proxy, _, _ := newStreamingProxy(t, "blob bytes")
-	result, err := proxy.GetOrFetchArtifactFromURLWithDigest(context.Background(), "oci", "library/app", "v1",
-		"blob", "https://registry.test/blob", "sha256:"+sha256Hex("other bytes"))
+	result, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "oci", Name: "library/app", Version: "v1", Filename: "blob",
+		DownloadURL: "https://registry.test/blob", Digest: "sha256:" + sha256Hex("other bytes"),
+	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -380,10 +394,11 @@ func TestStreamArtifactsSwiftArchiveHeadIgnoresCachedEntry(t *testing.T) {
 		ContentType: "application/zip",
 	}
 	packagePURL, versionPURL := packageurl.MakeCacheStrings("swift", "apple/example", "1.2.3")
-	cached, err := proxy.getOrFetchArtifactFromURLWithCachePURLs(
-		context.Background(), "swift", "apple/example", "1.2.3", "example-1.2.3.zip",
-		packagePURL, versionPURL, upstream.URL+"/apple/example/1.2.3.zip", nil, hex.EncodeToString(checksum[:]),
-	)
+	cached, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "swift", Name: "apple/example", Version: "1.2.3", Filename: "example-1.2.3.zip",
+		DownloadURL: upstream.URL + "/apple/example/1.2.3.zip", upstreamHash: hex.EncodeToString(checksum[:]),
+		cachePackagePURL: packagePURL, cacheVersionPURL: versionPURL,
+	})
 	if err != nil {
 		t.Fatalf("seeding cache in normal mode: %v", err)
 	}

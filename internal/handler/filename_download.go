@@ -42,9 +42,9 @@ func (p *Proxy) handleFilenameDownload(w http.ResponseWriter, r *http.Request, d
 	}
 
 	downloadURL := d.upstreamURL + r.URL.Path
-	result, err := p.GetOrFetchArtifactFromURL(
-		r.Context(), d.ecosystem, name, version, filename, downloadURL,
-	)
+	result, err := p.StreamAcquire(r.Context(), ArtifactRequest{
+		Ecosystem: d.ecosystem, Name: name, Version: version, Filename: filename, DownloadURL: downloadURL,
+	})
 	if err != nil {
 		p.serveArtifactError(w, err, d.fetchErr)
 		return

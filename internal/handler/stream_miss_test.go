@@ -469,7 +469,10 @@ func testSlowClient(t *testing.T, seekable bool) {
 	fetcher := newGatedFetcher(streamMissContent)
 	proxy.Fetcher = fetcher
 	get := func(ctx context.Context) (*CacheResult, error) {
-		return proxy.GetOrFetchArtifactFromURL(ctx, "npm", "big", "1.0.0", "big-1.0.0.tgz", "https://example.com/big.tgz")
+		return proxy.StreamAcquire(ctx, ArtifactRequest{
+			Ecosystem: "npm", Name: "big", Version: "1.0.0", Filename: "big-1.0.0.tgz",
+			DownloadURL: "https://example.com/big.tgz",
+		})
 	}
 
 	slow := make(chan *CacheResult, 1)
@@ -532,7 +535,10 @@ func TestCacheMissSlowClientFailsWithoutStoredCopy(t *testing.T) {
 	store.storeErr = errors.New("no space left on device")
 	proxy.Fetcher = &countingFetcher{content: streamMissContent}
 
-	res, err := proxy.GetOrFetchArtifactFromURL(StreamCacheMiss(context.Background()), "npm", "big", "1.0.0", "big-1.0.0.tgz", "https://example.com/big.tgz")
+	res, err := proxy.StreamAcquire(StreamCacheMiss(context.Background()), ArtifactRequest{
+		Ecosystem: "npm", Name: "big", Version: "1.0.0", Filename: "big-1.0.0.tgz",
+		DownloadURL: "https://example.com/big.tgz",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

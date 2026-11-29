@@ -28,9 +28,12 @@ func TestOversizedArtifactIsNotCached(t *testing.T) {
 	limited, upstream := artifactSizeFetcher(t)
 	proxy.Fetcher = limited
 
-	_, err := proxy.GetOrFetchArtifactFromURL(context.Background(), "npm", "big", "1.0.0", "big-1.0.0.tgz", upstream+"/big-1.0.0.tgz")
+	_, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "npm", Name: "big", Version: "1.0.0", Filename: "big-1.0.0.tgz",
+		DownloadURL: upstream + "/big-1.0.0.tgz",
+	})
 	if !errors.Is(err, fetch.ErrArtifactTooLarge) {
-		t.Fatalf("GetOrFetchArtifactFromURL error = %v, want fetch.ErrArtifactTooLarge", err)
+		t.Fatalf("StreamAcquire error = %v, want fetch.ErrArtifactTooLarge", err)
 	}
 	if len(store.files) != 0 {
 		t.Errorf("storage holds %d objects after an oversized fetch, want 0", len(store.files))
@@ -57,9 +60,12 @@ func TestOversizedStreamedArtifactFailsTheStream(t *testing.T) {
 	limited, upstream := artifactSizeFetcher(t)
 	proxy.Fetcher = limited
 
-	result, err := proxy.GetOrFetchArtifactFromURL(context.Background(), "npm", "big", "1.0.0", "big-1.0.0.tgz", upstream+"/big-1.0.0.tgz")
+	result, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "npm", Name: "big", Version: "1.0.0", Filename: "big-1.0.0.tgz",
+		DownloadURL: upstream + "/big-1.0.0.tgz",
+	})
 	if err != nil {
-		t.Fatalf("GetOrFetchArtifactFromURL failed: %v", err)
+		t.Fatalf("StreamAcquire failed: %v", err)
 	}
 	defer func() { _ = result.Reader.Close() }()
 	if _, err := io.ReadAll(result.Reader); !errors.Is(err, fetch.ErrArtifactTooLarge) {

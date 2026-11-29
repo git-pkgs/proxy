@@ -124,8 +124,9 @@ func (h *RPMHandler) handlePackageDownload(w http.ResponseWriter, r *http.Reques
 	h.proxy.Logger.Info("rpm package download",
 		"name", name, "version", version, "arch", arch, "path", path)
 
-	result, err := h.proxy.GetOrFetchArtifactFromURL(
-		r.Context(), "rpm", name, version, path, downloadURL)
+	result, err := h.proxy.StreamAcquire(r.Context(), ArtifactRequest{
+		Ecosystem: "rpm", Name: name, Version: version, Filename: path, DownloadURL: downloadURL,
+	})
 	if err != nil {
 		h.proxy.serveArtifactError(w, err, "failed to fetch package")
 		return

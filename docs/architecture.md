@@ -43,7 +43,7 @@ Metadata is not cached - always fetched fresh. This ensures clients see new vers
 
 1. Client requests `GET /npm/lodash/-/lodash-4.17.21.tgz`
 2. NPMHandler extracts package name and version from URL
-3. Handler calls `Proxy.GetOrFetchArtifact()`
+3. Handler calls `Proxy.StreamAcquire()`
 4. Proxy checks database for cached artifact:
 
    **Cache Hit:**
@@ -311,7 +311,7 @@ Fetches artifacts from upstream registries.
 HTTP protocol handlers for each registry type.
 
 **Proxy (shared):**
-- `GetOrFetchArtifact()` - Main cache logic
+- `StreamAcquire()` - Main cache logic
 - Coordinates database, storage, and fetcher
 - Handles cache hit/miss flow
 
@@ -389,7 +389,7 @@ Package metadata enrichment, built on [github.com/git-pkgs/enrichment](https://g
 
 ### `internal/mirror`
 
-Selective package mirroring for pre-populating the proxy cache. Supports multiple input sources: individual PURLs (versioned or unversioned), CycloneDX/SPDX SBOM files, and full registry enumeration. Uses a bounded worker pool backed by `errgroup` to download artifacts in parallel, reusing `handler.Proxy.GetOrFetchArtifact()` for the actual fetch-and-cache work. Container images (`pkg:docker`, `pkg:oci`) go through `handler.ContainerHandler.MirrorImage()` instead, which walks index, platform manifests and blobs and stores them under the keys a pull reads. Git repositories (`pkg:git`) go through `handler.GitHandler.Mirror()`, which caches the repository and the commit or tag, with its submodules, in the git cache that `/git` serves.
+Selective package mirroring for pre-populating the proxy cache. Supports multiple input sources: individual PURLs (versioned or unversioned), CycloneDX/SPDX SBOM files, and full registry enumeration. Uses a bounded worker pool backed by `errgroup` to download artifacts in parallel, reusing `handler.Proxy.StreamAcquire()` for the actual fetch-and-cache work. Container images (`pkg:docker`, `pkg:oci`) go through `handler.ContainerHandler.MirrorImage()` instead, which walks index, platform manifests and blobs and stores them under the keys a pull reads. Git repositories (`pkg:git`) go through `handler.GitHandler.Mirror()`, which caches the repository and the commit or tag, with its submodules, in the git cache that `/git` serves.
 
 The package also provides a `MetadataCache` for storing raw upstream metadata blobs so the proxy can serve metadata responses offline. The `JobStore` manages async mirror jobs exposed via the `/api/mirror` endpoints.
 

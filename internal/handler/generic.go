@@ -343,8 +343,10 @@ func (h *GenericHandler) handleArtifact(w http.ResponseWriter, r *http.Request, 
 
 	result, err := h.legacyArtifact(r.Context(), repository, downloadURL, artifact)
 	if err == nil && result == nil {
-		result, err = h.proxy.GetOrFetchArtifactFromURL(
-			r.Context(), genericEcosystem, artifact.name, artifact.version, cacheFilename, downloadURL)
+		result, err = h.proxy.StreamAcquire(r.Context(), ArtifactRequest{
+			Ecosystem: genericEcosystem, Name: artifact.name, Version: artifact.version, Filename: cacheFilename,
+			DownloadURL: downloadURL,
+		})
 	}
 	if err != nil {
 		h.proxy.serveArtifactError(w, err, "failed to fetch artifact")

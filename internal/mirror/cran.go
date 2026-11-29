@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/git-pkgs/proxy/internal/handler"
 	"github.com/git-pkgs/registries"
 )
 
@@ -76,7 +77,10 @@ func (m *Mirror) mirrorCRAN(ctx context.Context, pv PackageVersion, tracker *pro
 	if sum != "" {
 		declared = "md5-" + sum
 	}
-	result, err := m.proxy.GetOrFetchArtifactFromURLWithIntegrity(ctx, pv.Ecosystem, pv.Name, pv.Version, filename, downloadURL, declared)
+	result, err := m.proxy.StreamAcquire(ctx, handler.ArtifactRequest{
+		Ecosystem: pv.Ecosystem, Name: pv.Name, Version: pv.Version, Filename: filename,
+		DownloadURL: downloadURL, Integrity: declared,
+	})
 	if err != nil {
 		fail(err)
 		return

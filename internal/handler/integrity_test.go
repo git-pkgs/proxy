@@ -487,8 +487,10 @@ func checkFetchWithDigest(t *testing.T, stream bool, content, digest string, wan
 	proxy.StreamArtifacts = stream
 	fetcher.artifact = &fetch.Artifact{Body: io.NopCloser(strings.NewReader(content))}
 
-	result, err := proxy.GetOrFetchArtifactFromURLWithDigest(t.Context(), "oci", "library/demo", digest, digest,
-		"https://registry.example/v2/library/demo/blobs/"+digest, digest)
+	result, err := proxy.StreamAcquire(t.Context(), ArtifactRequest{
+		Ecosystem: "oci", Name: "library/demo", Version: digest, Filename: digest,
+		DownloadURL: "https://registry.example/v2/library/demo/blobs/" + digest, Digest: digest,
+	})
 	if err == nil {
 		var body []byte
 		body, err = io.ReadAll(result.Reader)

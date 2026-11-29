@@ -103,7 +103,9 @@ func (h *ConanHandler) handleRecipeFile(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	result, err := h.proxy.GetOrFetchArtifactFromURL(r.Context(), "conan", name, version, storageFilename, upstreamURL)
+	result, err := h.proxy.StreamAcquire(r.Context(), ArtifactRequest{
+		Ecosystem: "conan", Name: name, Version: version, Filename: storageFilename, DownloadURL: upstreamURL,
+	})
 	if err != nil {
 		h.proxy.serveArtifactError(w, err, "failed to fetch file")
 		return
@@ -146,7 +148,9 @@ func (h *ConanHandler) handlePackageFile(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	result, err := h.proxy.GetOrFetchArtifactFromURL(r.Context(), "conan", name, version, storageFilename, upstreamURL)
+	result, err := h.proxy.StreamAcquire(r.Context(), ArtifactRequest{
+		Ecosystem: "conan", Name: name, Version: version, Filename: storageFilename, DownloadURL: upstreamURL,
+	})
 	if err != nil {
 		h.proxy.serveArtifactError(w, err, "failed to fetch file")
 		return

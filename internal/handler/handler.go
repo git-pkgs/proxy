@@ -387,12 +387,6 @@ type CacheResult struct {
 	rangeable bool
 }
 
-// GetOrFetchArtifact retrieves an artifact from cache or fetches from upstream.
-// An empty filename is resolved with the download URL; see StreamAcquire.
-func (p *Proxy) GetOrFetchArtifact(ctx context.Context, ecosystem, name, version, filename string) (*CacheResult, error) {
-	return p.StreamAcquire(ctx, ArtifactRequest{Ecosystem: ecosystem, Name: name, Version: version, Filename: filename})
-}
-
 // GetCachedArtifact retrieves an artifact from cache without contacting an upstream.
 // It returns nil when no usable cache entry exists.
 func (p *Proxy) GetCachedArtifact(ctx context.Context, ecosystem, name, version, filename string) (*CacheResult, error) {
@@ -2452,12 +2446,6 @@ func (p *Proxy) proxyMetadataStream(w http.ResponseWriter, r *http.Request, upst
 	})
 }
 
-// GetOrFetchArtifactFromURL retrieves an artifact from cache or fetches from a specific URL.
-// This is useful for registries where download URLs are determined from metadata.
-func (p *Proxy) GetOrFetchArtifactFromURL(ctx context.Context, ecosystem, name, version, filename, downloadURL string) (*CacheResult, error) {
-	return p.getOrFetchArtifactFromURL(ctx, ecosystem, name, version, filename, downloadURL, nil, "", "")
-}
-
 // cacheFilenameKeepingLegacy returns legacy when an artifact recorded under
 // it was fetched from downloadURL, and filename otherwise.
 func (p *Proxy) cacheFilenameKeepingLegacy(ecosystem, name, version, filename, legacy, downloadURL string) (string, error) {
@@ -2473,24 +2461,6 @@ func (p *Proxy) cacheFilenameKeepingLegacy(ecosystem, name, version, filename, l
 		return legacy, nil
 	}
 	return filename, nil
-}
-
-// GetOrFetchArtifactFromURLWithHeaders retrieves an artifact from cache or fetches from a URL
-// with additional request-specific HTTP headers.
-func (p *Proxy) GetOrFetchArtifactFromURLWithHeaders(ctx context.Context, ecosystem, name, version, filename, downloadURL string, headers http.Header) (*CacheResult, error) {
-	return p.getOrFetchArtifactFromURL(ctx, ecosystem, name, version, filename, downloadURL, headers, "", "")
-}
-
-// GetOrFetchArtifactFromURLWithDigest retrieves an artifact and verifies a
-// newly fetched response against expected, an OCI-style digest such as
-// "sha256:<hex>" or "sha512:<hex>", before serving or caching it. A digest
-// whose algorithm can't be verified is refused with ErrUnsupportedDigest
-// rather than fetched unverified. An empty expected fetches without
-// verification.
-func (p *Proxy) GetOrFetchArtifactFromURLWithDigest(ctx context.Context, ecosystem, name, version, filename, downloadURL, expected string) (*CacheResult, error) {
-	return p.StreamAcquire(ctx, ArtifactRequest{
-		Ecosystem: ecosystem, Name: name, Version: version, Filename: filename, DownloadURL: downloadURL, Digest: expected,
-	})
 }
 
 // ErrUnsupportedDigest is returned for a digest whose algorithm or encoding
@@ -2539,33 +2509,6 @@ func verifyDigest(expected string, body []byte) error {
 		return fmt.Errorf("%w: expected %s, got %s", ErrArtifactDigestMismatch, d, actual)
 	}
 	return nil
-}
-
-// GetOrFetchArtifactFromURLWithIntegrity retrieves an artifact and verifies a
-// newly fetched response against declared, the integrity the registry's
-// metadata declares, before serving or caching it: a Subresource Integrity
-// string, or a single algorithm-prefixed hex checksum such as "sha1-<hex>".
-// declared is recorded with the cached version, so cache hits are verified
-// against it as well. An empty declared fetches without verification.
-func (p *Proxy) GetOrFetchArtifactFromURLWithIntegrity(ctx context.Context, ecosystem, name, version, filename, downloadURL, declared string) (*CacheResult, error) {
-	return p.getOrFetchArtifactFromURL(ctx, ecosystem, name, version, filename, downloadURL, nil, "", declared)
-}
-
-func (p *Proxy) getOrFetchArtifactFromURL(ctx context.Context, ecosystem, name, version, filename, downloadURL string, headers http.Header, upstreamHash, declared string) (*CacheResult, error) {
-	return p.StreamAcquire(ctx, ArtifactRequest{
-		Ecosystem: ecosystem, Name: name, Version: version, Filename: filename, DownloadURL: downloadURL,
-		Headers: headers, Integrity: declared, upstreamHash: upstreamHash,
-	})
-}
-
-// getOrFetchArtifactFromURLWithCachePURLs is getOrFetchArtifactFromURL for
-// an artifact cached under pkgPURL and versionPURL instead of the PURLs
-// made from its name, for protocols such as Swift.
-func (p *Proxy) getOrFetchArtifactFromURLWithCachePURLs(ctx context.Context, ecosystem, name, version, filename, pkgPURL, versionPURL, downloadURL string, headers http.Header, upstreamHash string) (*CacheResult, error) {
-	return p.StreamAcquire(ctx, ArtifactRequest{
-		Ecosystem: ecosystem, Name: name, Version: version, Filename: filename, DownloadURL: downloadURL,
-		Headers: headers, upstreamHash: upstreamHash, cachePackagePURL: pkgPURL, cacheVersionPURL: versionPURL,
-	})
 }
 
 // coalescedFetchFromURL fetches an artifact the cache could not serve, sharing
@@ -2642,7 +2585,9 @@ func (p *Proxy) refetchArtifactFromURL(ctx context.Context, ecosystem, name, ver
 	// Streaming never serves a cached copy, and a denied version is refused
 	// there.
 	if p.StreamArtifacts || p.versionDenied(ecosystem, name, version) || p.Denylist.Denied(versionPURL) {
-		return p.getOrFetchArtifactFromURL(ctx, ecosystem, name, version, filename, downloadURL, nil, "", "")
+		return p.StreamAcquire(ctx, ArtifactRequest{
+			Ecosystem: ecosystem, Name: name, Version: version, Filename: filename, DownloadURL: downloadURL,
+		})
 	}
 	metrics.RecordArtifactCacheMiss(ecosystem)
 	key := artifactCoalesceKey(versionPURL, filename, downloadURL, "", "")

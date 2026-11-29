@@ -156,10 +156,12 @@ func TestPushLocalArtifactIsServedWithoutUpstream(t *testing.T) {
 		t.Errorf("pushed artifact = %+v", pushed)
 	}
 
-	result, err := proxy.GetOrFetchArtifactFromURL(context.Background(), "npm", "request", "2.88.3", "request-2.88.3.tgz",
-		"https://registry.npmjs.org/request/-/request-2.88.3.tgz")
+	result, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "npm", Name: "request", Version: "2.88.3", Filename: "request-2.88.3.tgz",
+		DownloadURL: "https://registry.npmjs.org/request/-/request-2.88.3.tgz",
+	})
 	if err != nil {
-		t.Fatalf("GetOrFetchArtifactFromURL: %v", err)
+		t.Fatalf("StreamAcquire: %v", err)
 	}
 	if got := readResult(result); got != pushedTarball {
 		t.Errorf("served body = %q, want the pushed tarball", got)
@@ -182,7 +184,9 @@ func TestPushLocalArtifactReplacesCachedUpstreamCopy(t *testing.T) {
 	fetcher.artifact = &fetch.Artifact{Body: io.NopCloser(strings.NewReader("upstream tarball")), ContentType: "application/gzip"}
 
 	const upstreamURL = "https://registry.npmjs.org/request/-/request-2.88.3.tgz"
-	first, err := proxy.GetOrFetchArtifactFromURL(context.Background(), "npm", "request", "2.88.3", "request-2.88.3.tgz", upstreamURL)
+	first, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "npm", Name: "request", Version: "2.88.3", Filename: "request-2.88.3.tgz", DownloadURL: upstreamURL,
+	})
 	if err != nil {
 		t.Fatalf("caching the upstream copy: %v", err)
 	}
@@ -190,9 +194,11 @@ func TestPushLocalArtifactReplacesCachedUpstreamCopy(t *testing.T) {
 
 	pushRequest(t, proxy)
 
-	result, err := proxy.GetOrFetchArtifactFromURL(context.Background(), "npm", "request", "2.88.3", "request-2.88.3.tgz", upstreamURL)
+	result, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "npm", Name: "request", Version: "2.88.3", Filename: "request-2.88.3.tgz", DownloadURL: upstreamURL,
+	})
 	if err != nil {
-		t.Fatalf("GetOrFetchArtifactFromURL: %v", err)
+		t.Fatalf("StreamAcquire: %v", err)
 	}
 	if got := readResult(result); got != pushedTarball {
 		t.Errorf("served body = %q, want the pushed tarball", got)
@@ -230,8 +236,10 @@ func TestGetLocalArtifactIgnoresUpstreamCopies(t *testing.T) {
 	proxy, _, _, fetcher := setupTestProxy(t)
 	proxy.HostedEnabled = true
 	fetcher.artifact = &fetch.Artifact{Body: io.NopCloser(strings.NewReader("upstream tarball")), ContentType: "application/gzip"}
-	cached, err := proxy.GetOrFetchArtifactFromURL(context.Background(), "npm", "request", "2.88.3", "request-2.88.3.tgz",
-		"https://registry.npmjs.org/request/-/request-2.88.3.tgz")
+	cached, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "npm", Name: "request", Version: "2.88.3", Filename: "request-2.88.3.tgz",
+		DownloadURL: "https://registry.npmjs.org/request/-/request-2.88.3.tgz",
+	})
 	if err != nil {
 		t.Fatalf("caching the upstream copy: %v", err)
 	}
@@ -405,10 +413,12 @@ func TestPushedArtifactIsNeverReplacedFromUpstream(t *testing.T) {
 			pushRequest(t, proxy)
 			tt.damage(t, proxy)
 
-			_, err := proxy.GetOrFetchArtifactFromURL(context.Background(), "npm", "request", "2.88.3", filename,
-				"https://registry.npmjs.org/request/-/request-2.88.3.tgz")
+			_, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+				Ecosystem: "npm", Name: "request", Version: "2.88.3", Filename: filename,
+				DownloadURL: "https://registry.npmjs.org/request/-/request-2.88.3.tgz",
+			})
 			if !errors.Is(err, tt.wantErr) {
-				t.Errorf("GetOrFetchArtifactFromURL error = %v, want %v", err, tt.wantErr)
+				t.Errorf("StreamAcquire error = %v, want %v", err, tt.wantErr)
 			}
 			if fetcher.fetchCalled {
 				t.Error("a miss on a pushed artifact fetched the upstream copy")

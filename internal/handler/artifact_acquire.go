@@ -30,15 +30,19 @@ type ArtifactRequest struct {
 	DownloadURL string
 	// Headers are sent with the fetch from DownloadURL.
 	Headers http.Header
-	// Digest, an OCI-style digest such as "sha256:<hex>", is checked against
-	// a newly fetched response before it is served or cached; see
-	// GetOrFetchArtifactFromURLWithDigest. A cached artifact whose sha256
-	// differs is fetched again.
+	// Digest, an OCI-style digest such as "sha256:<hex>" or "sha512:<hex>",
+	// is checked against a newly fetched response before it is served or
+	// cached. A digest whose algorithm can't be verified is refused with
+	// ErrUnsupportedDigest rather than fetched unverified, and an empty one
+	// fetches without verification. A cached artifact whose sha256 differs
+	// is fetched again.
 	Digest string
-	// Integrity is the integrity the registry's metadata declares, checked
-	// against a newly fetched response and recorded for cache hits; see
-	// GetOrFetchArtifactFromURLWithIntegrity. Digest, when set, takes its
-	// place.
+	// Integrity is the integrity the registry's metadata declares: a
+	// Subresource Integrity string, or a single algorithm-prefixed hex
+	// checksum such as "sha1-<hex>". It is checked against a newly fetched
+	// response before it is served or cached, and recorded with the cached
+	// version, so cache hits are verified against it as well. An empty one
+	// fetches without verification. Digest, when set, takes its place.
 	Integrity string
 
 	// upstreamHash is the hex sha256 the upstream declares, which a cached

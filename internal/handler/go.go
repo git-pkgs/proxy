@@ -200,9 +200,9 @@ func (h *GoHandler) handleDownload(w http.ResponseWriter, r *http.Request, modul
 
 	downloadURL := h.upstreamURL + r.URL.Path
 	h.discardOtherModulesZip(decodedModule, module, version, filename)
-	result, err := h.proxy.GetOrFetchArtifactFromURL(
-		r.Context(), "golang", decodedModule, version, filename, downloadURL,
-	)
+	result, err := h.proxy.StreamAcquire(r.Context(), ArtifactRequest{
+		Ecosystem: "golang", Name: decodedModule, Version: version, Filename: filename, DownloadURL: downloadURL,
+	})
 	if err != nil {
 		if errors.Is(err, fetch.ErrNotFound) {
 			http.Error(w, "not found", http.StatusNotFound)

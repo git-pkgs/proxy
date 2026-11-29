@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/git-pkgs/proxy/internal/handler"
 	"github.com/git-pkgs/registries"
 )
 
@@ -159,7 +160,10 @@ func TestRefreshMirrorsTheGemPlatformsClientsFetched(t *testing.T) {
 		{"1.13.6", "nokogiri-1.13.6.gem"},
 		{"1.13.6-x86_64-linux", "nokogiri-1.13.6-x86_64-linux.gem"},
 	} {
-		result, err := m.proxy.GetOrFetchArtifactFromURLWithDigest(ctx, "gem", "nokogiri", f[0], f[1], "https://rubygems.example/downloads/"+f[1], "")
+		result, err := m.proxy.StreamAcquire(ctx, handler.ArtifactRequest{
+			Ecosystem: "gem", Name: "nokogiri", Version: f[0], Filename: f[1],
+			DownloadURL: "https://rubygems.example/downloads/" + f[1], Digest: "",
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -202,7 +206,10 @@ func TestRefreshMirrorsTheGemPlatformsClientsFetched(t *testing.T) {
 func TestRefreshComparesGemVersionsWithoutPlatform(t *testing.T) {
 	m, fetcher := setupRefreshMirror(t, "gem")
 	ctx := context.Background()
-	result, err := m.proxy.GetOrFetchArtifactFromURLWithDigest(ctx, "gem", "nokogiri", "1.13.6-java", "nokogiri-1.13.6-java.gem", "https://rubygems.example/downloads/nokogiri-1.13.6-java.gem", "")
+	result, err := m.proxy.StreamAcquire(ctx, handler.ArtifactRequest{
+		Ecosystem: "gem", Name: "nokogiri", Version: "1.13.6-java", Filename: "nokogiri-1.13.6-java.gem",
+		DownloadURL: "https://rubygems.example/downloads/nokogiri-1.13.6-java.gem", Digest: "",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

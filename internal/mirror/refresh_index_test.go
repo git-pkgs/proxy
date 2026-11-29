@@ -81,7 +81,9 @@ func clientFetchesCurl(t *testing.T, m *Mirror, metaEcosystem, indexURL, ecosyst
 	if _, _, err := m.proxy.FetchOrCacheMetadata(ctx, metaEcosystem, "key:"+indexURL, indexURL, "*/*"); err != nil {
 		t.Fatalf("fetching %s: %v", indexURL, err)
 	}
-	result, err := m.proxy.GetOrFetchArtifactFromURL(ctx, ecosystem, "curl", version, cacheFilename, fileURL)
+	result, err := m.proxy.StreamAcquire(ctx, handler.ArtifactRequest{
+		Ecosystem: ecosystem, Name: "curl", Version: version, Filename: cacheFilename, DownloadURL: fileURL,
+	})
 	if err != nil {
 		t.Fatalf("fetching %s: %v", fileURL, err)
 	}
@@ -286,8 +288,10 @@ func TestRefreshRPMIndexCachesWhereTheHandlerReads(t *testing.T) {
 			if _, _, err := m.proxy.FetchOrCacheMetadata(ctx, "rpm", "key:"+indexURL, indexURL, "*/*"); err != nil {
 				t.Fatal(err)
 			}
-			result, err := m.proxy.GetOrFetchArtifactFromURL(ctx, "rpm", "pkg", "8.6.0-10.fc40", tt.cached,
-				idx.URL+base+"/"+tt.dir+"pkg-8.6.0-10.fc40.x86_64.rpm")
+			result, err := m.proxy.StreamAcquire(ctx, handler.ArtifactRequest{
+				Ecosystem: "rpm", Name: "pkg", Version: "8.6.0-10.fc40", Filename: tt.cached,
+				DownloadURL: idx.URL + base + "/" + tt.dir + "pkg-8.6.0-10.fc40.x86_64.rpm",
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -308,8 +312,10 @@ func TestRefreshRPMIndexCachesWhereTheHandlerReads(t *testing.T) {
 
 func TestRefreshIndexWithoutRecordedURLDoesNothing(t *testing.T) {
 	m, fetcher, idx := setupIndexRefresh(t)
-	result, err := m.proxy.GetOrFetchArtifactFromURL(context.Background(), "alpine", "curl", "8.9.0-r0",
-		"edge/v3.20/main/aarch64/curl-8.9.0-r0.apk", idx.URL+"/alpine/v3.20/main/aarch64/curl-8.9.0-r0.apk")
+	result, err := m.proxy.StreamAcquire(context.Background(), handler.ArtifactRequest{
+		Ecosystem: "alpine", Name: "curl", Version: "8.9.0-r0", Filename: "edge/v3.20/main/aarch64/curl-8.9.0-r0.apk",
+		DownloadURL: idx.URL + "/alpine/v3.20/main/aarch64/curl-8.9.0-r0.apk",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

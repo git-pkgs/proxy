@@ -708,8 +708,10 @@ func TestConanLegacyFileEntryServedForItsURL(t *testing.T) {
 	proxy.Fetcher = fetch.NewFetcher(fetch.WithHTTPClient(upstream.Client()), fetch.WithMaxRetries(0))
 	h := NewConanHandlerWithUpstream(proxy, testProxyURL, upstream.URL)
 
-	legacy, err := proxy.GetOrFetchArtifactFromURL(context.Background(), "conan", "zlib", "1.3",
-		"R_P_Q_conan_package.tgz", upstream.URL+conanRecipeLookalike)
+	legacy, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "conan", Name: "zlib", Version: "1.3", Filename: "R_P_Q_conan_package.tgz",
+		DownloadURL: upstream.URL + conanRecipeLookalike,
+	})
 	if err != nil {
 		t.Fatalf("seed legacy entry: %v", err)
 	}

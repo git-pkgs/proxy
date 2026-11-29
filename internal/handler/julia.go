@@ -110,7 +110,10 @@ func (h *JuliaHandler) handleRegistry(w http.ResponseWriter, r *http.Request) {
 	h.proxy.Logger.Debug("julia registry request", "uuid", uuid, "hash", hash)
 
 	upstreamURL := h.upstreamURL + r.URL.Path
-	result, err := h.proxy.GetOrFetchArtifactFromURL(r.Context(), "julia", juliaRegistryName, hash, juliaTarball(hash), upstreamURL)
+	result, err := h.proxy.StreamAcquire(r.Context(), ArtifactRequest{
+		Ecosystem: "julia", Name: juliaRegistryName, Version: hash, Filename: juliaTarball(hash),
+		DownloadURL: upstreamURL,
+	})
 	if err != nil {
 		h.proxy.serveArtifactError(w, err, "failed to fetch registry")
 		return
@@ -145,7 +148,9 @@ func (h *JuliaHandler) handlePackage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	upstreamURL := h.upstreamURL + r.URL.Path
-	result, err := h.proxy.GetOrFetchArtifactFromURL(r.Context(), "julia", name, hash, juliaTarball(hash), upstreamURL)
+	result, err := h.proxy.StreamAcquire(r.Context(), ArtifactRequest{
+		Ecosystem: "julia", Name: name, Version: hash, Filename: juliaTarball(hash), DownloadURL: upstreamURL,
+	})
 	if err != nil {
 		h.proxy.serveArtifactError(w, err, "failed to fetch package")
 		return
@@ -214,7 +219,10 @@ func (h *JuliaHandler) handleArtifact(w http.ResponseWriter, r *http.Request) {
 	h.proxy.Logger.Debug("julia artifact request", "hash", hash)
 
 	upstreamURL := h.upstreamURL + r.URL.Path
-	result, err := h.proxy.GetOrFetchArtifactFromURL(r.Context(), "julia", juliaArtifactName, hash, juliaTarball(hash), upstreamURL)
+	result, err := h.proxy.StreamAcquire(r.Context(), ArtifactRequest{
+		Ecosystem: "julia", Name: juliaArtifactName, Version: hash, Filename: juliaTarball(hash),
+		DownloadURL: upstreamURL,
+	})
 	if err != nil {
 		h.proxy.serveArtifactError(w, err, "failed to fetch artifact")
 		return

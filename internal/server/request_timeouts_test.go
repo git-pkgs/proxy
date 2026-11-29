@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/git-pkgs/proxy/internal/config"
+	"github.com/git-pkgs/proxy/internal/handler"
 )
 
 // Exercise the real serve wiring: a slow artifact must use artifact_timeout,
@@ -119,7 +120,10 @@ func TestMirrorIgnoresServeArtifactTimeout(t *testing.T) {
 	defer proxy.HTTPClient.CloseIdleConnections()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	result, err := proxy.GetOrFetchArtifactFromURL(ctx, "generic", "mirror-timeout", "v1", "asset.bin", upstream.URL+"/asset.bin")
+	result, err := proxy.StreamAcquire(ctx, handler.ArtifactRequest{
+		Ecosystem: "generic", Name: "mirror-timeout", Version: "v1", Filename: "asset.bin",
+		DownloadURL: upstream.URL + "/asset.bin",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -83,7 +83,9 @@ func fetchLeftPad(p *Proxy) (string, error) {
 }
 
 func fetchLeftPadCtx(ctx context.Context, p *Proxy) (string, error) {
-	res, err := p.GetOrFetchArtifactFromURL(ctx, "npm", "left-pad", "1.3.0", "left-pad-1.3.0.tgz", leaseTestURL)
+	res, err := p.StreamAcquire(ctx, ArtifactRequest{
+		Ecosystem: "npm", Name: "left-pad", Version: "1.3.0", Filename: "left-pad-1.3.0.tgz", DownloadURL: leaseTestURL,
+	})
 	if err != nil {
 		return "", err
 	}

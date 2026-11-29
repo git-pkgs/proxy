@@ -35,14 +35,16 @@ func (r *artifactTestRegistry) FetchVersions(ctx context.Context, _ string) ([]r
 	return []registries.Version{{Number: "1.0.0", Artifacts: r.artifacts}}, nil
 }
 
-func TestGetOrFetchArtifactResolvedCacheHit(t *testing.T) {
+func TestStreamAcquireResolvedCacheHit(t *testing.T) {
 	p, db, store, fetcher := setupTestProxy(t)
 	fetcher.fetchErr = errors.New("unexpected artifact fetch on a cache hit")
 	seedPackage(t, db, store, "maven", "org.example:demo", "1.0.0", "demo-1.0.0.pom", "pom")
 	seedPackage(t, db, store, "maven", "org.example:demo", "1.0.0", "demo-1.0.0.jar", "jar")
 	registry := &artifactTestRegistry{artifacts: []registries.Artifact{{URL: "https://registry.example/demo-1.0.0.jar", Filename: "demo-1.0.0.jar"}}}
 	p.Resolver.RegisterRegistry(registry)
-	result, err := p.GetOrFetchArtifact(context.Background(), "maven", "org.example:demo", "1.0.0", "")
+	result, err := p.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "maven", Name: "org.example:demo", Version: "1.0.0",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +58,7 @@ func TestGetOrFetchArtifactResolvedCacheHit(t *testing.T) {
 	}
 }
 
-func TestGetOrFetchArtifactResolvedMiss(t *testing.T) {
+func TestStreamAcquireResolvedMiss(t *testing.T) {
 	p, db, store, _ := setupTestProxy(t)
 	seedPackage(t, db, store, "maven", "org.example:demo", "1.0.0", "demo-1.0.0.pom", "pom")
 	registry := &artifactTestRegistry{artifacts: []registries.Artifact{{URL: "https://registry.example/demo-1.0.0.jar", Filename: "demo-1.0.0.jar"}}}
@@ -64,7 +66,9 @@ func TestGetOrFetchArtifactResolvedMiss(t *testing.T) {
 	fetcher := &countingFetcher{content: "jar"}
 	p.Fetcher = fetcher
 	for i, cached := range []bool{false, true} {
-		result, err := p.GetOrFetchArtifact(context.Background(), "maven", "org.example:demo", "1.0.0", "")
+		result, err := p.StreamAcquire(context.Background(), ArtifactRequest{
+			Ecosystem: "maven", Name: "org.example:demo", Version: "1.0.0",
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -82,11 +86,13 @@ func TestGetOrFetchArtifactResolvedMiss(t *testing.T) {
 	}
 }
 
-func TestGetOrFetchArtifactNamedCacheHitDoesNotResolve(t *testing.T) {
+func TestStreamAcquireNamedCacheHitDoesNotResolve(t *testing.T) {
 	p, db, store, _ := setupTestProxy(t)
 	seedPackage(t, db, store, "maven", "org.example:demo", "1.0.0", "demo-1.0.0.pom", "pom")
 	p.Resolver = nil // A named cache hit must not need a resolver.
-	result, err := p.GetOrFetchArtifact(context.Background(), "maven", "org.example:demo", "1.0.0", "demo-1.0.0.pom")
+	result, err := p.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "maven", Name: "org.example:demo", Version: "1.0.0", Filename: "demo-1.0.0.pom",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,13 +102,15 @@ func TestGetOrFetchArtifactNamedCacheHitDoesNotResolve(t *testing.T) {
 	}
 }
 
-func TestGetOrFetchArtifactResolvedErrors(t *testing.T) {
+func TestStreamAcquireResolvedErrors(t *testing.T) {
 	for _, want := range []error{fetch.ErrNotFound, context.Canceled, errors.New("registry unavailable")} {
 		t.Run(want.Error(), func(t *testing.T) {
 			p, _, _, fetcher := setupTestProxy(t)
 			registry := &artifactTestRegistry{err: want}
 			p.Resolver.RegisterRegistry(registry)
-			_, err := p.GetOrFetchArtifact(context.Background(), "maven", "org.example:demo", "1.0.0", "")
+			_, err := p.StreamAcquire(context.Background(), ArtifactRequest{
+				Ecosystem: "maven", Name: "org.example:demo", Version: "1.0.0",
+			})
 			if !errors.Is(err, want) || fetcher.fetchCalled {
 				t.Fatalf("err=%v fetched=%t", err, fetcher.fetchCalled)
 			}
@@ -113,12 +121,14 @@ func TestGetOrFetchArtifactResolvedErrors(t *testing.T) {
 	}
 }
 
-func TestGetOrFetchArtifactResolvedMissingStorage(t *testing.T) {
+func TestStreamAcquireResolvedMissingStorage(t *testing.T) {
 	p, db, store, fetcher := setupTestProxy(t)
 	seedPackage(t, db, store, "npm", "demo", "1.0.0", "demo-1.0.0.tgz", "old")
 	clear(store.files)
 	fetcher.artifact = &fetch.Artifact{Body: io.NopCloser(strings.NewReader("new"))}
-	result, err := p.GetOrFetchArtifact(context.Background(), "npm", "demo", "1.0.0", "")
+	result, err := p.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "npm", Name: "demo", Version: "1.0.0",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,18 +138,20 @@ func TestGetOrFetchArtifactResolvedMissingStorage(t *testing.T) {
 	}
 }
 
-func TestGetOrFetchArtifactResolvedDenyBeforeResolution(t *testing.T) {
+func TestStreamAcquireResolvedDenyBeforeResolution(t *testing.T) {
 	p, _, _, fetcher := setupTestProxy(t)
 	registry := &artifactTestRegistry{err: errors.New("must not resolve")}
 	p.Resolver.RegisterRegistry(registry)
 	setTestDenylist(t, p, "pkg:maven/org.example/demo@1.0.0")
-	_, err := p.GetOrFetchArtifact(context.Background(), "maven", "org.example:demo", "1.0.0", "")
+	_, err := p.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "maven", Name: "org.example:demo", Version: "1.0.0",
+	})
 	if !errors.Is(err, ErrVersionDenied) || registry.calls.Load() != 0 || fetcher.fetchCalled {
 		t.Fatalf("err=%v resolutions=%d fetched=%t", err, registry.calls.Load(), fetcher.fetchCalled)
 	}
 }
 
-func TestGetOrFetchArtifactResolvedConcurrentMisses(t *testing.T) {
+func TestStreamAcquireResolvedConcurrentMisses(t *testing.T) {
 	p, _, _, _ := setupTestProxy(t)
 	fetcher := &countingFetcher{content: "tarball", delay: fetchHoldTime}
 	p.Fetcher = fetcher
@@ -148,7 +160,9 @@ func TestGetOrFetchArtifactResolvedConcurrentMisses(t *testing.T) {
 	for range 8 {
 		wg.Go(func() {
 			<-start
-			result, err := p.GetOrFetchArtifact(context.Background(), "npm", "demo", "1.0.0", "")
+			result, err := p.StreamAcquire(context.Background(), ArtifactRequest{
+				Ecosystem: "npm", Name: "demo", Version: "1.0.0",
+			})
 			if err != nil {
 				t.Error(err)
 				return
@@ -167,17 +181,19 @@ func TestGetOrFetchArtifactResolvedConcurrentMisses(t *testing.T) {
 	}
 }
 
-func TestGetOrFetchArtifactResolvedWithoutFilename(t *testing.T) {
+func TestStreamAcquireResolvedWithoutFilename(t *testing.T) {
 	p, _, _, fetcher := setupTestProxy(t)
 	registry := &artifactTestRegistry{artifacts: []registries.Artifact{{URL: "https://registry.example/"}}}
 	p.Resolver.RegisterRegistry(registry)
-	_, err := p.GetOrFetchArtifact(context.Background(), "maven", "org.example:demo", "1.0.0", "")
+	_, err := p.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "maven", Name: "org.example:demo", Version: "1.0.0",
+	})
 	if err == nil || !strings.Contains(err.Error(), "no filename") || fetcher.fetchCalled {
 		t.Fatalf("err=%v fetched=%t; expected rejection before download", err, fetcher.fetchCalled)
 	}
 }
 
-func TestGetOrFetchArtifactResolvedInvalidCacheHash(t *testing.T) {
+func TestStreamAcquireResolvedInvalidCacheHash(t *testing.T) {
 	p, db, store, fetcher := setupTestProxy(t)
 	seedPackage(t, db, store, "npm", "demo", "1.0.0", "demo-1.0.0.tgz", "old")
 	art, err := db.GetArtifact("pkg:npm/demo@1.0.0", "demo-1.0.0.tgz")
@@ -189,7 +205,9 @@ func TestGetOrFetchArtifactResolvedInvalidCacheHash(t *testing.T) {
 		t.Fatal(err)
 	}
 	fetcher.artifact = &fetch.Artifact{Body: io.NopCloser(strings.NewReader("new"))}
-	result, err := p.GetOrFetchArtifact(context.Background(), "npm", "demo", "1.0.0", "")
+	result, err := p.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "npm", Name: "demo", Version: "1.0.0",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -429,15 +429,10 @@ func (h *ContainerHandler) handleBlobDownload(w http.ResponseWriter, r *http.Req
 	}
 
 	// Try to get from cache, or fetch from the authentication-aware upstream client.
-	result, err := h.proxy.GetOrFetchArtifactFromURLWithDigest(
-		r.Context(),
-		"oci",
-		cacheName,
-		digest, // use digest as version
-		filename,
-		fmt.Sprintf("%s/v2/%s/blobs/%s", registryURL, upstreamName, digest),
-		digest,
-	)
+	result, err := h.proxy.StreamAcquire(r.Context(), ArtifactRequest{
+		Ecosystem: "oci", Name: cacheName, Version: digest, Filename: filename, // the digest is the version
+		DownloadURL: fmt.Sprintf("%s/v2/%s/blobs/%s", registryURL, upstreamName, digest), Digest: digest,
+	})
 
 	if err != nil {
 		if errors.Is(err, ErrUpstreamNotFound) {

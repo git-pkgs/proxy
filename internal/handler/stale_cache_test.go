@@ -81,8 +81,10 @@ func TestStaleCacheIsDiscardedBeforeTheFetch(t *testing.T) {
 	boom := errors.New("upstream unavailable")
 	fetcher.fetchErr = boom
 
-	_, err := proxy.GetOrFetchArtifactFromURLWithDigest(context.Background(),
-		"npm", "pkg", "1.0.0", staleFilename, staleURL, "sha256:"+sha256Hex("new bytes"))
+	_, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "npm", Name: "pkg", Version: "1.0.0", Filename: staleFilename,
+		DownloadURL: staleURL, Digest: "sha256:" + sha256Hex("new bytes"),
+	})
 	if !errors.Is(err, boom) {
 		t.Fatalf("got %v, want the fetch failure", err)
 	}
@@ -103,8 +105,10 @@ func TestStaleCacheIsReplacedByTheFetch(t *testing.T) {
 	fetcher.artifact = artifactBody("new bytes")
 	upstream := sha256Hex("new bytes")
 
-	res, err := proxy.GetOrFetchArtifactFromURLWithDigest(context.Background(),
-		"npm", "pkg", "1.0.0", staleFilename, staleURL, "sha256:"+upstream)
+	res, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "npm", Name: "pkg", Version: "1.0.0", Filename: staleFilename,
+		DownloadURL: staleURL, Digest: "sha256:" + upstream,
+	})
 	if err != nil {
 		t.Fatalf("refresh failed: %v", err)
 	}
@@ -121,8 +125,10 @@ func TestStaleCacheIsReplacedByTheFetch(t *testing.T) {
 	}
 
 	fetcher.fetchCalled = false
-	res, err = proxy.GetOrFetchArtifactFromURLWithDigest(context.Background(),
-		"npm", "pkg", "1.0.0", staleFilename, staleURL, "sha256:"+upstream)
+	res, err = proxy.StreamAcquire(context.Background(), ArtifactRequest{
+		Ecosystem: "npm", Name: "pkg", Version: "1.0.0", Filename: staleFilename,
+		DownloadURL: staleURL, Digest: "sha256:" + upstream,
+	})
 	if err != nil {
 		t.Fatalf("request after refresh failed: %v", err)
 	}

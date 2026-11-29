@@ -628,7 +628,9 @@ func (h *PyPIHandler) handleDownload(w http.ResponseWriter, r *http.Request) {
 	// the separator here.
 	upstreamURL := fmt.Sprintf("%s/%s", h.downloadURL, path)
 
-	result, err := h.proxy.GetOrFetchArtifactFromURL(r.Context(), "pypi", name, version, filename, upstreamURL)
+	result, err := h.proxy.StreamAcquire(r.Context(), ArtifactRequest{
+		Ecosystem: "pypi", Name: name, Version: version, Filename: filename, DownloadURL: upstreamURL,
+	})
 	if err != nil {
 		h.proxy.serveArtifactError(w, err, "failed to fetch package")
 		return

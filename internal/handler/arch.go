@@ -158,8 +158,9 @@ func (h *ArchHandler) handlePackageDownload(w http.ResponseWriter, r *http.Reque
 		"repository", repository, "name", name, "version", version, "arch", arch,
 		"signature", strings.HasSuffix(path, archSignatureSuffix))
 
-	result, err := h.proxy.GetOrFetchArtifactFromURL(
-		r.Context(), archEcosystem, name, version, cacheFilename, downloadURL)
+	result, err := h.proxy.StreamAcquire(r.Context(), ArtifactRequest{
+		Ecosystem: archEcosystem, Name: name, Version: version, Filename: cacheFilename, DownloadURL: downloadURL,
+	})
 	if err != nil {
 		h.proxy.serveArtifactError(w, err, "failed to fetch package")
 		return

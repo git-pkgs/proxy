@@ -39,16 +39,29 @@ func TestDenylistBlocksArtifactAccess(t *testing.T) {
 			setTestDenylist(t, p, "pkg:npm/demo@1.0.0")
 			ctx := context.Background()
 			for _, get := range []func() (*CacheResult, error){
-				func() (*CacheResult, error) { return p.GetOrFetchArtifact(ctx, "npm", "demo", "1.0.0", "demo.tgz") },
+				func() (*CacheResult, error) {
+					return p.StreamAcquire(ctx, ArtifactRequest{
+						Ecosystem: "npm", Name: "demo", Version: "1.0.0", Filename: "demo.tgz",
+					})
+				},
 				func() (*CacheResult, error) { return p.GetCachedArtifact(ctx, "npm", "demo", "1.0.0", "demo.tgz") },
 				func() (*CacheResult, error) {
-					return p.GetOrFetchArtifactFromURL(ctx, "npm", "demo", "1.0.0", "demo.tgz", "https://upstream.invalid/demo")
+					return p.StreamAcquire(ctx, ArtifactRequest{
+						Ecosystem: "npm", Name: "demo", Version: "1.0.0", Filename: "demo.tgz",
+						DownloadURL: "https://upstream.invalid/demo",
+					})
 				},
 				func() (*CacheResult, error) {
-					return p.GetOrFetchArtifactFromURLWithHeaders(ctx, "npm", "demo", "1.0.0", "demo.tgz", "https://upstream.invalid/demo", nil)
+					return p.StreamAcquire(ctx, ArtifactRequest{
+						Ecosystem: "npm", Name: "demo", Version: "1.0.0", Filename: "demo.tgz",
+						DownloadURL: "https://upstream.invalid/demo",
+					})
 				},
 				func() (*CacheResult, error) {
-					return p.GetOrFetchArtifactFromURLWithDigest(ctx, "npm", "demo", "1.0.0", "demo.tgz", "https://upstream.invalid/demo", "sha256:abc")
+					return p.StreamAcquire(ctx, ArtifactRequest{
+						Ecosystem: "npm", Name: "demo", Version: "1.0.0", Filename: "demo.tgz",
+						DownloadURL: "https://upstream.invalid/demo", Digest: "sha256:abc",
+					})
 				},
 			} {
 				result, err := get()

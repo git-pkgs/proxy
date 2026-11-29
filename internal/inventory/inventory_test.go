@@ -86,7 +86,7 @@ func TestFromPURLUnsupported(t *testing.T) {
 // TestFromPURLMatchesHandlerNames checks, for every PURL type the inventory
 // maps, that an SBOM's package URL ends up as the package URL the handler
 // records when it caches that package. handlerName is the name the handler
-// passes to GetOrFetchArtifactFromURL, taken from the handler's code.
+// passes to StreamAcquire, taken from the handler's code.
 func TestFromPURLMatchesHandlerNames(t *testing.T) {
 	tests := []struct {
 		purlType    string

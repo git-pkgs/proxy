@@ -329,8 +329,10 @@ func (h *ComposerHandler) handleDownload(w http.ResponseWriter, r *http.Request)
 	if commit := strings.TrimSuffix(filename, path.Ext(filename)); isDevVersion(version) && composer.IsCommit(commit) {
 		h.discardOtherCommit(packageName, version, cacheFilename, commit)
 	}
-	result, err := h.proxy.GetOrFetchArtifactFromURLWithIntegrity(r.Context(), "composer", packageName, version, cacheFilename, downloadURL,
-		composerIntegrity(dist.shasum, version, downloadURL == dist.url))
+	result, err := h.proxy.StreamAcquire(r.Context(), ArtifactRequest{
+		Ecosystem: "composer", Name: packageName, Version: version, Filename: cacheFilename,
+		DownloadURL: downloadURL, Integrity: composerIntegrity(dist.shasum, version, downloadURL == dist.url),
+	})
 	if err != nil {
 		h.proxy.serveArtifactError(w, err, "failed to fetch package")
 		return
