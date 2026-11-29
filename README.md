@@ -1058,6 +1058,9 @@ go.download_mirror = "http://localhost:8080/generic/golang"
 "https://archive.apache.org/" = "http://localhost:8080/generic/apache/"
 ```
 
+`upstream.generic_defaults: true` configures `github`, `github-api`, `apache`,
+`nodejs` and `golang` as above in one line.
+
 Other download hosts need their version-pinned paths declared in
 `upstream.generic_artifacts`.
 

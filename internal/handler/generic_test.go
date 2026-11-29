@@ -974,3 +974,18 @@ func TestGenericHandler_UpstreamNamesAreUnescaped(t *testing.T) {
 		t.Errorf("upstream saw %q, want %q", requested, want)
 	}
 }
+
+// TestBuiltinGenericArtifactsHaveADefaultUpstream checks that every host
+// with built-in artifact patterns is one of the default generic upstreams,
+// so upstream.generic_defaults caches their downloads without more config.
+func TestBuiltinGenericArtifactsHaveADefaultUpstream(t *testing.T) {
+	defaults := make(map[string]bool)
+	for _, upstreamURL := range config.DefaultGenericUpstreams {
+		defaults[upstreamURL] = true
+	}
+	for upstreamURL := range builtinGenericArtifacts {
+		if !defaults[upstreamURL] {
+			t.Errorf("%s has built-in artifact patterns but is no default generic upstream", upstreamURL)
+		}
+	}
+}

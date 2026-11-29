@@ -326,6 +326,7 @@ Each upstream used by a built-in package route can be set in YAML or JSON under 
 | `upstream.gem` | `PROXY_UPSTREAM_GEM` | `https://rubygems.org` |
 | `upstream.go` | `PROXY_UPSTREAM_GO` | `https://proxy.golang.org` |
 | `upstream.go_sumdbs_offline` | `PROXY_UPSTREAM_GO_SUMDBS_OFFLINE` | `false` |
+| `upstream.generic_defaults` | `PROXY_UPSTREAM_GENERIC_DEFAULTS` | `false` (see [default generic upstreams](#default-generic-upstreams)) |
 | `upstream.go_vulndb` | `PROXY_UPSTREAM_GO_VULNDB` | `https://vuln.go.dev` |
 | `upstream.hex` | `PROXY_UPSTREAM_HEX` | `https://repo.hex.pm` |
 | `upstream.hex_api` | `PROXY_UPSTREAM_HEX_API` | `https://hex.pm` |
@@ -485,6 +486,25 @@ upstream:
       type: bearer
       token: "${GITHUB_TOKEN}"
 ```
+
+#### Default generic upstreams
+
+`/generic` serves nothing until an upstream is configured. `upstream.generic_defaults: true` (`PROXY_UPSTREAM_GENERIC_DEFAULTS=true`) adds these five, the hosts tools such as mise download from most:
+
+| Name | Upstream |
+|------|----------|
+| `github` | `https://github.com` |
+| `github-api` | `https://api.github.com` |
+| `apache` | `https://archive.apache.org` |
+| `nodejs` | `https://nodejs.org` |
+| `golang` | `https://dl.google.com/go` |
+
+```yaml
+upstream:
+  generic_defaults: true
+```
+
+An upstream in `upstream.generic` with one of these names keeps its URL, and other upstreams there are served next to the defaults. `generic_paths` and `generic_artifacts` take the default names like configured ones. Credentials in `upstream.auth` for a default upstream need `generic_paths`, as for any generic upstream. To leave one of the five out, list the upstreams you want under `upstream.generic` instead of setting `generic_defaults`.
 
 Only configured upstreams are reachable, so this is not an open HTTP proxy.
 The path is sent to the upstream as the client escaped it, so an escaped slash
