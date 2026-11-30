@@ -100,7 +100,7 @@ func (m *Mirror) mirrorRPM(ctx context.Context, pv PackageVersion, tracker *prog
 		fail(fmt.Errorf("%s isn't a package file the RPM handler serves", filePath))
 		return
 	}
-	result, err := m.proxy.StreamAcquire(ctx, handler.ArtifactRequest{
+	result, err := m.proxy.Acquire(ctx, handler.ArtifactRequest{
 		Ecosystem: pv.Ecosystem, Name: name, Version: version, Filename: filePath,
 		DownloadURL: artifact.URL, Digest: fileDigest(artifact.Integrity),
 	})

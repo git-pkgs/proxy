@@ -12,7 +12,7 @@ import (
 
 // MirrorRelease caches release version of scope.name so that a client can
 // resolve and fetch the release without the upstream.
-func (h *SwiftHandler) MirrorRelease(ctx context.Context, scope, name, version string) (*CacheResult, error) {
+func (h *SwiftHandler) MirrorRelease(ctx context.Context, scope, name, version string) (*ApprovedArtifact, error) {
 	if !validSwiftPackageReference(scope, name, version) {
 		return nil, fmt.Errorf("invalid Swift registry release %s.%s@%s", scope, name, version)
 	}
@@ -34,7 +34,7 @@ func (h *SwiftHandler) MirrorRelease(ctx context.Context, scope, name, version s
 		return nil, fmt.Errorf("fetching release metadata: %w", err)
 	}
 	headers := http.Header{"Accept": {swiftAcceptArchive}}
-	return h.fetchSourceArchive(ctx, key, version, h.buildUpstreamURL(scope, name, version+".zip", "", ""), headers, info)
+	return h.proxy.Acquire(ctx, sourceArchiveRequest(key, version, h.buildUpstreamURL(scope, name, version+".zip", "", ""), headers, info))
 }
 
 // maxSwiftReleasePages bounds the release list pages a mirror follows.

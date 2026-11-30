@@ -11,7 +11,7 @@ import (
 // ChartMirrorer caches Helm charts from the configured repositories the way
 // the Helm handler serves them.
 type ChartMirrorer interface {
-	MirrorChart(ctx context.Context, repository, chart, version string) (*handler.CacheResult, error)
+	MirrorChart(ctx context.Context, repository, chart, version string) (*handler.ApprovedArtifact, error)
 }
 
 var (

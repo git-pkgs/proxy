@@ -35,6 +35,12 @@ type ApprovedArtifact struct {
 	release func()
 }
 
+// Cached reports whether the artifact was found in the cache, rather than
+// fetched for the request that acquired it.
+func (a *ApprovedArtifact) Cached() bool {
+	return a.cached
+}
+
 // Release gives up an artifact Acquire returned that won't be opened. Only
 // an artifact fetched but not recorded holds anything: its object is
 // deleted once nobody holds it. Releasing one that was opened does nothing,

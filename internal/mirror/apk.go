@@ -79,7 +79,7 @@ func (m *Mirror) mirrorAPK(ctx context.Context, pv PackageVersion, tracker *prog
 			continue
 		}
 		cacheFilename := handler.APKCacheFilename(repository, dir+"/"+artifact.Filename)
-		result, err := m.proxy.StreamAcquire(ctx, handler.ArtifactRequest{
+		result, err := m.proxy.Acquire(ctx, handler.ArtifactRequest{
 			Ecosystem: pv.Ecosystem, Name: name, Version: pv.Version, Filename: cacheFilename,
 			DownloadURL: artifact.URL,
 		})
