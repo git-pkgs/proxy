@@ -204,9 +204,7 @@ func setupTestProxy(t testing.TB) (*Proxy, *database.DB, *mockStorage, *mockFetc
 	return proxy, db, store, fetcher
 }
 
-// localOnlyTransport is the test proxy's transport: it reaches test servers
-// on this machine and refuses every other host, so a handler left with its
-// default upstream doesn't ask the real registry.
+// localOnlyTransport refuses hosts other than this machine.
 type localOnlyTransport struct{}
 
 func (localOnlyTransport) RoundTrip(r *http.Request) (*http.Response, error) {

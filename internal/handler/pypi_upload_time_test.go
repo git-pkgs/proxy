@@ -51,10 +51,10 @@ func uploaded(ago time.Duration) string {
 	return time.Now().Add(-ago).Format(time.RFC3339)
 }
 
-// TestPyPICachedDownloadReadsTheJSONAPIOnce checks that a download reads the
-// JSON API once: for the upload time and the file's SHA-256 together on the
-// first download, and for the SHA-256 alone once the upload time is stored.
-func TestPyPICachedDownloadReadsTheJSONAPIOnce(t *testing.T) {
+// TestPyPICachedDownloadUsesStoredUploadTime checks that once a release's
+// upload time is stored, downloads of its cached files don't read the JSON
+// API again.
+func TestPyPICachedDownloadUsesStoredUploadTime(t *testing.T) {
 	h, setReleases, jsonRequests, fetcher := pypiUploadTimeSetup(t)
 	setReleases(`{"releases": {"1.0.0": [{"upload_time_iso_8601": "` + uploaded(30*24*time.Hour) + `"}]}}`)
 	fetcher.artifact = &fetch.Artifact{Body: io.NopCloser(strings.NewReader("sdist")), ContentType: "application/octet-stream"}
@@ -66,8 +66,8 @@ func TestPyPICachedDownloadReadsTheJSONAPIOnce(t *testing.T) {
 			t.Fatalf("body = %q", w.Body.String())
 		}
 	}
-	if got := jsonRequests.Load(); got != 3 {
-		t.Errorf("JSON API requests = %d, want 3, one for each download", got)
+	if got := jsonRequests.Load(); got != 1 {
+		t.Errorf("JSON API requests = %d, want 1", got)
 	}
 }
 

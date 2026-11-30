@@ -349,14 +349,17 @@ func (h *PyPIHandler) jsonURL(name string) string {
 	return fmt.Sprintf("%s/pypi/%s/json", h.upstreamURL, name)
 }
 
-// declaredDigest returns the SHA-256 the upstream's JSON API lists for a
-// file, as a digest for ArtifactRequest. A cached copy with another one came
-// from a different upstream, and pip, which checks the download against the
-// index, would refuse it. The digest is empty, and the file goes unchecked,
-// when the document can't be read or doesn't list the file: an index without
-// a JSON API still serves its files, and a cached file stays downloadable
-// once the upstream has dropped it.
-func (h *PyPIHandler) declaredDigest(r *http.Request, name, filename string) string {
+// declaredDigest returns the SHA-256 the JSON API lists for a file, as a
+// digest for ArtifactRequest. An empty one leaves the file unchecked: the
+// upstream has no JSON API, or has dropped the file. A cached file is
+// checked only against a document the metadata cache holds.
+func (h *PyPIHandler) declaredDigest(r *http.Request, name, version, filename string) string {
+	if _, hit := h.proxy.cachedMetadataState(r.Context(), "pypi", name+"/json", nil); hit != nil {
+		return pypiDigest(hit.body, filename)
+	}
+	if cached, err := h.proxy.HasCachedArtifact(r.Context(), "pypi", name, version, filename); err != nil || cached {
+		return ""
+	}
 	body, _, err := h.proxy.FetchOrCacheMetadata(r.Context(), "pypi", name+"/json", h.jsonURL(name))
 	if err != nil {
 		if !errors.Is(err, ErrUpstreamNotFound) {
@@ -533,8 +536,6 @@ func (h *PyPIHandler) versionInCooldown(r *http.Request, name, version string, s
 			return published, listed, err
 		})
 	if errors.Is(err, ErrUpstreamNotFound) {
-		// The JSON API has no document for the package, which lists no
-		// file either.
 		if seen != nil {
 			seen(nil)
 		}
@@ -636,8 +637,6 @@ func (h *PyPIHandler) handleDownload(w http.ResponseWriter, r *http.Request) {
 	filename := parts[len(parts)-1]
 	name, version := h.parseFilename(filename)
 
-	// declared is the SHA-256 the JSON API lists for the file. The cooldown
-	// check reads the same document, so it is taken from there when it ran.
 	var declared string
 	var read bool
 
@@ -669,7 +668,7 @@ func (h *PyPIHandler) handleDownload(w http.ResponseWriter, r *http.Request) {
 		name = fmt.Sprintf("_hash_%s", hashPath(path))
 		version = "0"
 	case !read:
-		declared = h.declaredDigest(r, name, filename)
+		declared = h.declaredDigest(r, name, version, filename)
 	}
 
 	h.proxy.Logger.Debug("pypi download request",

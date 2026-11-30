@@ -21,6 +21,12 @@ const pypiDigestPath = "/packages/packages/ab/cd/ef0123456789/demo-1.0.0.tar.gz"
 // cache_metadata is off, so every lookup reaches upstream.
 func pypiDigestSetup(t *testing.T) (h http.Handler, proxy *Proxy, setJSON func(string), jsonRequests *atomic.Int64, fetcher *mockFetcher) {
 	t.Helper()
+	handler, setJSON, jsonRequests, fetcher := pypiDigestHandler(t)
+	return handler.Routes(), handler.proxy, setJSON, jsonRequests, fetcher
+}
+
+func pypiDigestHandler(t *testing.T) (handler *PyPIHandler, setJSON func(string), jsonRequests *atomic.Int64, fetcher *mockFetcher) {
+	t.Helper()
 	var mu sync.Mutex
 	document := ""
 	jsonRequests = &atomic.Int64{}
@@ -41,15 +47,15 @@ func pypiDigestSetup(t *testing.T) (h http.Handler, proxy *Proxy, setJSON func(s
 	}))
 	t.Cleanup(upstream.Close)
 
-	proxy, _, _, fetcher = setupTestProxy(t)
+	proxy, _, _, fetcher := setupTestProxy(t)
 	proxy.HTTPClient = upstream.Client()
 	setJSON = func(s string) {
 		mu.Lock()
 		defer mu.Unlock()
 		document = s
 	}
-	return (&PyPIHandler{proxy: proxy, upstreamURL: upstream.URL, downloadURL: upstream.URL, proxyURL: "http://localhost"}).Routes(),
-		proxy, setJSON, jsonRequests, fetcher
+	return &PyPIHandler{proxy: proxy, upstreamURL: upstream.URL, downloadURL: upstream.URL, proxyURL: "http://localhost"},
+		setJSON, jsonRequests, fetcher
 }
 
 // pypiDigestJSON is a JSON API document listing demo-1.0.0.tar.gz with the
@@ -93,24 +99,59 @@ func TestPyPIDownloadChecksTheDeclaredSHA256(t *testing.T) {
 	wantPyPIFile(t, pypiDigestGet(t, h, fetcher, "sdist"), "sdist")
 }
 
-// TestPyPIDownloadRefetchesACachedFileWithAnotherSHA256 checks the case of an
-// upstream switch: a cached file whose SHA-256 is not the one the upstream
-// lists now is fetched again, since pip would refuse it.
-func TestPyPIDownloadRefetchesACachedFileWithAnotherSHA256(t *testing.T) {
-	h, _, setJSON, _, fetcher := pypiDigestSetup(t)
-	setJSON(pypiDigestJSON("old upstream"))
-	wantPyPIFile(t, pypiDigestGet(t, h, fetcher, "old upstream"), "old upstream")
+// pypiDigestCached seeds demo-1.0.0.tar.gz in the artifact cache and, with
+// cache_metadata on, the JSON API document in the metadata cache.
+func pypiDigestCached(t *testing.T, content, document string) (h http.Handler, jsonRequests *atomic.Int64, fetcher *mockFetcher) {
+	t.Helper()
+	handler, setJSON, jsonRequests, fetcher := pypiDigestHandler(t)
+	proxy := handler.proxy
+	proxy.CacheMetadata, proxy.MetadataTTL = true, time.Hour
+	seedPackage(t, proxy.DB, proxy.Storage.(*mockStorage), "pypi", "demo", "1.0.0", "demo-1.0.0.tar.gz", content)
+	setJSON(document)
+	if _, _, err := proxy.FetchOrCacheMetadata(t.Context(), "pypi", "demo/json", handler.jsonURL("demo")); err != nil {
+		t.Fatal(err)
+	}
+	return handler.Routes(), jsonRequests, fetcher
+}
 
-	// Still the same listing: the cached copy is served.
-	wantPyPIFile(t, pypiDigestGet(t, h, fetcher, "unused"), "old upstream")
+// TestPyPICachedDownloadIsCheckedAgainstTheCachedDocument checks the case of
+// an upstream switch with cache_metadata on: a cached file whose SHA-256 is
+// not the one the cached JSON API document lists is fetched again, since pip
+// would refuse it, and the check asks the upstream nothing.
+func TestPyPICachedDownloadIsCheckedAgainstTheCachedDocument(t *testing.T) {
+	h, jsonRequests, fetcher := pypiDigestCached(t, "sdist", pypiDigestJSON("sdist"))
+	wantPyPIFile(t, pypiDigestGet(t, h, fetcher, "unused"), "sdist")
 	if fetcher.fetchCalled {
 		t.Error("fetched a cached file whose SHA-256 matches the declared one")
 	}
+	if got := jsonRequests.Load(); got != 1 {
+		t.Errorf("JSON API requests = %d, want only the one that filled the cache", got)
+	}
 
-	setJSON(pypiDigestJSON("new upstream"))
+	h, jsonRequests, fetcher = pypiDigestCached(t, "old upstream", pypiDigestJSON("new upstream"))
 	wantPyPIFile(t, pypiDigestGet(t, h, fetcher, "new upstream"), "new upstream")
 	if !fetcher.fetchCalled {
 		t.Error("served the cached file without fetching the one upstream lists now")
+	}
+	if got := jsonRequests.Load(); got != 1 {
+		t.Errorf("JSON API requests = %d, want only the one that filled the cache", got)
+	}
+}
+
+// TestPyPICachedDownloadNeedsNoUpstream checks that without cache_metadata a
+// cached file is served without reading the JSON API, whatever it lists now.
+func TestPyPICachedDownloadNeedsNoUpstream(t *testing.T) {
+	h, _, setJSON, jsonRequests, fetcher := pypiDigestSetup(t)
+	setJSON(pypiDigestJSON("old upstream"))
+	wantPyPIFile(t, pypiDigestGet(t, h, fetcher, "old upstream"), "old upstream")
+
+	setJSON(pypiDigestJSON("new upstream"))
+	wantPyPIFile(t, pypiDigestGet(t, h, fetcher, "new upstream"), "old upstream")
+	if fetcher.fetchCalled {
+		t.Error("fetched a cached file again")
+	}
+	if got := jsonRequests.Load(); got != 1 {
+		t.Errorf("JSON API requests = %d, want 1, for the download that missed", got)
 	}
 }
 
@@ -137,15 +178,9 @@ func TestPyPIDownloadWithoutADeclaredSHA256(t *testing.T) {
 }
 
 // TestPyPIDownloadKeepsACachedFileTheUpstreamDropped checks that a cached
-// file stays downloadable once the upstream's JSON API no longer lists it.
+// file stays downloadable when the cached JSON API document doesn't list it.
 func TestPyPIDownloadKeepsACachedFileTheUpstreamDropped(t *testing.T) {
-	h, _, setJSON, _, fetcher := pypiDigestSetup(t)
-	setJSON(pypiDigestJSON("sdist"))
-	wantPyPIFile(t, pypiDigestGet(t, h, fetcher, "sdist"), "sdist")
-
-	setJSON(`{"releases": {}}`)
-	wantPyPIFile(t, pypiDigestGet(t, h, fetcher, "unused"), "sdist")
-	setJSON("")
+	h, _, fetcher := pypiDigestCached(t, "sdist", `{"releases": {}}`)
 	wantPyPIFile(t, pypiDigestGet(t, h, fetcher, "unused"), "sdist")
 	if fetcher.fetchCalled {
 		t.Error("fetched a cached file the upstream no longer lists")
