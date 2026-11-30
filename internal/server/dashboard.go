@@ -276,11 +276,16 @@ func buildEcosystemFilters(counts map[string]int64) []EcosystemFilter {
 }
 
 // installRegistries is getRegistryConfigs without the ecosystems
-// disabled_ecosystems turns off.
+// disabled_ecosystems turns off, and with mise when upstream.generic
+// configures upstreams for it.
 func installRegistries(cfg *config.Config) []RegistryConfig {
-	return slices.DeleteFunc(getRegistryConfigs(cfg.BaseURL), func(r RegistryConfig) bool {
+	regs := slices.DeleteFunc(getRegistryConfigs(cfg.BaseURL), func(r RegistryConfig) bool {
 		return cfg.EcosystemDisabled(r.ID)
 	})
+	if mise, ok := miseRegistryConfig(cfg.BaseURL, cfg.Upstream.Generic); ok {
+		regs = append(regs, mise)
+	}
+	return regs
 }
 
 func getRegistryConfigs(baseURL string) []RegistryConfig {

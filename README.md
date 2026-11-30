@@ -1061,6 +1061,9 @@ go.download_mirror = "http://localhost:8080/generic/golang"
 `upstream.generic_defaults: true` configures `github`, `github-api`, `apache`,
 `nodejs` and `golang` as above in one line.
 
+The install page at `/ui/install` shows these mise settings for the upstreams
+you have configured, with your `base_url` in the URLs.
+
 Other download hosts need their version-pinned paths declared in
 `upstream.generic_artifacts`.
 
