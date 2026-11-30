@@ -2279,8 +2279,6 @@ func (c *Config) ParseHitFlushInterval() time.Duration {
 	return d
 }
 
-// validateMetadataTimes checks metadata_ttl, metadata_refresh_wait and
-// metadata_stale_max_age.
 func (c *Config) validateMetadataTimes() error {
 	if c.MetadataTTL != "" && c.MetadataTTL != "0" {
 		if _, err := parseNonNegativeDuration("metadata_ttl", c.MetadataTTL); err != nil {

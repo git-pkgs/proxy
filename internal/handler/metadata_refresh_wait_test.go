@@ -310,6 +310,29 @@ func TestRefreshWaitFetchesAStoredDocumentNamedAsGone(t *testing.T) {
 	}
 }
 
+// A ProxyCached route streams the stored copy, which is past its TTL but not
+// stale: the upstream has not failed.
+func TestRefreshWaitStreamsAProxyCachedDocumentWithoutAWarning(t *testing.T) {
+	proxy, u := refreshWaitProxy(t, "gem", 0)
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		w := httptest.NewRecorder()
+		proxy.ProxyCached(w, httptest.NewRequest(http.MethodGet, "/doc", nil), u.URL+"/doc", "gem", "doc")
+		done <- w
+	}()
+	select {
+	case w := <-done:
+		if w.Code != http.StatusOK || w.Body.String() != "old" {
+			t.Fatalf("status %d, body %q, want the cached copy", w.Code, w.Body.String())
+		}
+		if warning := w.Header().Get("Warning"); warning != "" {
+			t.Errorf("Warning = %q, want none: the upstream has not failed", warning)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the request waited for the upstream")
+	}
+}
+
 // The npm packument route answers from the cached packument while the
 // upstream is slow, and serves the new release once the refresh stored it.
 func TestRefreshWaitServesAnNPMPackument(t *testing.T) {

@@ -461,10 +461,8 @@ func RecordMetadataExpiredByChangeFeed(ecosystem string, n int) {
 	MetadataExpiredByChangeFeed.WithLabelValues(purl.NormalizeEcosystem(ecosystem)).Add(float64(n))
 }
 
-// RecordMetadataServedWhileRefreshing counts a metadata request answered
-// with a cached copy past its TTL while upstream was asked in the
-// background. ecosystem is the metadata cache's, normalized like the cache
-// hit counter.
+// RecordMetadataServedWhileRefreshing normalizes ecosystem, the metadata
+// cache's, like the cache hit counter.
 func RecordMetadataServedWhileRefreshing(ecosystem string) {
 	MetadataServedWhileRefreshing.WithLabelValues(purl.NormalizeEcosystem(ecosystem)).Inc()
 }

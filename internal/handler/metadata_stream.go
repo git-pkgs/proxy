@@ -62,13 +62,14 @@ func (p *Proxy) relayStoredMetadata(w http.ResponseWriter, r *http.Request, upst
 		p.writeMetadataFetchError(w, res.err)
 		return true
 	}
-	// storedMetadata counted the hit or miss already.
-	return p.writeMetadataEntry(w, r, ecosystem, cacheKey, res.entry, false, false)
+	// storedMetadata counted the hit or miss already. A copy read from the
+	// cache past its TTL is being refreshed, not served for a failed upstream.
+	return p.writeMetadataEntry(w, r, ecosystem, cacheKey, res.entry, res.fromCache, false)
 }
 
 // writeMetadataEntry is serveMetadataEntry, counting a cache hit when hit is
-// set.
-func (p *Proxy) writeMetadataEntry(w http.ResponseWriter, r *http.Request, ecosystem, cacheKey string, entry *database.MetadataCacheEntry, immutable, hit bool) bool {
+// set. With notStale, a row past its TTL is sent without the Warning header.
+func (p *Proxy) writeMetadataEntry(w http.ResponseWriter, r *http.Request, ecosystem, cacheKey string, entry *database.MetadataCacheEntry, notStale, hit bool) bool {
 	body, err := p.openMetadataEntry(r.Context(), ecosystem, cacheKey, entry)
 	if err != nil {
 		return false
@@ -80,7 +81,7 @@ func (p *Proxy) writeMetadataEntry(w http.ResponseWriter, r *http.Request, ecosy
 	}
 
 	cm := p.cachedMetaFor(entry)
-	if immutable {
+	if notStale {
 		cm.stale = false
 	}
 	if writeMetadataValidators(w, r, cm) {
