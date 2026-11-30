@@ -177,6 +177,17 @@ type Config struct {
 	// Default: "5m". Set to "0" to always revalidate.
 	MetadataTTL string `json:"metadata_ttl" yaml:"metadata_ttl"`
 
+	// MetadataRefreshWait is how long a request for cached metadata past
+	// metadata_ttl waits for upstream before it is answered with the cached
+	// copy, while upstream is asked in the background (e.g. "0s", "200ms").
+	// Requires cache_metadata. Default: "" (always wait for upstream).
+	MetadataRefreshWait string `json:"metadata_refresh_wait" yaml:"metadata_refresh_wait"`
+
+	// MetadataStaleMaxAge is how long after its last fetch a cached copy may
+	// be served under metadata_refresh_wait; an older one waits for upstream.
+	// Default: "24h".
+	MetadataStaleMaxAge string `json:"metadata_stale_max_age" yaml:"metadata_stale_max_age"`
+
 	// MetadataMaxSize is the maximum size of an upstream metadata response
 	// the proxy will buffer (e.g. "100MB", "250MB"). Responses over this
 	// size return ErrMetadataTooLarge. Default: "100MB".
@@ -1775,6 +1786,8 @@ func (c *Config) LoadFromEnv() {
 	setEnvString(&c.Projects.Token, "PROXY_PROJECTS_TOKEN")
 	setEnvString(&c.Projects.MaxAge, "PROXY_PROJECTS_MAX_AGE")
 	setEnvString(&c.MetadataTTL, "PROXY_METADATA_TTL")
+	setEnvString(&c.MetadataRefreshWait, "PROXY_METADATA_REFRESH_WAIT")
+	setEnvString(&c.MetadataStaleMaxAge, "PROXY_METADATA_STALE_MAX_AGE")
 	setEnvString(&c.MetadataMaxSize, "PROXY_METADATA_MAX_SIZE")
 	setEnvString(&c.MetadataStreamMaxSize, "PROXY_METADATA_STREAM_MAX_SIZE")
 	setEnvString(&c.ArtifactMaxSize, "PROXY_ARTIFACT_MAX_SIZE")
@@ -1877,11 +1890,8 @@ func (c *Config) Validate() error {
 		return err
 	}
 
-	// Validate metadata TTL if specified
-	if c.MetadataTTL != "" && c.MetadataTTL != "0" {
-		if _, err := parseNonNegativeDuration("metadata_ttl", c.MetadataTTL); err != nil {
-			return err
-		}
+	if err := c.validateMetadataTimes(); err != nil {
+		return err
 	}
 
 	if err := c.validateDownloadSizeLimits(); err != nil {
@@ -2042,6 +2052,7 @@ func (g *GradleBuildCacheConfig) Validate() error {
 
 const (
 	defaultMetadataTTL                   = 5 * time.Minute  //nolint:mnd // sensible default
+	defaultMetadataStaleMaxAge           = 24 * time.Hour   //nolint:mnd // sensible default
 	defaultDirectServeTTL                = 15 * time.Minute //nolint:mnd // sensible default
 	defaultWriteTimeout                  = 5 * time.Minute
 	defaultArtifactTimeout               = 5 * time.Minute
@@ -2266,6 +2277,47 @@ func (c *Config) ParseHitFlushInterval() time.Duration {
 		return defaultHitFlushInterval
 	}
 	return d
+}
+
+// validateMetadataTimes checks metadata_ttl, metadata_refresh_wait and
+// metadata_stale_max_age.
+func (c *Config) validateMetadataTimes() error {
+	if c.MetadataTTL != "" && c.MetadataTTL != "0" {
+		if _, err := parseNonNegativeDuration("metadata_ttl", c.MetadataTTL); err != nil {
+			return err
+		}
+	}
+	if c.MetadataStaleMaxAge != "" {
+		if _, err := parseNonNegativeDuration("metadata_stale_max_age", c.MetadataStaleMaxAge); err != nil {
+			return err
+		}
+	}
+	if c.MetadataRefreshWait == "" {
+		return nil
+	}
+	if _, err := parseNonNegativeDuration("metadata_refresh_wait", c.MetadataRefreshWait); err != nil {
+		return err
+	}
+	if !c.CacheMetadata {
+		return fmt.Errorf("metadata_refresh_wait requires cache_metadata")
+	}
+	return nil
+}
+
+// ParseMetadataRefreshWait returns how long a request for cached metadata
+// past its TTL waits for upstream, and how old a copy may be served after
+// that. maxAge is 0 when metadata_refresh_wait is unset, and every such
+// request waits for upstream. Validate must run first.
+func (c *Config) ParseMetadataRefreshWait() (wait, maxAge time.Duration) {
+	if c.MetadataRefreshWait == "" {
+		return 0, 0
+	}
+	wait, _ = time.ParseDuration(c.MetadataRefreshWait)
+	maxAge = defaultMetadataStaleMaxAge
+	if c.MetadataStaleMaxAge != "" {
+		maxAge, _ = time.ParseDuration(c.MetadataStaleMaxAge)
+	}
+	return wait, maxAge
 }
 
 // ParseMetadataTTL returns the metadata TTL duration.

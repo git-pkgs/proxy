@@ -235,7 +235,13 @@ type Proxy struct {
 	Denylist        *denylist.Policy
 	CacheMetadata   bool
 	MetadataTTL     time.Duration
-	MetadataMaxSize int64
+	// MetadataRefreshWait is how long a request for a document past its TTL
+	// waits for upstream before it is answered with the cached copy, and
+	// MetadataStaleMaxAge how long after its last fetch a copy may be served
+	// that way; 0 makes every such request wait (metadata_refresh_wait).
+	MetadataRefreshWait time.Duration
+	MetadataStaleMaxAge time.Duration
+	MetadataMaxSize     int64
 	// MetadataStreamMaxSize caps a metadata document streamed from upstream
 	// into storage, which metadata_max_size doesn't cover. Default 1 GB.
 	MetadataStreamMaxSize int64
@@ -295,6 +301,12 @@ type Proxy struct {
 	// their caller went away (see coalesceMetadata). Guarded by metaMu
 	// while it is created.
 	metaDetachSlots chan struct{}
+
+	// refreshing holds the metadata refreshes running in the background
+	// (see refreshInBackground), guarded by metaMu, and refreshes counts
+	// them.
+	refreshing map[string]*backgroundRefresh
+	refreshes  sync.WaitGroup
 
 	// rewrites caches metadata documents after their handler rewrites them.
 	// Nil leaves every request to rewrite its own copy.
@@ -1640,9 +1652,17 @@ func (p *Proxy) lookupMetadata(ctx context.Context, ecosystem, cacheKey, upstrea
 	}
 
 	// Serve from cache if within TTL (skip upstream entirely)
-	if _, hit := p.cachedMetadataState(ctx, ecosystem, cacheKey, validate); hit != nil {
+	entry, hit := p.cachedMetadataState(ctx, ecosystem, cacheKey, validate)
+	if hit != nil {
 		metrics.RecordMetadataCacheHit(ecosystem, len(hit.body))
 		return *hit
+	}
+	// validate may decode into the caller's own state, which a refresh that
+	// outlives the caller must not write to.
+	if validate == nil && p.servesWhileRefreshing(ecosystem, entry) {
+		if res, ok := p.lookupWhileRefreshing(ctx, ecosystem, cacheKey, upstreamURL, accept, acceptEncoding, entry); ok {
+			return res
+		}
 	}
 	p.recordMetadataCacheMiss(ecosystem)
 
@@ -1804,26 +1824,32 @@ func (p *Proxy) staleMetadata(ctx context.Context, ecosystem, cacheKey string, v
 	p.Logger.Warn("upstream metadata fetch failed, checking cache",
 		"ecosystem", ecosystem, "key", cacheKey, "error", err)
 
-	// Re-read the row so the encoding describes the blob as it is now: a
-	// concurrent refetch may have replaced both since entry was read above
-	// (an identity blob swapped for a gzip one during rollout). Bytes that
-	// don't match the row were replaced after it was read, so the row is
-	// read once more; if they still don't match, no row describes them.
+	entry, data, ct, readErr := p.readCurrentMetadata(ctx, ecosystem, cacheKey, validate, entry)
+	if readErr != nil {
+		return metadataResult{err: fmt.Errorf("upstream failed and cached metadata unusable (%v): %w", readErr, err)}
+	}
+	p.Logger.Info("serving metadata from cache",
+		"ecosystem", ecosystem, "key", cacheKey)
+	return metadataResult{body: data, contentType: ct, contentEncoding: entry.ContentEncoding.String, stale: true, upstreamErr: err}.describedBy(entry)
+}
+
+// readCurrentMetadata reads the cached document of entry's row as the row is
+// now, and returns that row with it. A concurrent refetch may have replaced
+// both since entry was read (an identity blob swapped for a gzip one during
+// rollout), so the row is read again first. Bytes that don't match it were
+// replaced after it was read, so it is read once more; if they still don't
+// match, no row describes them.
+func (p *Proxy) readCurrentMetadata(ctx context.Context, ecosystem, cacheKey string, validate func([]byte) error, entry *database.MetadataCacheEntry) (*database.MetadataCacheEntry, []byte, string, error) {
 	for attempt := 0; ; attempt++ {
 		entry = p.currentMetadataEntry(ecosystem, cacheKey, entry)
-		data, ct, readErr := p.readCachedMetadata(ctx, entry, validate)
-		if readErr == nil && !matchesEntryDigest(entry, data) {
+		data, ct, err := p.readCachedMetadata(ctx, entry, validate)
+		if err == nil && !matchesEntryDigest(entry, data) {
 			if attempt == 0 {
 				continue
 			}
-			readErr = errors.New("replaced while being read")
+			err = errors.New("replaced while being read")
 		}
-		if readErr != nil {
-			return metadataResult{err: fmt.Errorf("upstream failed and cached metadata unusable (%v): %w", readErr, err)}
-		}
-		p.Logger.Info("serving metadata from cache",
-			"ecosystem", ecosystem, "key", cacheKey)
-		return metadataResult{body: data, contentType: ct, contentEncoding: entry.ContentEncoding.String, stale: true, upstreamErr: err}.describedBy(entry)
+		return entry, data, ct, err
 	}
 }
 

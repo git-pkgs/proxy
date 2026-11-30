@@ -11,6 +11,7 @@ func (p *Proxy) WithCooldown(policy CooldownPolicy, shortest time.Duration, long
 		RouteFor: p.RouteFor, Logger: p.Logger,
 		Cooldown: policy, ShortestCooldown: shortest, LongestCooldown: longest, Denylist: p.Denylist,
 		CacheMetadata: p.CacheMetadata, MetadataTTL: p.MetadataTTL,
+		MetadataRefreshWait: p.MetadataRefreshWait, MetadataStaleMaxAge: p.MetadataStaleMaxAge,
 		MetadataMaxSize: p.MetadataMaxSize, MetadataStreamMaxSize: p.MetadataStreamMaxSize,
 		GradleReadOnly: p.GradleReadOnly, HostedEnabled: p.HostedEnabled,
 		GradleMaxUploadSize: p.GradleMaxUploadSize, NPMFullMetadata: p.NPMFullMetadata,

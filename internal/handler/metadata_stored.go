@@ -66,14 +66,29 @@ func (p *Proxy) storedMetadata(ctx context.Context, ecosystem, cacheKey, upstrea
 	if containsPathTraversal(cacheKey) {
 		return metadataResult{err: fmt.Errorf("invalid cache key: %q", cacheKey)}
 	}
-	if entry, fresh := p.storedMetadataEntryState(ctx, ecosystem, cacheKey, acceptEncoding, gone); fresh {
+	entry, fresh := p.storedMetadataEntryState(ctx, ecosystem, cacheKey, acceptEncoding, gone)
+	if fresh {
 		metrics.RecordMetadataCacheHit(ecosystem, int(entry.Size.Int64))
 		p.recordMetadataRead(entry)
 		return metadataResult{entry: entry, fromCache: true}
 	}
-	p.recordMetadataCacheMiss(ecosystem)
-
 	key := metadataCoalesceKey(ecosystem, cacheKey, upstreamURL, accept, acceptEncoding, false) + "\x00stored"
+	miss := func(ctx context.Context) metadataResult {
+		return p.storedMetadataMiss(ctx, key, ecosystem, cacheKey, upstreamURL, accept, acceptEncoding, validate, gone)
+	}
+	// A copy the caller named as gone is not usable, so it waits.
+	if usableStoredMetadataFor(entry, acceptEncoding) && p.servesWhileRefreshing(ecosystem, entry) {
+		if res, ok := p.storedWhileRefreshing(ctx, ecosystem, key, entry, miss); ok {
+			return res
+		}
+	}
+	p.recordMetadataCacheMiss(ecosystem)
+	return miss(ctx)
+}
+
+// storedMetadataMiss fetches a document storedMetadata found no fresh copy
+// of, sharing the fetch among concurrent callers with the same key.
+func (p *Proxy) storedMetadataMiss(ctx context.Context, key, ecosystem, cacheKey, upstreamURL, accept, acceptEncoding string, validate func(io.Reader) error, gone string) metadataResult {
 	res, _ := p.coalesceMetadata(ctx, key, func(fetchCtx context.Context) metadataResult {
 		entry, fresh := p.storedMetadataEntryState(fetchCtx, ecosystem, cacheKey, acceptEncoding, gone)
 		if fresh {

@@ -1788,6 +1788,29 @@ Every minute the proxy reads what changed since its last read. Cached metadata o
 
 A new release therefore shows up about a minute after the registry lists it rather than up to `metadata_ttl` later. The feed position is kept in memory: after a restart the proxy starts from the feed's current position, and changes made while it was down are covered by `metadata_ttl` as before. While a feed can't be read the proxy logs a warning and retries with a growing delay, up to 15 minutes, and `metadata_ttl` applies meanwhile. A request whose upstream fetch overlaps the change and the feed read can still store the old document for one TTL. Each instance sharing a database reads the feeds itself. `proxy_metadata_expired_by_change_feed_total` counts the cached documents marked, by ecosystem, and debug logging names each one.
 
+### Serving past the TTL while refreshing
+
+Once a cached document is older than `metadata_ttl`, a request for it waits for the upstream, which in most cases answers `304`. `metadata_refresh_wait` bounds that wait:
+
+```yaml
+cache_metadata: true
+metadata_refresh_wait: "0s"    # unset by default: always wait for the upstream
+metadata_stale_max_age: "24h"  # default
+```
+
+Or via environment variables: `PROXY_METADATA_REFRESH_WAIT=0s`, `PROXY_METADATA_STALE_MAX_AGE=24h`. `metadata_refresh_wait` requires `cache_metadata` and does nothing with a `metadata_ttl` of `"0"`.
+
+A request for a document past its TTL starts the revalidation and waits for it at most `metadata_refresh_wait`; `"0s"` does not wait at all. If the upstream answers in time, its document is served, as without the setting. Otherwise the cached copy is served and the revalidation carries on in the background, once for all requests for the document, so a later request gets what it stored. A new release is therefore seen one request later than without the setting.
+
+A copy fetched longer than `metadata_stale_max_age` ago is not served this way, and the request waits for the upstream; `"0s"` makes every request wait. These requests wait as well:
+
+- Repository indexes that name each other by checksum, where an old copy of one beside a new copy of another does not verify: APT, RPM, Alpine, Arch, FreeBSD and Conda.
+- A download of a version the cached document does not list, which fetches the document again, so a lockfile naming a new release still resolves.
+- A document a [change feed](#change-feeds) marked as changed.
+- Lookups that check a document as they fetch it, such as the Go checksum database, Composer advisories and npm version lookups that need the full packument.
+
+Cooldown and the denylist are applied when a document is served, so a copy served this way is filtered like any other. It carries no `Warning` header, since the upstream has not failed. At most 64 documents are revalidated in the background at once; beyond that, requests wait. `proxy_metadata_served_while_refreshing_total` counts the requests answered this way, by ecosystem.
+
 ### Metadata size limit
 
 Upstream metadata responses are buffered in memory before being rewritten and served. A document the proxy serves as upstream sent it, without rewriting it (for example a Go module list, Conda repodata without cooldown, or a generic metadata path), is instead streamed from the upstream into storage and served from there with `cache_metadata` on and a nonzero `metadata_ttl`, so `metadata_max_size` doesn't apply to it; a `304` from the upstream checks the stored copy against its digest as it streams it, without reading it into memory. `metadata_max_size` caps the buffer to protect against OOM from a misbehaving upstream. Some npm packages with thousands of versions (for example `renovate`) exceed the 100 MB default, so raise this if you see `metadata response exceeds size limit` in the logs. Conda `repodata.json` with cooldown enabled is filtered as it streams and isn't held in memory decompressed. With `cache_metadata` the limit applies to the compressed document as it does without cooldown; one over it is filtered as it streams from the upstream and not cached. With `cache_metadata` and the metadata rewrite cache on, an npm packument is streamed from the upstream into storage and rewritten from there in two passes, so it isn't held in memory and the limit doesn't apply to it; the rewritten copy is kept gzip-compressed. Requests for a single version (`/<package>/<version>`) and tarball downloads read the version from the stored copy the same way. `metadata_stream_max_size` (1 GB by default) caps a document streamed either way; one over it isn't stored, and the stored copy, if any, is served instead.

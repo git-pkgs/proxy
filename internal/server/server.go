@@ -145,6 +145,9 @@ type Server struct {
 	// background counts the goroutines Start runs until cancel, which
 	// Shutdown waits for before it closes storage and the database.
 	background sync.WaitGroup
+	// waitMetadataRefreshes waits for the proxy's background metadata
+	// refreshes, which use the database and storage Shutdown closes.
+	waitMetadataRefreshes func()
 }
 
 // New creates a new Server with the given configuration.
@@ -316,6 +319,7 @@ func (s *Server) serve(listener net.Listener) error {
 		return fmt.Errorf("configuring scanners: %w", err)
 	}
 	configureMetadata(proxy, s.cfg)
+	s.waitMetadataRefreshes = proxy.WaitForMetadataRefreshes
 	proxy.GradleReadOnly = s.cfg.Gradle.BuildCache.ReadOnly
 	proxy.HostedEnabled = s.cfg.Hosted.Enabled
 	proxy.HostedNPMScopes = s.cfg.Hosted.NPMScopes
@@ -772,6 +776,7 @@ func (s *Server) newContainerHandlerAt(proxy *handler.Proxy, baseURL string) *ha
 func configureMetadata(proxy *handler.Proxy, cfg *config.Config) {
 	proxy.CacheMetadata = cfg.CacheMetadata
 	proxy.MetadataTTL = cfg.ParseMetadataTTL()
+	proxy.MetadataRefreshWait, proxy.MetadataStaleMaxAge = cfg.ParseMetadataRefreshWait()
 	proxy.MetadataMaxSize = cfg.ParseMetadataMaxSize()
 	proxy.MetadataStreamMaxSize = cfg.ParseMetadataStreamMaxSize()
 	proxy.SetMetadataRewriteCacheSize(cfg.ParseMetadataRewriteCacheSize())
@@ -944,6 +949,9 @@ func (s *Server) waitForBackground(ctx context.Context) {
 	done := make(chan struct{})
 	go func() {
 		s.background.Wait()
+		if s.waitMetadataRefreshes != nil {
+			s.waitMetadataRefreshes()
+		}
 		close(done)
 	}()
 	select {
