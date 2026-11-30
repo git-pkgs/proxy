@@ -6,8 +6,10 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -198,7 +200,18 @@ func setupTestProxy(t testing.TB) (*Proxy, *database.DB, *mockStorage, *mockFetc
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
 	proxy := NewProxy(db, store, fetcher, resolver, logger)
+	proxy.HTTPClient.Transport = localOnlyTransport{}
 	return proxy, db, store, fetcher
+}
+
+// localOnlyTransport refuses hosts other than this machine.
+type localOnlyTransport struct{}
+
+func (localOnlyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if ip := net.ParseIP(r.URL.Hostname()); r.URL.Hostname() != "localhost" && (ip == nil || !ip.IsLoopback()) {
+		return nil, fmt.Errorf("test proxy refuses to reach %s", r.URL.Host)
+	}
+	return http.DefaultTransport.RoundTrip(r)
 }
 
 func histogramSampleCount(t testing.TB, observer prometheus.Observer) uint64 {

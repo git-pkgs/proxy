@@ -382,7 +382,7 @@ func TestPyPIDownloadKeepsTheNewerStoredUploadTime(t *testing.T) {
 	proxy.recordWithheldPyPI("ruff", "2.0.0", newer)
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	if inCooldown, err := h.versionInCooldown(req, "ruff", "2.0.0"); err != nil || !inCooldown {
+	if inCooldown, err := h.versionInCooldown(req, "ruff", "2.0.0", nil); err != nil || !inCooldown {
 		t.Fatalf("versionInCooldown = %v, %v; want true", inCooldown, err)
 	}
 	assertWithheldRecorded(t, proxy.DB, "pypi", "ruff", "2.0.0", newer)
@@ -401,7 +401,7 @@ func TestPyPIDownloadDecidesWithTheNewerStoredUploadTime(t *testing.T) {
 	proxy.recordWithheldPyPI("ruff", "2.0.0", newer)
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	if inCooldown, err := h.versionInCooldown(req, "ruff", "2.0.0"); err != nil || !inCooldown {
+	if inCooldown, err := h.versionInCooldown(req, "ruff", "2.0.0", nil); err != nil || !inCooldown {
 		t.Errorf("versionInCooldown = %v, %v; want true from the newer stored time", inCooldown, err)
 	}
 }

@@ -92,7 +92,7 @@ storage:
   cache_artifacts: false
 ```
 
-Every download is a fresh upstream fetch, and concurrent requests for the same artifact are not combined. Artifacts with a digest known up front (OCI blobs, Swift archives, Helm charts) are verified while streaming: the response is sent chunked, and on a mismatch the connection is aborted before the response completes so the client never receives a tampered artifact as a good one. The same happens when the upstream connection fails mid-download.
+Every download is a fresh upstream fetch, and concurrent requests for the same artifact are not combined. Artifacts with a digest known up front (OCI blobs, Swift archives, Helm charts, PyPI files the JSON API lists) are verified while streaming: the response is sent chunked, and on a mismatch the connection is aborted before the response completes so the client never receives a tampered artifact as a good one. The same happens when the upstream connection fails mid-download.
 
 `cache_artifacts: false` cannot be combined with `scanning.enabled`, `storage.direct_serve`, `mirror_api`, `mirror.schedules` or `mirror.refresh`, which all need stored artifacts, and the `mirror` command refuses to run with it.
 
@@ -392,6 +392,14 @@ upstream:
       type: bearer
       token: "${SUPERMARKET_TOKEN}"
 ```
+
+### Changing an upstream
+
+Pointing an ecosystem at another upstream keeps its cache. Cached files are found by package name, version and filename, not by the upstream they came from.
+
+The index follows the configured upstream. Versions the new upstream doesn't list drop out of the index the proxy serves: at once without `cache_metadata`, and once the cached copy is older than `metadata_ttl` with it. Their cached files stay downloadable for clients that request them by URL, for example from a lockfile.
+
+A cached file can differ from the one the new upstream serves under the same name, and a client that checks its download against the index then refuses the cached copy. For PyPI the proxy reads the SHA-256 the upstream's JSON API (`/pypi/{name}/json`) lists for a file it fetches. A fetched file with another SHA-256 is not cached, and its response is aborted before it completes, so the client rejects it (see [cache misses](#cache-misses)). A cached file is served without asking the upstream. It is only rechecked with `cache_metadata` on, against a copy of the document the metadata cache holds within `metadata_ttl`, and one with another SHA-256 is fetched again. A file is served unchecked when the upstream has no JSON API for the package, when its document doesn't list the file, or, without cooldown, when the document can't be read.
 
 ### Turning ecosystems off
 

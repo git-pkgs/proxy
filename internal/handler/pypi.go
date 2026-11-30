@@ -333,9 +333,7 @@ func (h *PyPIHandler) fetchFilteredVersions(r *http.Request, name string) (map[s
 // upload time, zero for a release without one. A package the JSON API
 // doesn't know gets nil; any other failure is an error.
 func (h *PyPIHandler) fetchReleaseTimes(r *http.Request, name string) (map[string]time.Time, error) {
-	jsonURL := fmt.Sprintf("%s/pypi/%s/json", h.upstreamURL, name)
-
-	body, _, err := h.proxy.FetchOrCacheMetadata(r.Context(), "pypi", name+"/json", jsonURL)
+	body, _, err := h.proxy.FetchOrCacheMetadata(r.Context(), "pypi", name+"/json", h.jsonURL(name))
 	if errors.Is(err, ErrUpstreamNotFound) {
 		return nil, nil
 	}
@@ -344,6 +342,42 @@ func (h *PyPIHandler) fetchReleaseTimes(r *http.Request, name string) (map[strin
 	}
 
 	return h.parseReleaseTimes(body)
+}
+
+// jsonURL is the upstream's JSON API document for a package.
+func (h *PyPIHandler) jsonURL(name string) string {
+	return fmt.Sprintf("%s/pypi/%s/json", h.upstreamURL, name)
+}
+
+// declaredDigest returns the SHA-256 the JSON API lists for a file, as a
+// digest for ArtifactRequest. An empty one leaves the file unchecked: the
+// upstream has no JSON API, or has dropped the file. A cached file is
+// checked only against a document the metadata cache holds.
+func (h *PyPIHandler) declaredDigest(r *http.Request, name, version, filename string) string {
+	if _, hit := h.proxy.cachedMetadataState(r.Context(), "pypi", name+"/json", nil); hit != nil {
+		return pypiDigest(hit.body, filename)
+	}
+	if cached, err := h.proxy.HasCachedArtifact(r.Context(), "pypi", name, version, filename); err != nil || cached {
+		return ""
+	}
+	body, _, err := h.proxy.FetchOrCacheMetadata(r.Context(), "pypi", name+"/json", h.jsonURL(name))
+	if err != nil {
+		if !errors.Is(err, ErrUpstreamNotFound) {
+			h.proxy.Logger.Warn("pypi: could not read the JSON API, serving the file unchecked",
+				"name", name, "filename", filename, "error", err)
+		}
+		return ""
+	}
+	return pypiDigest(body, filename)
+}
+
+// pypiDigest returns the SHA-256 a JSON API document lists for a file as a
+// digest, or "" without one.
+func pypiDigest(body []byte, filename string) string {
+	if sum := pypi.FileSHA256(body, filename); sum != "" {
+		return "sha256:" + sum
+	}
+	return ""
 }
 
 // parseReleaseTimes returns each release's newest upload time from a JSON
@@ -484,19 +518,27 @@ func (h *PyPIHandler) rewriteJSONMetadata(body []byte) ([]byte, []string, error)
 // how fetchFilteredVersions treats it. Failing to read the times is an error.
 // The time read is stored for storedCooldown, and a newer one stored
 // meanwhile decides.
-func (h *PyPIHandler) versionInCooldown(r *http.Request, name, version string) (bool, error) {
+//
+// seen, when set, is called with each JSON API document read, and with nil
+// when the JSON API has none for the package.
+func (h *PyPIHandler) versionInCooldown(r *http.Request, name, version string, seen func(body []byte)) (bool, error) {
 	if !h.proxy.cooldownApplies("pypi", name) {
 		return false, nil
 	}
 
-	jsonURL := fmt.Sprintf("%s/pypi/%s/json", h.upstreamURL, name)
-	publishedAt, err := readListed(r.Context(), h.proxy, "pypi", name+"/json", jsonURL, contentTypeJSON, "",
+	publishedAt, err := readListed(r.Context(), h.proxy, "pypi", name+"/json", h.jsonURL(name), contentTypeJSON, "",
 		func(res metadataResult) (time.Time, bool, error) {
+			if seen != nil {
+				seen(res.body)
+			}
 			times, err := h.parseReleaseTimes(res.body)
 			published, listed := releaseTime(times, version)
 			return published, listed, err
 		})
 	if errors.Is(err, ErrUpstreamNotFound) {
+		if seen != nil {
+			seen(nil)
+		}
 		return false, nil
 	}
 	if err != nil {
@@ -595,11 +637,16 @@ func (h *PyPIHandler) handleDownload(w http.ResponseWriter, r *http.Request) {
 	filename := parts[len(parts)-1]
 	name, version := h.parseFilename(filename)
 
+	var declared string
+	var read bool
+
 	if name != "" {
 		inCooldown, answered := h.storedCooldown(r, name, version, filename)
 		var err error
 		if !answered {
-			inCooldown, err = h.versionInCooldown(r, name, version)
+			inCooldown, err = h.versionInCooldown(r, name, version, func(body []byte) {
+				declared, read = pypiDigest(body, filename), true
+			})
 		}
 		if err != nil {
 			if !h.proxy.serveCachedDespiteCooldownError(w, r, "pypi", name, version, filename, err) {
@@ -615,10 +662,13 @@ func (h *PyPIHandler) handleDownload(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if name == "" {
+	switch {
+	case name == "":
 		// Can't determine name/version, use hash as identifier
 		name = fmt.Sprintf("_hash_%s", hashPath(path))
 		version = "0"
+	case !read:
+		declared = h.declaredDigest(r, name, version, filename)
 	}
 
 	h.proxy.Logger.Debug("pypi download request",
@@ -630,6 +680,7 @@ func (h *PyPIHandler) handleDownload(w http.ResponseWriter, r *http.Request) {
 
 	result, err := h.proxy.StreamAcquire(r.Context(), ArtifactRequest{
 		Ecosystem: "pypi", Name: name, Version: version, Filename: filename, DownloadURL: upstreamURL,
+		Digest: declared,
 	})
 	if err != nil {
 		h.proxy.serveArtifactError(w, err, "failed to fetch package")
