@@ -242,7 +242,8 @@ func (p *Proxy) Acquire(ctx context.Context, req ArtifactRequest) (*ApprovedArti
 // findCached is findStored for Acquire: it moves a legacy Go record to its
 // current key as a cache lookup does, reports a pushed artifact whose object
 // is gone as an error rather than a miss, and treats a record whose digest
-// disagrees with upstreamHash, or whose object is gone, as a miss.
+// disagrees with upstreamHash, or whose object is gone or cannot be checked,
+// as a miss.
 func (p *Proxy) findCached(ctx context.Context, pkgPURL, versionPURL, filename, upstreamHash string) (*ApprovedArtifact, error) {
 	a, err := p.findStored(pkgPURL, versionPURL, filename)
 	if err == nil && a == nil {
@@ -256,13 +257,12 @@ func (p *Proxy) findCached(ctx context.Context, pkgPURL, versionPURL, filename, 
 	}
 	if a != nil && artifactHashMatches(a.Artifact.Digest.Encoded(), upstreamHash) {
 		exists, err := p.Storage.Exists(ctx, a.StoragePath)
-		if err != nil {
-			return nil, fmt.Errorf("checking stored artifact: %w", err)
-		}
-		if exists {
+		if exists && err == nil {
 			return a, nil
 		}
-		p.Logger.Warn("cached artifact missing from storage, will refetch", "path", a.StoragePath)
+		// A failed check is a miss, as a failed open is: S3 answers 403
+		// for a missing key when the policy lacks s3:ListBucket.
+		p.Logger.Warn("cached artifact missing from storage, will refetch", "path", a.StoragePath, "error", err)
 	} else if a != nil {
 		return nil, nil
 	}

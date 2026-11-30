@@ -360,10 +360,9 @@ func (m *Mirror) recordFailure(tracker *progressTracker, pv PackageVersion, err 
 		"ecosystem", pv.Ecosystem, "name", pv.Name, "version", pv.Version, "error", err)
 }
 
-// recordResult closes the fetched artifact and counts it as mirrored, or as
+// recordResult releases the fetched artifact and counts it as mirrored, or as
 // skipped when it was already cached.
 func (m *Mirror) recordResult(tracker *progressTracker, pv PackageVersion, result *handler.ApprovedArtifact) {
-	// A mirror run only stores the artifact; nothing is delivered.
 	result.Release()
 
 	if result.Cached() {

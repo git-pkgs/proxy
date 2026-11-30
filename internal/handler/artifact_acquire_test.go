@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/git-pkgs/proxy/internal/storage"
 	"github.com/git-pkgs/purl"
 )
 
@@ -220,6 +221,31 @@ func TestAcquireRefetchesWhenTheObjectIsGone(t *testing.T) {
 	proxy, db, store, _ := setupTestProxy(t)
 	seedPackage(t, db, store, "npm", "demo", "1.0.0", "demo-1.0.0.tgz", openTestContent)
 	delete(store.files, "npm/demo/1.0.0/demo-1.0.0.tgz")
+	fetcher := &countingFetcher{content: openTestContent}
+	proxy.Fetcher = fetcher
+
+	a, err := acquireDemo(context.Background(), proxy, ArtifactRequest{DownloadURL: acquireURL})
+	if err != nil || a == nil || a.cached || fetcher.calls.Load() != 1 {
+		t.Fatalf("Acquire = %+v, %v after %d fetches; want a fresh fetch", a, err, fetcher.calls.Load())
+	}
+	if got := openAndRead(t, proxy, a); got != openTestContent {
+		t.Errorf("read %q", got)
+	}
+}
+
+// existsFailingStorage answers every Exists with an error, as S3 does for a
+// missing key under a policy without s3:ListBucket.
+type existsFailingStorage struct{ storage.Storage }
+
+func (existsFailingStorage) Exists(context.Context, string) (bool, error) {
+	return false, errors.New("permission denied")
+}
+
+func TestAcquireRefetchesWhenTheObjectCheckFails(t *testing.T) {
+	proxy, db, store, _ := setupTestProxy(t)
+	seedPackage(t, db, store, "npm", "demo", "1.0.0", "demo-1.0.0.tgz", openTestContent)
+	delete(store.files, "npm/demo/1.0.0/demo-1.0.0.tgz")
+	proxy.Storage = existsFailingStorage{store}
 	fetcher := &countingFetcher{content: openTestContent}
 	proxy.Fetcher = fetcher
 
