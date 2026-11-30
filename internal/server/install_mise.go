@@ -22,9 +22,16 @@ func miseRegistryConfig(baseURL string, generic map[string]string) (reg Registry
 	}
 	sort.Strings(names)
 
+	// Two names for one URL would give one TOML key twice, which mise
+	// refuses to load; the first name in order gets it.
+	seen := make(map[string]bool, len(names))
 	var settings, replacements []string
 	for _, name := range names {
 		upstream := strings.TrimRight(generic[name], "/")
+		if seen[upstream] {
+			continue
+		}
+		seen[upstream] = true
 		proxied := baseURL + "/generic/" + url.PathEscape(name)
 		switch upstream {
 		case "https://nodejs.org":

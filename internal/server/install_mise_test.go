@@ -116,3 +116,33 @@ func TestInstallPageMiseSnippetEscapesUpstreamNames(t *testing.T) {
 		t.Errorf("mise snippet lacks %s, got\n%s", want, got)
 	}
 }
+
+func TestInstallPageMiseSnippetNamesAnUpstreamURLOnce(t *testing.T) {
+	cfg := config.Default()
+	cfg.Upstream.Generic = map[string]string{
+		"node":   "https://nodejs.org",
+		"nodejs": "https://nodejs.org/",
+		"gh":     "https://github.com",
+		"github": "https://github.com",
+		"a":      "https://example.com/tools",
+		"b":      "https://example.com/tools",
+	}
+	got, ok := miseInstructions(t, cfg)
+	if !ok {
+		t.Fatal("no mise section")
+	}
+	for _, want := range []string{
+		`node.mirror_url = "https://proxy.example/generic/node/dist/"`,
+		`= "https://proxy.example/generic/gh/$1/$2/releases/download/$3"`,
+		`"https://example.com/tools/" = "https://proxy.example/generic/a/"`,
+	} {
+		if n := strings.Count(got, want); n != 1 {
+			t.Errorf("snippet has %q %d times, want once:\n%s", want, n, got)
+		}
+	}
+	for _, name := range []string{"nodejs", "github", "b"} {
+		if unwanted := "/generic/" + name + "/"; strings.Contains(got, unwanted) {
+			t.Errorf("snippet has a second entry %q for an upstream URL:\n%s", unwanted, got)
+		}
+	}
+}
