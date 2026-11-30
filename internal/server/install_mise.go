@@ -3,6 +3,7 @@ package server
 import (
 	"html"
 	"html/template"
+	"net/url"
 	"sort"
 	"strings"
 )
@@ -24,7 +25,7 @@ func miseRegistryConfig(baseURL string, generic map[string]string) (reg Registry
 	var settings, replacements []string
 	for _, name := range names {
 		upstream := strings.TrimRight(generic[name], "/")
-		proxied := baseURL + "/generic/" + name
+		proxied := baseURL + "/generic/" + url.PathEscape(name)
 		switch upstream {
 		case "https://nodejs.org":
 			settings = append(settings, tomlPair("node.mirror_url", proxied+"/dist/", false))

@@ -91,12 +91,28 @@ func TestInstallPageMiseSnippetEscapesHTML(t *testing.T) {
 	cfg := config.Default()
 	cfg.Upstream.Generic = map[string]string{"tools": "https://downloads.example/a<b>"}
 	if err := cfg.Validate(); err != nil {
-		t.Skipf("config refuses the URL: %v", err)
+		t.Fatalf("Validate: %v", err)
 	}
 	cfg.BaseURL = "https://proxy.example"
-	for _, r := range installRegistries(cfg) {
-		if r.Name == "mise" && strings.Contains(string(r.Instructions), "<b>") {
-			t.Errorf("unescaped upstream URL in %s", r.Instructions)
-		}
+	regs := installRegistries(cfg)
+	i := slices.IndexFunc(regs, func(r RegistryConfig) bool { return r.Name == "mise" })
+	if i < 0 {
+		t.Fatal("no mise section with upstream.generic")
+	}
+	if strings.Contains(string(regs[i].Instructions), "<b>") {
+		t.Errorf("unescaped upstream URL in %s", regs[i].Instructions)
+	}
+}
+
+func TestInstallPageMiseSnippetEscapesUpstreamNames(t *testing.T) {
+	cfg := config.Default()
+	cfg.Upstream.Generic = map[string]string{"my tools#1": "https://downloads.example"}
+	got, ok := miseInstructions(t, cfg)
+	if !ok {
+		t.Fatal("no mise section with upstream.generic")
+	}
+	want := `"https://downloads.example/" = "https://proxy.example/generic/my%20tools%231/"`
+	if !strings.Contains(got, want) {
+		t.Errorf("mise snippet lacks %s, got\n%s", want, got)
 	}
 }
