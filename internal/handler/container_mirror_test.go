@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/git-pkgs/proxy/internal/storage"
 	"github.com/git-pkgs/registries/fetch"
 )
 
@@ -550,6 +552,44 @@ func TestMirrorImageRefetchesBlobMissingFromStorage(t *testing.T) {
 	if err := proxy.Storage.Delete(context.Background(), path); err != nil {
 		t.Fatal(err)
 	}
+	gets := registry.blobGets.Load()
+	if _, err := h.MirrorImage(context.Background(), ref, nil); err != nil {
+		t.Fatalf("second MirrorImage: %v", err)
+	}
+	if got := registry.blobGets.Load() - gets; got != 1 {
+		t.Errorf("second run fetched %d blobs, want the one missing from storage", got)
+	}
+}
+
+// missingForbiddenStorage answers Exists for a missing object with an error,
+// as S3 does under a policy without s3:ListBucket.
+type missingForbiddenStorage struct{ storage.Storage }
+
+func (s missingForbiddenStorage) Exists(ctx context.Context, path string) (bool, error) {
+	exists, err := s.Storage.Exists(ctx, path)
+	if err == nil && !exists {
+		return false, errors.New("permission denied")
+	}
+	return exists, err
+}
+
+func TestMirrorImageRefetchesBlobWhoseCheckFails(t *testing.T) {
+	registry, image := newFakeImageRegistry(t)
+	proxy := newMirrorTestProxy(t, registry)
+	h := NewContainerHandlerWithRegistry(proxy, "http://proxy.example", registry.server.URL)
+	ref := ImageRef{Name: "team/app", References: []string{"multi"}}
+
+	if _, err := h.MirrorImage(context.Background(), ref, nil); err != nil {
+		t.Fatalf("first MirrorImage: %v", err)
+	}
+	var path string
+	if err := proxy.DB.QueryRow("SELECT storage_path FROM artifacts WHERE filename = ?", image.amd64Layer).Scan(&path); err != nil {
+		t.Fatal(err)
+	}
+	if err := proxy.Storage.Delete(context.Background(), path); err != nil {
+		t.Fatal(err)
+	}
+	proxy.Storage = missingForbiddenStorage{proxy.Storage}
 	gets := registry.blobGets.Load()
 	if _, err := h.MirrorImage(context.Background(), ref, nil); err != nil {
 		t.Fatalf("second MirrorImage: %v", err)

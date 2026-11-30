@@ -492,7 +492,9 @@ func (m *imageMirror) mirrorBlob(ctx context.Context, digest string) (int64, boo
 	proxy := m.h.proxy
 	cached, err := proxy.HasCachedArtifact(ctx, "oci", m.cacheName, digest, digest)
 	if err != nil {
-		return 0, false, fmt.Errorf("blob %s: %w", digest, err)
+		// Acquire repeats the check and refetches when the object can't be
+		// checked; anything else fails there too.
+		proxy.Logger.Warn("checking for a cached blob failed, will acquire it", "digest", digest, "error", err)
 	}
 	if cached {
 		// Not a cache hit, so LRU eviction still sees the image as unused,
