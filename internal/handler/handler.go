@@ -2651,6 +2651,16 @@ func (p *Proxy) fetchAndCacheFromURL(ctx context.Context, ecosystem, name, versi
 
 type upstreamLastModifiedKey struct{}
 
+// parseLastModified is http.ParseTime that also accepts a day without its
+// leading zero, which plugins.gradle.org sends: "Tue, 8 Apr 2025 19:09:23 GMT".
+func parseLastModified(value string) (time.Time, error) {
+	// Layout day "2" parses both "8" and "08".
+	if t, err := time.Parse("Mon, 2 Jan 2006 15:04:05 GMT", value); err == nil {
+		return t, nil
+	}
+	return http.ParseTime(value)
+}
+
 // WithUpstreamLastModified returns a context under which an artifact fetched
 // from upstream reports its Last-Modified to fn, so a handler can learn a
 // version's publish time from the download itself rather than with a
@@ -2766,7 +2776,7 @@ func (p *Proxy) fetchUpstreamURL(ctx context.Context, downloadURL string, header
 		return nil, err
 	}
 	if observed.Observation != nil {
-		if t, err := http.ParseTime(observed.Observation.Headers.Get(headerLastModified)); err == nil {
+		if t, err := parseLastModified(observed.Observation.Headers.Get(headerLastModified)); err == nil {
 			report(t)
 		}
 	}

@@ -186,7 +186,7 @@ func (h *MavenHandler) pomLastModified(ctx context.Context, pomURL string) (publ
 	case resp.StatusCode < 200 || resp.StatusCode > 299:
 		return time.Time{}, false, fmt.Errorf("reading pom time: upstream returned %d", resp.StatusCode)
 	}
-	published, err = http.ParseTime(resp.Header.Get(headerLastModified))
+	published, err = parseLastModified(resp.Header.Get(headerLastModified))
 	if err != nil {
 		return time.Time{}, true, nil
 	}

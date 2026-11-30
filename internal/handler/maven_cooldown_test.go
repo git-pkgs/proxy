@@ -100,7 +100,8 @@ func (u *mavenCooldownUpstream) serve(w http.ResponseWriter, r *http.Request) {
 			u.userAgents = append(u.userAgents, r.UserAgent())
 		}
 		u.mu.Unlock()
-		w.Header().Set(headerLastModified, published.UTC().Format(http.TimeFormat))
+		// No leading zero on the day, as plugins.gradle.org sends it.
+		w.Header().Set(headerLastModified, published.UTC().Format("Mon, 2 Jan 2006 15:04:05 GMT"))
 		if status := u.pomStatus[version]; status != 0 {
 			// An error page dated long ago must not count as an old version.
 			w.Header().Set(headerLastModified, time.Unix(0, 0).UTC().Format(http.TimeFormat))
@@ -280,6 +281,28 @@ func TestMavenCooldownRefusesFiles(t *testing.T) {
 	// One .pom request per version, none for the SNAPSHOT.
 	if got := u.pomRequests(); got["2.1"] != 1 || got["2.0"] != 1 || got["1.1"] != 1 || got["3.0-SNAPSHOT"] != 0 {
 		t.Errorf("pom requests = %v", got)
+	}
+}
+
+// TestMavenCooldownSingleDigitDay checks a Last-Modified without a leading
+// zero on the day, as plugins.gradle.org sends it: "Tue, 8 Apr 2025".
+// http.ParseTime rejects it, which let the version through as undated.
+func TestMavenCooldownSingleDigitDay(t *testing.T) {
+	// The .jar reads the time with a HEAD, the .pom from its own download.
+	for file, heads := range map[string]int{"lib-1.0.jar": 1, "lib-1.0.pom": 0} {
+		u := newMavenCooldownUpstream(t)
+		u.times["1.0"] = time.Date(2025, time.April, 8, 0, 0, 0, 0, time.UTC)
+		h, proxy := newMavenCooldownHandler(t, u)
+		// Long enough that April 2025 is still in cooldown.
+		proxy.Cooldown = &cooldown.Config{Default: "36500d"}
+
+		w := getMaven(h, mavenTestDir+"1.0/"+file)
+		u.mu.Lock()
+		got := u.heads
+		u.mu.Unlock()
+		if w.Code != http.StatusForbidden || got != heads {
+			t.Errorf("%s: status = %d after %d HEAD, want 403 after %d", file, w.Code, got, heads)
+		}
 	}
 }
 
