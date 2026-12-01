@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/git-pkgs/cooldown"
+	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/registries/fetch"
 )
 
@@ -73,7 +74,7 @@ func TestNPMUnknownPublishTime(t *testing.T) {
 		for _, tc := range unknownTimeCases("pkg:npm/widget", http.StatusNotFound) {
 			t.Run(fmt.Sprintf("time map %t/%s", times, tc.name), func(t *testing.T) {
 				upstream := newUnknownTimeNPMRegistry(t, times)
-				p, _, _, _ := setupTestProxy(t)
+				p, db, _, _ := setupTestProxy(t)
 				p.Cooldown = tc.policy
 				p.HoldUnknownPublishTime = tc.hold
 				p.HTTPClient = upstream.Client()
@@ -93,6 +94,7 @@ func TestNPMUnknownPublishTime(t *testing.T) {
 				}
 
 				wantStatus(t, serveGet(t, routes, "/npm/widget/-/widget-1.1.0.tgz"), tc.status, "")
+				wantNoStoredTime(t, db, "pkg:npm/widget@1.1.0")
 			})
 		}
 	}
@@ -307,6 +309,9 @@ func TestGoUnknownPublishTime(t *testing.T) {
 			for _, p := range []string{"/example.com/mod/@v/v9.9.9.mod", "/example.com/mod/@v/v9.9.9.zip"} {
 				wantStatus(t, goGet(h, p), http.StatusNotFound, "")
 			}
+			for _, v := range []string{"v1.1.0", "v1.2.0"} {
+				wantNoStoredTime(t, proxy.DB, "pkg:golang/example.com/mod@"+v)
+			}
 		})
 	}
 }
@@ -355,5 +360,38 @@ func TestUnknownPublishTimeOnlyCoveredEcosystems(t *testing.T) {
 		if got := !policy.Evaluate(ecosystem, packagePURL, time.Time{}, time.Now()).Allowed; got != held {
 			t.Errorf("%s: Evaluate holds a version without a time: %t, want %t", ecosystem, got, held)
 		}
+	}
+}
+
+// wantNoStoredTime fails t when a publish time is stored for versionPURL: a
+// version held for having no time must not get the zero time recorded, which
+// later checks would read as a time.
+func wantNoStoredTime(t *testing.T, db *database.DB, versionPURL string) {
+	t.Helper()
+	ver, err := db.GetVersionByPURL(versionPURL)
+	if err != nil {
+		t.Fatalf("reading %s: %v", versionPURL, err)
+	}
+	if ver != nil && ver.PublishedAt.Valid {
+		t.Errorf("%s has publish time %v stored, want none", versionPURL, ver.PublishedAt.Time)
+	}
+}
+
+// TestUnknownPublishTimeRewriteExpiry checks that a rewrite whose only held
+// versions have no time is kept no longer than cooldownRewriteTTL, so a time
+// the upstream starts giving is picked up.
+func TestUnknownPublishTimeRewriteExpiry(t *testing.T) {
+	p, _, _, _ := setupTestProxy(t)
+	p.Cooldown = &cooldown.Config{Default: "7d"}
+	p.HoldUnknownPublishTime = true
+	p.ShortestCooldown = time.Hour
+	start := time.Now()
+	rec := p.watchCooldown()
+	if p.cooldown().Evaluate("golang", "pkg:golang/example.com/mod", time.Time{}, start).Allowed {
+		t.Fatal("a version without a time was let through under hold")
+	}
+	p.unwatchCooldown(rec)
+	if got, want := p.cooldownExpiry(rec, start), start.Add(time.Hour); !got.Equal(want) {
+		t.Errorf("rewrite expires at %v, want %v", got, want)
 	}
 }

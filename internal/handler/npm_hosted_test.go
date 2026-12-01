@@ -281,6 +281,34 @@ func TestNPMDownloadOfPushedOverrideOfVersionInCooldown(t *testing.T) {
 	}
 }
 
+// TestNPMPushedVersionWithoutTimeUnderHold checks that unknown_publish_time:
+// hold leaves pushed versions alone: one the upstream lists without a time,
+// and one the upstream doesn't have, are listed and served.
+func TestNPMPushedVersionWithoutTimeUnderHold(t *testing.T) {
+	packument := `{"name":"request","dist-tags":{"latest":"2.88.2"},
+		"versions":{
+			"2.88.2":{"name":"request","version":"2.88.2","dist":{"tarball":"https://registry.npmjs.org/request/-/request-2.88.2.tgz"}},
+			"2.88.3":{"name":"request","version":"2.88.3","dist":{"tarball":"https://registry.npmjs.org/request/-/request-2.88.3.tgz"}}},
+		"time":{"2.88.2":"2020-02-11T00:00:00Z"}}`
+	f := newNPMHostedFixture(t, map[string]string{"/request": packument})
+	f.proxy.Cooldown = &cooldown.Config{Default: "7d"}
+	f.proxy.HoldUnknownPublishTime = true
+	for _, version := range []string{"2.88.3", "2.88.4"} {
+		f.push(t, "request", version, `{"name":"request","version":"`+version+`"}`)
+	}
+
+	doc := decodePackument(t, f.get(t, "/request"))
+	for _, version := range []string{"2.88.3", "2.88.4"} {
+		if _, ok := doc.Versions[version]; !ok {
+			t.Errorf("pushed version %s missing from the packument", version)
+		}
+		rec := f.get(t, "/request/-/request-"+version+".tgz")
+		if rec.Code != http.StatusOK || rec.Body.String() != string(npmTarball(`{"name":"request","version":"`+version+`"}`)) {
+			t.Errorf("download of %s: status = %d, want 200 and the pushed tarball", version, rec.Code)
+		}
+	}
+}
+
 func TestNPMHostedOnlyScopeNeverAsksUpstream(t *testing.T) {
 	squatter := `{"name":"@acme/private","dist-tags":{"latest":"1.0.1"},"versions":{"1.0.1":{"name":"@acme/private","version":"1.0.1",
 		"dist":{"tarball":"https://registry.npmjs.org/@acme/private/-/private-1.0.1.tgz"}}}}`
