@@ -20,8 +20,8 @@ const mavenUntimedTTL = 5 * time.Minute
 // mavenUntimedMax bounds how many versions are remembered at once.
 const mavenUntimedMax = 10000
 
-// untimedVersions maps a version's .pom URL to whether the upstream has the
-// .pom, for versions whose .pom gave no time.
+// untimedVersions maps a repository's cache prefix and a version's .pom URL
+// to whether the upstream has the .pom, for versions whose .pom gave no time.
 type untimedVersions struct {
 	mu      sync.Mutex
 	entries map[string]untimedVersion

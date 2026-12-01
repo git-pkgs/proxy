@@ -433,6 +433,32 @@ func TestMavenUnknownPublishTimeRemembersNoTime(t *testing.T) {
 	}
 }
 
+// TestMavenUnknownPublishTimeRemembersPerRepository checks that what the
+// default repository found about a version, with its Gradle Plugin Portal
+// fallback, isn't used for a named repository on the same upstream, which
+// has no fallback: a file the named repository doesn't have gets its 404.
+func TestMavenUnknownPublishTimeRemembersPerRepository(t *testing.T) {
+	u := newMavenCooldownUpstream(t)
+	u.versions = []string{"1.5"}
+	u.latest, u.release = "1.5", "1.5"
+	u.times["1.5"] = time.Now().Add(-20 * 24 * time.Hour)
+	u.undated = map[string]bool{"1.5": true}
+	u.portalOnly = map[string]bool{"1.5": true}
+	proxy, _, store, _ := setupTestProxy(t)
+	store.seekable = true
+	proxy.HTTPClient = u.server.Client()
+	fetcher := fetch.NewFetcher(fetch.WithHTTPClient(u.server.Client()), fetch.WithMaxRetries(0))
+	proxy.Fetcher = fetcher
+	t.Cleanup(func() { _ = fetcher.Close() })
+	proxy.Cooldown = &cooldown.Config{Default: "3d"}
+	proxy.HoldUnknownPublishTime = true
+	h := NewMavenHandler(proxy, "http://localhost", u.server.URL, u.server.URL+"/portal").
+		WithRepositories(map[string]string{"mirror": u.server.URL}).Routes()
+
+	wantStatus(t, getMaven(h, mavenTestDir+"1.5/lib-1.5.jar"), http.StatusForbidden, "")
+	wantStatus(t, getMaven(h, "/mirror"+mavenTestDir+"1.5/lib-1.5.jar"), http.StatusNotFound, "")
+}
+
 func TestUntimedVersionsExpire(t *testing.T) {
 	var c untimedVersions
 	now := time.Now()

@@ -117,9 +117,11 @@ func (h *MavenHandler) publishTime(ctx context.Context, source mavenSource, arti
 	pomPath := artifactDir + "/" + version + "/" + artifact + "-" + version + ".pom"
 	pomURL := source.upstreamURL + "/" + pomPath
 	// Only while versions without a time are held; see untimedVersions.
+	// Keyed by repository too: only the default one has a fallback, so a
+	// named repository on the same upstream can find otherwise.
 	remember := !h.proxy.cooldown().IsAllowed("maven", mavenPackagePURL(group, artifact), time.Time{})
 	if remember {
-		if found, ok := h.untimed.get(pomURL, time.Now()); ok {
+		if found, ok := h.untimed.get(source.cachePrefix+pomURL, time.Now()); ok {
 			return time.Time{}, found, nil
 		}
 	}
@@ -131,7 +133,7 @@ func (h *MavenHandler) publishTime(ctx context.Context, source mavenSource, arti
 		return time.Time{}, false, err
 	}
 	if remember && published.IsZero() {
-		h.untimed.put(pomURL, found, time.Now())
+		h.untimed.put(source.cachePrefix+pomURL, found, time.Now())
 	}
 	if store && !published.IsZero() {
 		if err := h.proxy.DB.SetVersionPublishedAt(versionPURL, packagePURL, published); err != nil {
