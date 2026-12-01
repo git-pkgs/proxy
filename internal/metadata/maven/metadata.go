@@ -43,7 +43,8 @@ type Options struct {
 	// is unknown, which the policy lets through unless it holds versions
 	// without one. It is called from the newest version back, only as far
 	// as versions can be in cooldown, so a caller can look times up
-	// lazily. An error ends the filter.
+	// lazily; when the policy holds versions without a time, it is called
+	// for every version. An error ends the filter.
 	PublishTime func(version string) (time.Time, error)
 	// OnWithheld is called synchronously for each version cooldown holds
 	// back, with its publish time.
@@ -82,7 +83,10 @@ func UsableVersion(version string) bool {
 // No version can be newer than the metadata listing it, so when
 // <lastUpdated> is out of cooldown no time is looked up. Otherwise versions
 // are checked from the end of the list back to the first that is old
-// enough; SNAPSHOT versions are skipped.
+// enough; SNAPSHOT versions are skipped. When the policy holds versions
+// without a time, a version's age says nothing about whether the ones
+// before it have a time, so every version is checked, whatever
+// <lastUpdated> says.
 func Filter(artifactDir string, body []byte, o Options) ([]byte, error) {
 	doc, err := ParseMetadata(body)
 	if err != nil {
@@ -93,7 +97,8 @@ func Filter(artifactDir string, body []byte, o Options) ([]byte, error) {
 		return body, nil
 	}
 	packagePURL := PackagePURL(group, artifact)
-	if lastUpdated, err := time.Parse(LastUpdatedLayout, doc.LastUpdated); err == nil && o.allowed(packagePURL, lastUpdated) {
+	holdsUnknown := !o.allowed(packagePURL, time.Time{})
+	if lastUpdated, err := time.Parse(LastUpdatedLayout, doc.LastUpdated); err == nil && !holdsUnknown && o.allowed(packagePURL, lastUpdated) {
 		return body, nil
 	}
 
@@ -110,8 +115,9 @@ func Filter(artifactDir string, body []byte, o Options) ([]byte, error) {
 			}
 		}
 		if o.allowed(packagePURL, published) {
-			// A version without a time says nothing about the older ones.
-			if published.IsZero() {
+			// A version without a time says nothing about the older ones,
+			// and when such versions are held, neither does an old one.
+			if published.IsZero() || holdsUnknown {
 				continue
 			}
 			break

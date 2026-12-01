@@ -204,6 +204,9 @@ func TestMavenUnknownPublishTime(t *testing.T) {
 			u.times["1.6"] = u.times["1.5"]
 			u.undated = map[string]bool{"1.5": true, "1.6": true}
 			u.portalOnly = map[string]bool{"1.6": true}
+			// 1.7 has files but no .pom, so no time either.
+			u.times["1.7"] = u.times["1.5"]
+			u.pomStatus["1.7"] = http.StatusNotFound
 			h, proxy := newMavenCooldownHandler(t, u)
 			proxy.Cooldown = tc.policy
 			proxy.HoldUnknownPublishTime = tc.hold
@@ -221,8 +224,9 @@ func TestMavenUnknownPublishTime(t *testing.T) {
 				t.Errorf("versions = %s, want %s", got, want)
 			}
 
-			// The .pom is checked once downloaded, the .jar before.
-			for _, file := range []string{"1.5/lib-1.5.pom", "1.5/lib-1.5.jar", "1.6/lib-1.6.jar"} {
+			// The .pom is checked once downloaded, the .jar before, and
+			// the .jar of a version without a .pom once downloaded.
+			for _, file := range []string{"1.5/lib-1.5.pom", "1.5/lib-1.5.jar", "1.6/lib-1.6.jar", "1.7/lib-1.7.jar"} {
 				wantStatus(t, getMaven(h, mavenTestDir+file), tc.status, "")
 			}
 			// A version the upstream doesn't have isn't one in cooldown:

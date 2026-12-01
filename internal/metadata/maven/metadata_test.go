@@ -209,6 +209,42 @@ func TestFilterHoldsUnknownTimes(t *testing.T) {
 	}
 }
 
+func TestFilterHoldsUnknownTimesPastOldVersions(t *testing.T) {
+	src := &timeSource{times: map[string]time.Time{
+		"1.1": now.Add(-48 * time.Hour),
+		"2.0": now.Add(-time.Hour),
+	}}
+	body := metadataDoc(now, "2.0", "2.0", "1.0", "1.1", "2.0")
+	out, err := Filter("com/example/lib", []byte(body), Options{
+		Cooldown: &windowPolicy{window: 24 * time.Hour, holdUnknown: true}, EvaluatedAt: now, PublishTime: src.lookup,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 1.1 is old enough, but 1.0 before it has no time and is held too.
+	if versions, _, _ := versionsOf(t, out); !slices.Equal(versions, []string{"1.1"}) {
+		t.Errorf("versions %v", versions)
+	}
+	if !slices.Equal(src.asked, []string{"2.0", "1.1", "1.0"}) {
+		t.Errorf("asked %v", src.asked)
+	}
+}
+
+func TestFilterHoldsUnknownTimesWithOldLastUpdated(t *testing.T) {
+	src := &timeSource{times: map[string]time.Time{"1.1": now.Add(-30 * 24 * time.Hour)}}
+	body := metadataDoc(now.Add(-48*time.Hour), "1.1", "1.1", "1.0", "1.1")
+	out, err := Filter("com/example/lib", []byte(body), Options{
+		Cooldown: &windowPolicy{window: 24 * time.Hour, holdUnknown: true}, EvaluatedAt: now, PublishTime: src.lookup,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// <lastUpdated> is out of cooldown, but 1.0 has no time.
+	if versions, _, _ := versionsOf(t, out); !slices.Equal(versions, []string{"1.1"}) {
+		t.Errorf("versions %v", versions)
+	}
+}
+
 func TestFilterLookupError(t *testing.T) {
 	src := &timeSource{errFor: "1.1"}
 	body := metadataDoc(now, "1.1", "1.1", "1.0", "1.1")
