@@ -7,10 +7,14 @@ name: Fortnightly release
 # are published only when someone publishes the draft, after writing the
 # upgrade notes. Scheduled runs only report what they would do until the
 # repository variable MONTHLY_RELEASE is "true".
+#
+# GitHub delays scheduled runs under load, most at the start of an hour, and
+# can drop them, so the schedule tries four times a day, off the hour. A run
+# that finds a release published in the last two days does nothing.
 
 on:
   schedule:
-    - cron: "0 6 1,15 * *"
+    - cron: "17 6,10,14,18 1,15 * *"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -67,6 +71,16 @@ jobs:
           if [ "$draft" = true ]; then
             echo "::warning::$last is still a draft, publish it first"
             exit 0
+          fi
+          # An earlier scheduled run of the day may have cut a release, and
+          # a later one must not cut another. A tag has no date of its own,
+          # and a release's createdAt is its commit's, so publishedAt is read.
+          if [ "$EVENT" = schedule ]; then
+            published=$(gh release view "$last" -R "$REPO" --json publishedAt --jq '.publishedAt // empty' 2>/dev/null || true)
+            if [ -n "$published" ] && [ $(( $(date +%s) - $(date -d "$published" +%s) )) -lt $((2 * 24 * 3600)) ]; then
+              echo "$last was published at $published, less than two days ago"
+              exit 0
+            fi
           fi
           merged=$(git rev-list --count "$last..$sha")
           if [ "$merged" -eq 0 ]; then
