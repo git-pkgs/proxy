@@ -65,9 +65,15 @@ jobs:
           sha=$(git rev-parse HEAD)
           last=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' --exclude '*-*')
           # A breaking release waits as a draft for its upgrade notes. Building
-          # on its tag would publish those changes without them. Older tags
-          # were released by hand and may have no release at all.
-          draft=$(gh release view "$last" -R "$REPO" --json isDraft --jq .isDraft 2>/dev/null || echo false)
+          # on its tag would publish those changes without them. The same
+          # holds for a tag whose release run failed or hasn't made its
+          # release yet, which may be a breaking one.
+          if ! release=$(gh release view "$last" -R "$REPO" --json isDraft,publishedAt \
+            --jq '"\(.isDraft) \(.publishedAt // "")"' 2>/dev/null); then
+            echo "::warning::$last has no release, check its release run first"
+            exit 0
+          fi
+          read -r draft published <<<"$release"
           if [ "$draft" = true ]; then
             echo "::warning::$last is still a draft, publish it first"
             exit 0
@@ -75,12 +81,10 @@ jobs:
           # An earlier scheduled run of the day may have cut a release, and
           # a later one must not cut another. A tag has no date of its own,
           # and a release's createdAt is its commit's, so publishedAt is read.
-          if [ "$EVENT" = schedule ]; then
-            published=$(gh release view "$last" -R "$REPO" --json publishedAt --jq '.publishedAt // empty' 2>/dev/null || true)
-            if [ -n "$published" ] && [ $(( $(date +%s) - $(date -d "$published" +%s) )) -lt $((2 * 24 * 3600)) ]; then
-              echo "$last was published at $published, less than two days ago"
-              exit 0
-            fi
+          if [ "$EVENT" = schedule ] && [ -n "$published" ] &&
+            [ $(( $(date +%s) - $(date -d "$published" +%s) )) -lt $((2 * 24 * 3600)) ]; then
+            echo "$last was published at $published, less than two days ago"
+            exit 0
           fi
           merged=$(git rev-list --count "$last..$sha")
           if [ "$merged" -eq 0 ]; then
