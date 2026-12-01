@@ -251,6 +251,9 @@ func TestSameTokenService(t *testing.T) {
 		{"http://127.0.0.1:5000", "http://127.0.0.1:5000/token", true},
 		{"http://127.0.0.1:5000", "http://127.0.0.1:5001/token", false},
 		{"http://localhost:5000", "https://localhost:5000/token", false},
+		{"https://public.ecr.aws:443", "https://public.ecr.aws/token/", true},
+		{"https://public.ecr.aws", "https://public.ecr.aws:443/token/", true},
+		{"https://public.ecr.aws:8443", "https://public.ecr.aws/token/", false},
 	} {
 		if got := sameTokenService(mustParse(t, tt.registry), mustParse(t, tt.realm)); got != tt.want {
 			t.Errorf("sameTokenService(%s, %s) = %v, want %v", tt.registry, tt.realm, got, tt.want)
