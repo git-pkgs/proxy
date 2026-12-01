@@ -242,3 +242,92 @@ func TestPyPIDownloadIsNotCheckedAgainstAStaleDocument(t *testing.T) {
 		})
 	}
 }
+
+// TestPyPICooldownDoesNotUseAStaleDocument checks that when the JSON API fails
+// and the metadata cache falls back to a stale copy, cooldown handles the
+// upstream failure rather than reading the stale copy's upload time: a 500
+// fails the uncached download with 502, and a 404 serves it unchecked.
+func TestPyPICooldownDoesNotUseAStaleDocument(t *testing.T) {
+	tests := []struct {
+		name       string
+		uploadedAt time.Duration
+		status     int
+		wantStatus int
+		wantBody   string
+	}{
+		{
+			name:       "500 with stale document outside cooldown fails",
+			uploadedAt: 30 * 24 * time.Hour,
+			status:     http.StatusInternalServerError,
+			wantStatus: http.StatusBadGateway,
+			wantBody:   "failed to check cooldown",
+		},
+		{
+			name:       "404 with stale document inside cooldown serves file",
+			uploadedAt: time.Hour,
+			status:     http.StatusNotFound,
+			wantStatus: http.StatusOK,
+			wantBody:   "new upstream",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var mu sync.Mutex
+			status := http.StatusOK
+			document := `{"releases": {"1.0.0": [{"filename": "demo-1.0.0.tar.gz", "digests": {"sha256": "` +
+				sha256Hex("old upstream") + `"}, "upload_time_iso_8601": "` + uploaded(tt.uploadedAt) + `"}]}}`
+			var jsonRequests atomic.Int64
+
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/pypi/demo/json" {
+					http.NotFound(w, r)
+					return
+				}
+				jsonRequests.Add(1)
+				mu.Lock()
+				st, doc := status, document
+				mu.Unlock()
+				if st != http.StatusOK {
+					w.WriteHeader(st)
+					return
+				}
+				w.Header().Set("Content-Type", contentTypeJSON)
+				_, _ = io.WriteString(w, doc)
+			}))
+			t.Cleanup(upstream.Close)
+
+			proxy, _, _, fetcher := setupTestProxy(t)
+			proxy.HTTPClient = upstream.Client()
+			proxy.CacheMetadata, proxy.MetadataTTL = true, 0
+			proxy.Cooldown = &cooldown.Config{Default: "7d"}
+			handler := &PyPIHandler{proxy: proxy, upstreamURL: upstream.URL, downloadURL: upstream.URL, proxyURL: "http://localhost"}
+
+			if _, _, err := proxy.FetchOrCacheMetadata(t.Context(), "pypi", "demo/json", handler.jsonURL("demo")); err != nil {
+				t.Fatal(err)
+			}
+
+			mu.Lock()
+			status = tt.status
+			mu.Unlock()
+
+			w := pypiDigestGet(t, handler.Routes(), fetcher, "new upstream")
+			wantStatus(t, w, tt.wantStatus, "")
+			if tt.wantStatus == http.StatusOK {
+				if w.Body.String() != tt.wantBody {
+					t.Errorf("body = %q, want %q", w.Body.String(), tt.wantBody)
+				}
+			} else {
+				if !strings.Contains(w.Body.String(), tt.wantBody) {
+					t.Errorf("body = %q, want it to contain %q", w.Body.String(), tt.wantBody)
+				}
+				if fetcher.fetchCalled {
+					t.Error("fetched file despite JSON API error under cooldown")
+				}
+			}
+			if got := jsonRequests.Load(); got != 2 {
+				t.Errorf("JSON API requests = %d, want 2 (1 to seed cache, 1 for download)", got)
+			}
+		})
+	}
+}
