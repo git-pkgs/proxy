@@ -15,7 +15,7 @@ func TestValidateRejectsUnknownUpstreamAuthType(t *testing.T) {
 		if err == nil {
 			t.Fatalf("type %q: Validate() error = nil, want an unknown type error", typ)
 		}
-		for _, want := range []string{"upstream.auth", "https://registry.example.com/private", `"` + typ + `"`, "bearer, basic, header or ecr"} {
+		for _, want := range []string{"upstream.auth", "https://registry.example.com/private", `"` + typ + `"`, "bearer, basic, header, ecr or gcp"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("type %q: Validate() error = %q, want it to contain %q", typ, err, want)
 			}
@@ -24,7 +24,7 @@ func TestValidateRejectsUnknownUpstreamAuthType(t *testing.T) {
 }
 
 func TestValidateAcceptsEveryUpstreamAuthType(t *testing.T) {
-	for _, typ := range []string{"bearer", "basic", "header", "ecr", "Bearer", "ECR"} {
+	for _, typ := range []string{"bearer", "basic", "header", "ecr", "gcp", "Bearer", "ECR", "GCP"} {
 		cfg := Default()
 		cfg.Upstream.Auth = map[string]AuthConfig{
 			"https://registry.example.com": {Type: typ},
@@ -32,6 +32,49 @@ func TestValidateAcceptsEveryUpstreamAuthType(t *testing.T) {
 		if err := cfg.Validate(); err != nil {
 			t.Errorf("type %q: Validate() error = %v", typ, err)
 		}
+	}
+}
+
+func TestValidateGCPUpstreamAuth(t *testing.T) {
+	scope := "https://europe-west3-npm.pkg.dev/my-project/npm-remote"
+	tests := []struct {
+		name string
+		auth AuthConfig
+		want string
+	}{
+		{"defaults", AuthConfig{Type: "gcp"}, ""},
+		{"scopes", AuthConfig{Type: "gcp", Scopes: []string{"https://www.googleapis.com/auth/cloud-platform.read-only"}}, ""},
+		{"basic username", AuthConfig{Type: "GCP", Username: "oauth2accesstoken"}, ""},
+		{"empty scope", AuthConfig{Type: "gcp", Scopes: []string{""}}, "empty scope"},
+		{"token", AuthConfig{Type: "gcp", Token: "${TOKEN}"}, "token"},
+		{"password", AuthConfig{Type: "gcp", Username: "oauth2accesstoken", Password: "p"}, "password"},
+		{"header", AuthConfig{Type: "gcp", HeaderName: "X-Key", HeaderValue: "v"}, "header_name"},
+		{"region", AuthConfig{Type: "gcp", Region: "europe-west3"}, "region"},
+		{"scopes on bearer", AuthConfig{Type: "bearer", Token: "t", Scopes: []string{"https://www.googleapis.com/auth/cloud-platform"}}, "scopes"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := Default()
+			cfg.Upstream.Auth = map[string]AuthConfig{scope: tt.auth}
+			err := cfg.Validate()
+			if tt.want == "" {
+				if err != nil {
+					t.Fatalf("Validate() error = %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("Validate() error = nil, want one about %s", tt.want)
+			}
+			for _, want := range []string{"upstream.auth", scope, tt.want} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("Validate() error = %q, want it to contain %q", err, want)
+				}
+			}
+			if strings.Contains(err.Error(), "${TOKEN}") {
+				t.Errorf("Validate() error = %q leaks the configured value", err)
+			}
+		})
 	}
 }
 
@@ -45,6 +88,7 @@ func TestWarningsUpstreamAuthWithoutCredentials(t *testing.T) {
 		"https://ok-basic.example.com":     {Type: "basic", Username: "u"},
 		"https://ok-header.example.com":    {Type: "header", HeaderName: "X-Key", HeaderValue: "${AUTH_TEST_SET}"},
 		"https://ok-ecr.example.com":       {Type: "ecr"},
+		"https://ok-gcp.example.com":       {Type: "gcp"},
 		"https://no-token.example.com":     {Type: "bearer", Token: "${AUTH_TEST_EMPTY}"},
 		"https://no-user.example.com":      {Type: "basic", Password: "p"},
 		"https://no-name.example.com":      {Type: "header", HeaderValue: "v"},

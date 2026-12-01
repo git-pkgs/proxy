@@ -1497,14 +1497,16 @@ func authURLPort(value *url.URL) string {
 
 // AuthConfig configures authentication for an upstream registry.
 type AuthConfig struct {
-	// Type is the authentication type: "bearer", "basic", "header", or "ecr".
+	// Type is the authentication type: "bearer", "basic", "header", "ecr", or
+	// "gcp".
 	Type string `json:"type" yaml:"type"`
 
 	// Token is used for bearer authentication.
 	// Can reference environment variables with ${VAR_NAME} syntax.
 	Token string `json:"token" yaml:"token"`
 
-	// Username is used for basic authentication.
+	// Username is used for basic authentication. For type "gcp" it switches
+	// from a Bearer header to Basic with the access token as the password.
 	Username string `json:"username" yaml:"username"`
 
 	// Password is used for basic authentication.
@@ -1522,6 +1524,10 @@ type AuthConfig struct {
 	// If empty, the region is inferred from private ECR registry URLs before
 	// falling back to the AWS SDK default region chain.
 	Region string `json:"region" yaml:"region"`
+
+	// Scopes are the OAuth2 scopes requested from Google Application Default
+	// Credentials (for type "gcp"). If empty, the cloud-platform scope is used.
+	Scopes []string `json:"scopes" yaml:"scopes"`
 }
 
 // Default returns a Config with sensible defaults.
@@ -2507,8 +2513,37 @@ func (u *UpstreamConfig) validateAuth() error {
 		}
 		switch strings.ToLower(auth.Type) {
 		case "bearer", "basic", "header", "ecr":
+			if len(auth.Scopes) > 0 {
+				return fmt.Errorf("invalid upstream.auth %q: scopes only apply to type gcp", authScopeName(pattern))
+			}
+		case "gcp":
+			if err := auth.validateGCP(); err != nil {
+				return fmt.Errorf("invalid upstream.auth %q: %w", authScopeName(pattern), err)
+			}
 		default:
-			return fmt.Errorf("invalid upstream.auth %q: unknown type %q, must be bearer, basic, header or ecr", authScopeName(pattern), auth.Type)
+			return fmt.Errorf("invalid upstream.auth %q: unknown type %q, must be bearer, basic, header, ecr or gcp", authScopeName(pattern), auth.Type)
+		}
+	}
+	return nil
+}
+
+// validateGCP rejects static credentials on a gcp entry, which would
+// otherwise be ignored in favour of the Application Default Credentials token.
+func (a AuthConfig) validateGCP() error {
+	for _, field := range []struct{ name, value string }{
+		{"token", a.Token},
+		{"password", a.Password},
+		{"header_name", a.HeaderName},
+		{"header_value", a.HeaderValue},
+		{"region", a.Region},
+	} {
+		if field.value != "" {
+			return fmt.Errorf("type gcp gets its token from Application Default Credentials and does not take %s", field.name)
+		}
+	}
+	for _, scope := range a.Scopes {
+		if strings.TrimSpace(scope) == "" {
+			return errors.New("type gcp has an empty scope")
 		}
 	}
 	return nil
@@ -2524,11 +2559,11 @@ func authScopeName(pattern string) string {
 	return (&url.URL{Scheme: parsed.Scheme, Host: parsed.Host, Path: parsed.Path, RawPath: parsed.RawPath}).String()
 }
 
-// An ECR entry gets its credentials from AWS.
+// An ECR entry gets its credentials from AWS, a GCP entry from Google.
 func (u *UpstreamConfig) authWithoutCredentials() []string {
 	var scopes []string
 	for pattern, auth := range u.Auth {
-		if strings.EqualFold(auth.Type, "ecr") {
+		if strings.EqualFold(auth.Type, "ecr") || strings.EqualFold(auth.Type, "gcp") {
 			continue
 		}
 		if name, value := auth.Header(); name == "" || value == "" {

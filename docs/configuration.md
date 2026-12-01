@@ -1256,7 +1256,7 @@ This field has no environment variable, as with the other named upstream maps.
 
 Configure authentication for private upstream registries. The same authentication-aware client is used for metadata and artifact downloads, and credentials can reference environment variables using `${VAR_NAME}` syntax.
 
-The `type` is `bearer`, `basic`, `header` or `ecr`; any other value fails the configuration check. An entry that ends up with nothing to send, such as a token whose `${VAR_NAME}` is unset, is still the match for its scope, so requests under it go out without credentials. The proxy logs a warning naming each such entry at startup, except an `ecr` entry: it gets its token from AWS when a request needs one, and a failed fetch is logged as an error then.
+The `type` is `bearer`, `basic`, `header`, `ecr` or `gcp`; any other value fails the configuration check. An entry that ends up with nothing to send, such as a token whose `${VAR_NAME}` is unset, is still the match for its scope, so requests under it go out without credentials. The proxy logs a warning naming each such entry at startup, except an `ecr` or `gcp` entry: it gets its token from AWS or Google when a request needs one, and a failed fetch is logged as an error then.
 
 A redirect only gets an entry's credentials when the request it started from was given the same ones. A redirect from another upstream into a scope, or from one scope into another with different ones, goes out without them, so it can't reach past the routes `generic_paths` and a git upstream's `repos` allow. A redirect to a URL no entry covers is followed as before.
 
@@ -1336,6 +1336,50 @@ upstream:
 ```
 
 AWS credentials are resolved by the SDK's default chain, which covers EKS IAM Roles for Service Accounts (IRSA), EC2/ECS instance profiles, `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` environment variables, and `~/.aws/credentials`. The IAM identity needs the `ecr:GetAuthorizationToken` action plus the usual `ecr:BatchGetImage` / `ecr:GetDownloadUrlForLayer` permissions on the target repositories. The region is inferred from private ECR IPv4, dual-stack, and FIPS hostnames. For other endpoint formats, set `region` explicitly or configure a default region for the SDK.
+
+### Google Cloud
+
+Google Artifact Registry, and other Google APIs served over HTTP, accept OAuth2 access tokens, which expire after an hour. The `gcp` auth type gets one from [Application Default Credentials](https://docs.cloud.google.com/docs/authentication/application-default-credentials) when a request needs it, caches it, and refreshes it shortly before expiry, so no static credential appears in the config file. A token is sent only to URLs under the entry's scope, like any other entry's credentials. This uses Artifact Registry repositories of any mode (standard, remote or virtual) as upstreams:
+
+```yaml
+upstream:
+  npm: "https://europe-west3-npm.pkg.dev/my-project/npm-remote"
+  maven: "https://europe-west3-maven.pkg.dev/my-project/maven-remote"
+  pypi: "https://europe-west3-python.pkg.dev/my-project/pypi-remote"
+  pypi_download: "https://europe-west3-python.pkg.dev/my-project/pypi-remote"
+  go: "https://europe-west3-go.pkg.dev/my-project/go-remote"
+  oci:
+    gar: "https://europe-west3-docker.pkg.dev"
+  auth:
+    "https://europe-west3-npm.pkg.dev/my-project":
+      type: gcp
+    "https://europe-west3-maven.pkg.dev/my-project":
+      type: gcp
+    "https://europe-west3-python.pkg.dev/my-project":
+      type: gcp
+    "https://europe-west3-go.pkg.dev/my-project":
+      type: gcp
+    "https://europe-west3-docker.pkg.dev":
+      type: gcp
+```
+
+Docker repositories put the project in the path after `/v2/`, so their entry has to cover the whole host. Artifact Registry's Python repositories serve the simple API but not PyPI's JSON API, so the proxy serves their files without the SHA-256 check described under [changing an upstream](#changing-an-upstream), and cooldown has no publish times to filter them by.
+
+The token is sent as `Authorization: Bearer <token>`, the form Artifact Registry documents for its Docker API and that npm's `_authToken` produces. Setting `username` sends it as Basic authentication instead, with the token as the password, the form Artifact Registry's Python and Node.js authentication guides use, with the username `oauth2accesstoken`. Use it for a repository that refuses the Bearer form:
+
+```yaml
+upstream:
+  auth:
+    "https://europe-west3-python.pkg.dev/my-project":
+      type: gcp
+      username: oauth2accesstoken
+```
+
+`scopes` sets the OAuth2 scopes the token is requested with. It defaults to `https://www.googleapis.com/auth/cloud-platform`, which Artifact Registry requires; what the token can do is then limited by the identity's IAM roles. A `gcp` entry takes no `token`, `password`, `header_name`, `header_value` or `region`, and `scopes` applies to no other type; either fails the configuration check.
+
+Application Default Credentials cover GKE Workload Identity Federation, the service account attached to a GCE instance, Cloud Run service or other Google Cloud runtime, a credentials file named by `GOOGLE_APPLICATION_CREDENTIALS` (a service account key, or a workload identity federation configuration for running outside Google Cloud), and the user credentials `gcloud auth application-default login` stores. Grant the identity `roles/artifactregistry.reader` on the repositories, or on the project. On GKE, the Helm chart doesn't set a service account, so the pods run as their namespace's `default` Kubernetes service account. Grant the role to that service account's principal, `principal://iam.googleapis.com/projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/PROJECT_ID.svc.id.goog/subject/ns/NAMESPACE/sa/default`, or annotate it with `iam.gke.io/gcp-service-account` to act as a Google service account that has the role.
+
+Like `ecr`, nothing is fetched at startup. When no credentials can be found or a fetch fails or takes longer than 10 seconds, the error is logged, the request goes out without credentials, so the client gets the upstream's 401, and the next attempt waits 30 seconds. A token that was fetched earlier is used until it expires.
 
 ### URL Matching
 

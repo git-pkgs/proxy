@@ -1,0 +1,422 @@
+package server
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"golang.org/x/oauth2"
+
+	"github.com/git-pkgs/proxy/internal/config"
+	"github.com/git-pkgs/proxy/internal/httpclient"
+)
+
+func testGCPTokens() *gcpTokens {
+	return newGCPTokens(slog.New(slog.NewTextHandler(io.Discard, nil)))
+}
+
+func gcpToken(value string, lifetime time.Duration) *oauth2.Token {
+	return &oauth2.Token{AccessToken: value, TokenType: "Bearer", Expiry: time.Now().Add(lifetime)}
+}
+
+func TestGCPTokensCachesUntilExpiry(t *testing.T) {
+	g := testGCPTokens()
+	calls := 0
+	g.getToken = func(_ context.Context, scopes []string) (*oauth2.Token, error) {
+		calls++
+		if !slices.Equal(scopes, []string{gcpDefaultScope}) {
+			t.Errorf("scopes = %q, want [%s]", scopes, gcpDefaultScope)
+		}
+		return gcpToken("ya29.secret", time.Hour), nil
+	}
+
+	name, value := g.header("", nil)
+	if name != "Authorization" || value != "Bearer ya29.secret" {
+		t.Fatalf("header() = %q, %q", name, value)
+	}
+
+	g.header("", nil)
+	g.header("", nil)
+	if calls != 1 {
+		t.Fatalf("getToken called %d times, want 1", calls)
+	}
+}
+
+func TestGCPTokensRefreshesWithinSkew(t *testing.T) {
+	g := testGCPTokens()
+	calls := 0
+	g.getToken = func(_ context.Context, _ []string) (*oauth2.Token, error) {
+		calls++
+		return gcpToken("ya29.short", time.Minute), nil
+	}
+
+	g.header("", nil)
+	g.header("", nil)
+	if calls != 2 {
+		t.Fatalf("getToken called %d times, want 2 (token within skew window)", calls)
+	}
+}
+
+func TestGCPTokensAssumeAnHourWithoutExpiry(t *testing.T) {
+	g := testGCPTokens()
+	g.getToken = func(_ context.Context, _ []string) (*oauth2.Token, error) {
+		return &oauth2.Token{AccessToken: "ya29.noexpiry"}, nil
+	}
+
+	g.header("", nil)
+	tok, ok := g.cached(gcpScopeKey([]string{gcpDefaultScope}))
+	if !ok {
+		t.Fatal("token was not cached")
+	}
+	if until := time.Until(tok.expiresAt); until <= 59*time.Minute || until > time.Hour {
+		t.Errorf("expiresAt in %v, want about an hour", until)
+	}
+}
+
+func TestGCPTokensBasicWithUsername(t *testing.T) {
+	g := testGCPTokens()
+	g.getToken = func(_ context.Context, _ []string) (*oauth2.Token, error) {
+		return gcpToken("ya29.secret", time.Hour), nil
+	}
+
+	name, value := g.header("oauth2accesstoken", nil)
+	want := "Basic " + base64.StdEncoding.EncodeToString([]byte("oauth2accesstoken:ya29.secret"))
+	if name != "Authorization" || value != want {
+		t.Fatalf("header() = %q, %q; want Authorization, %q", name, value, want)
+	}
+}
+
+func TestGCPTokensUsesValidCachedTokenWhenRefreshFails(t *testing.T) {
+	g := testGCPTokens()
+	calls := 0
+	g.cache[gcpScopeKey([]string{gcpDefaultScope})] = gcpCachedToken{
+		value:     "ya29.cached",
+		refreshAt: time.Now().Add(-time.Minute),
+		expiresAt: time.Now().Add(time.Minute),
+	}
+	g.getToken = func(_ context.Context, _ []string) (*oauth2.Token, error) {
+		calls++
+		return nil, errors.New("metadata server unavailable")
+	}
+
+	name, value := g.header("", nil)
+	if name != "Authorization" || value != "Bearer ya29.cached" {
+		t.Fatalf("header() = %q, %q; want cached token", name, value)
+	}
+	g.header("", nil)
+	if calls != 1 {
+		t.Fatalf("getToken called %d times, want 1 during failure backoff", calls)
+	}
+}
+
+func TestGCPTokensRejectsExpiredCachedTokenWhenRefreshFails(t *testing.T) {
+	g := testGCPTokens()
+	calls := 0
+	g.cache[gcpScopeKey([]string{gcpDefaultScope})] = gcpCachedToken{
+		value:     "ya29.expired",
+		refreshAt: time.Now().Add(-2 * time.Minute),
+		expiresAt: time.Now().Add(-time.Minute),
+	}
+	g.getToken = func(_ context.Context, _ []string) (*oauth2.Token, error) {
+		calls++
+		return nil, errors.New("metadata server unavailable")
+	}
+
+	name, value := g.header("", nil)
+	if name != "" || value != "" {
+		t.Fatalf("header() = %q, %q; want empty for expired token", name, value)
+	}
+	g.header("", nil)
+	if calls != 1 {
+		t.Fatalf("getToken called %d times, want 1 during failure backoff", calls)
+	}
+}
+
+func TestGCPTokensStopWaitingForATokenSourceThatIgnoresTheTimeout(t *testing.T) {
+	g := testGCPTokens()
+	g.timeout = 50 * time.Millisecond
+	release := make(chan struct{})
+	defer close(release)
+	g.getToken = func(_ context.Context, _ []string) (*oauth2.Token, error) {
+		// The metadata server token source doesn't take a context.
+		<-release
+		return gcpToken("ya29.late", time.Hour), nil
+	}
+
+	done := make(chan [2]string, 1)
+	go func() {
+		name, value := g.header("", nil)
+		done <- [2]string{name, value}
+	}()
+	select {
+	case got := <-done:
+		if got != [2]string{} {
+			t.Fatalf("header() = %q, want empty after the timeout", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("header() is still waiting past the token timeout")
+	}
+}
+
+func TestGCPTokensRejectsEmptyToken(t *testing.T) {
+	g := testGCPTokens()
+	g.getToken = func(_ context.Context, _ []string) (*oauth2.Token, error) {
+		return &oauth2.Token{Expiry: time.Now().Add(time.Hour)}, nil
+	}
+
+	if name, value := g.header("", nil); name != "" || value != "" {
+		t.Fatalf("header() = %q, %q; want empty for an empty token", name, value)
+	}
+	tok, ok := g.cached(gcpScopeKey([]string{gcpDefaultScope}))
+	if !ok || time.Until(tok.refreshAt) > gcpTokenFailureBackoff {
+		t.Fatalf("empty token cached until %v, want a retry within the failure backoff", tok.refreshAt)
+	}
+}
+
+func TestGCPTokensPerScopes(t *testing.T) {
+	g := testGCPTokens()
+	seen := map[string]int{}
+	g.getToken = func(_ context.Context, scopes []string) (*oauth2.Token, error) {
+		key := gcpScopeKey(scopes)
+		seen[key]++
+		return gcpToken(key, time.Hour), nil
+	}
+
+	readOnly := []string{"https://www.googleapis.com/auth/cloud-platform.read-only"}
+	g.header("", nil)
+	_, value := g.header("", readOnly)
+	g.header("", []string{gcpDefaultScope})
+
+	if value != "Bearer "+readOnly[0] {
+		t.Errorf("read-only header = %q, want the read-only token", value)
+	}
+	if len(seen) != 2 || seen[gcpDefaultScope] != 1 || seen[readOnly[0]] != 1 {
+		t.Fatalf("per-scope calls = %v, want one each", seen)
+	}
+}
+
+func TestGCPScopeKeyIgnoresOrderAndDuplicates(t *testing.T) {
+	a := gcpScopeKey([]string{"https://b.example/scope", "https://a.example/scope"})
+	b := gcpScopeKey([]string{"https://a.example/scope", "https://b.example/scope", "https://a.example/scope"})
+	if a != b {
+		t.Errorf("gcpScopeKey = %q and %q, want the same key", a, b)
+	}
+}
+
+func TestGCPTokensConcurrentMissesShareOneFetch(t *testing.T) {
+	g := testGCPTokens()
+	var calls atomic.Int32
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var startedOnce sync.Once
+	g.getToken = func(_ context.Context, _ []string) (*oauth2.Token, error) {
+		calls.Add(1)
+		startedOnce.Do(func() { close(started) })
+		<-release
+		return gcpToken("ya29.shared", time.Hour), nil
+	}
+
+	const n = 10
+	var wg sync.WaitGroup
+	wg.Add(n)
+	for range n {
+		go func() {
+			defer wg.Done()
+			name, value := g.header("", nil)
+			if name != "Authorization" || value != "Bearer ya29.shared" {
+				t.Errorf("header() = %q, %q", name, value)
+			}
+		}()
+	}
+
+	<-started
+	time.Sleep(100 * time.Millisecond)
+	close(release)
+	wg.Wait()
+
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("getToken called %d times, want 1", got)
+	}
+}
+
+func TestGCPTokensBacksOffAfterError(t *testing.T) {
+	g := testGCPTokens()
+	calls := 0
+	g.getToken = func(_ context.Context, _ []string) (*oauth2.Token, error) {
+		calls++
+		return nil, errors.New("could not find default credentials")
+	}
+
+	name, value := g.header("", nil)
+	if name != "" || value != "" {
+		t.Fatalf("header() = %q, %q; want empty on error", name, value)
+	}
+	g.header("", nil)
+	if calls != 1 {
+		t.Fatalf("getToken called %d times, want 1 during failure backoff", calls)
+	}
+
+	key := gcpScopeKey([]string{gcpDefaultScope})
+	tok, ok := g.cached(key)
+	if !ok {
+		t.Fatal("failure was not cached")
+	}
+	tok.refreshAt = time.Now().Add(-time.Second)
+	tok.expiresAt = tok.refreshAt
+	g.store(key, tok)
+	g.header("", nil)
+	if calls != 2 {
+		t.Fatalf("getToken called %d times, want retry after failure backoff", calls)
+	}
+}
+
+func TestFetchGCPTokenWithoutCredentials(t *testing.T) {
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(t.TempDir(), "missing.json"))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := fetchGCPToken(ctx, []string{gcpDefaultScope}); err == nil {
+		t.Fatal("fetchGCPToken() error = nil, want an error for a missing credentials file")
+	}
+}
+
+func TestAuthForURLRoutesGCPType(t *testing.T) {
+	g := testGCPTokens()
+	g.getToken = func(_ context.Context, scopes []string) (*oauth2.Token, error) {
+		if !slices.Equal(scopes, []string{"https://www.googleapis.com/auth/cloud-platform.read-only"}) {
+			t.Errorf("scopes = %q, want the configured scope", scopes)
+		}
+		return gcpToken("ya29.secret", time.Hour), nil
+	}
+
+	s := &Server{
+		gcp: g,
+		cfg: &config.Config{Upstream: config.UpstreamConfig{
+			Auth: map[string]config.AuthConfig{
+				"https://europe-west3-npm.pkg.dev/my-project/npm-remote": {
+					Type:   "gcp",
+					Scopes: []string{"https://www.googleapis.com/auth/cloud-platform.read-only"},
+				},
+				"https://ghcr.io": {Type: "bearer", Token: "ghcr-token"},
+			},
+		}},
+	}
+
+	name, value := s.authForURL("https://europe-west3-npm.pkg.dev/my-project/npm-remote/leftpad")
+	if name != "Authorization" || value != "Bearer ya29.secret" {
+		t.Fatalf("gcp authForURL() = %q, %q", name, value)
+	}
+
+	name, value = s.authForURL("https://ghcr.io/v2/owner/repo/blobs/sha256:abc")
+	if name != "Authorization" || value != "Bearer ghcr-token" {
+		t.Fatalf("bearer authForURL() = %q, %q", name, value)
+	}
+
+	for _, other := range []string{
+		"https://europe-west3-npm.pkg.dev/my-project/other-repo/leftpad",
+		"https://europe-west3-npm.pkg.dev.evil.test/my-project/npm-remote/leftpad",
+		"https://registry.npmjs.org/leftpad",
+	} {
+		if name, value := s.authForURL(other); name != "" || value != "" {
+			t.Errorf("authForURL(%q) = %q, %q; want empty", other, name, value)
+		}
+	}
+}
+
+func TestGCPTokenIsNotSentToRedirectTarget(t *testing.T) {
+	g := testGCPTokens()
+	g.getToken = func(_ context.Context, _ []string) (*oauth2.Token, error) {
+		return gcpToken("ya29.secret", time.Hour), nil
+	}
+
+	var atOther atomic.Value
+	atOther.Store("unset")
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atOther.Store(r.Header.Get("Authorization"))
+		_, _ = io.WriteString(w, "tarball")
+	}))
+	defer other.Close()
+
+	var atRegistry atomic.Value
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atRegistry.Store(r.Header.Get("Authorization"))
+		http.Redirect(w, r, other.URL+r.URL.Path, http.StatusFound)
+	}))
+	defer registry.Close()
+
+	s := &Server{
+		gcp: g,
+		cfg: &config.Config{Upstream: config.UpstreamConfig{
+			Auth: map[string]config.AuthConfig{registry.URL: {Type: "gcp"}},
+		}},
+	}
+	client := &http.Client{Transport: httpclient.NewTransport(http.DefaultTransport, s.authForURL)}
+
+	resp, err := client.Get(registry.URL + "/leftpad/-/leftpad-1.0.0.tgz")
+	if err != nil {
+		t.Fatalf("GET registry: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want %d", resp.StatusCode, http.StatusOK)
+	}
+	if got := atRegistry.Load(); got != "Bearer ya29.secret" {
+		t.Errorf("registry Authorization = %q, want the access token", got)
+	}
+	if got := atOther.Load(); got != "" {
+		t.Errorf("redirect target Authorization = %q, want none", got)
+	}
+}
+
+func TestGCPAuthFailureReturnsUpstreamChallenge(t *testing.T) {
+	g := testGCPTokens()
+	var tokenRequests atomic.Int32
+	g.getToken = func(_ context.Context, _ []string) (*oauth2.Token, error) {
+		tokenRequests.Add(1)
+		return nil, errors.New("could not find default credentials")
+	}
+
+	var upstreamRequests atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamRequests.Add(1)
+		if got := r.Header.Get("Authorization"); got != "" {
+			t.Errorf("Authorization = %q, want empty", got)
+		}
+		w.Header().Set("WWW-Authenticate", `Basic realm="https://europe-west3-npm.pkg.dev"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer upstream.Close()
+
+	s := &Server{
+		gcp: g,
+		cfg: &config.Config{Upstream: config.UpstreamConfig{
+			Auth: map[string]config.AuthConfig{upstream.URL: {Type: "gcp"}},
+		}},
+	}
+	client := &http.Client{Transport: httpclient.NewTransport(http.DefaultTransport, s.authForURL)}
+
+	resp, err := client.Get(upstream.URL + "/leftpad")
+	if err != nil {
+		t.Fatalf("GET upstream: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("status = %d, want %d", resp.StatusCode, http.StatusUnauthorized)
+	}
+	if got := tokenRequests.Load(); got != 1 {
+		t.Errorf("token requests = %d, want 1", got)
+	}
+	if got := upstreamRequests.Load(); got != 1 {
+		t.Errorf("upstream requests = %d, want 1", got)
+	}
+}
