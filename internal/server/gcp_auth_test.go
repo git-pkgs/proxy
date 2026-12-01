@@ -742,3 +742,59 @@ func TestGCPAuthFailureReturnsUpstreamChallenge(t *testing.T) {
 		t.Errorf("upstream requests = %d, want 1", got)
 	}
 }
+
+// authIdentityForURL names which credentials a URL gets, not their value, so
+// a gcp token refreshed between two lookups is still the same credentials.
+func TestAuthIdentityForURLIgnoresTokenRotation(t *testing.T) {
+	g := testGCPTokens()
+	var n atomic.Int32
+	g.getToken = func(_ []string) (*oauth2.Token, error) {
+		return gcpToken(fmt.Sprintf("ya29.%d", n.Add(1)), time.Hour), nil
+	}
+	readOnly := "https://www.googleapis.com/auth/cloud-platform.read-only"
+	s := &Server{
+		gcp: g,
+		cfg: &config.Config{Upstream: config.UpstreamConfig{
+			Auth: map[string]config.AuthConfig{
+				"https://europe-west3-npm.pkg.dev/my-project":    {Type: "gcp"},
+				"https://europe-west3-docker.pkg.dev":            {Type: "gcp", Scopes: []string{gcpDefaultScope}},
+				"https://europe-west3-python.pkg.dev/my-project": {Type: "gcp", Username: "oauth2accesstoken"},
+				"https://europe-west3-go.pkg.dev/my-project":     {Type: "gcp", Scopes: []string{readOnly}},
+				"https://ghcr.io":                                {Type: "bearer", Token: "ghcr-token"},
+				"https://ghcr.example.com":                       {Type: "bearer", Token: "ghcr-token"},
+			},
+		}},
+	}
+
+	npm := s.authIdentityForURL("https://europe-west3-npm.pkg.dev/my-project/npm/leftpad")
+	_, before := s.authForURL("https://europe-west3-npm.pkg.dev/my-project/npm/leftpad")
+	g.mu.Lock()
+	g.cache = map[string]gcpCachedToken{}
+	g.mu.Unlock()
+	_, after := s.authForURL("https://europe-west3-npm.pkg.dev/my-project/npm/leftpad")
+	if before == after {
+		t.Fatalf("token did not rotate: %q", before)
+	}
+	if got := s.authIdentityForURL("https://europe-west3-npm.pkg.dev/my-project/npm/leftpad"); got != npm || got == "" {
+		t.Errorf("identity changed with the token: %q, then %q", npm, got)
+	}
+	if got := s.authIdentityForURL("https://europe-west3-docker.pkg.dev/v2/my-project/img/manifests/1"); got != npm {
+		t.Errorf("entries with the same scopes and username: identities %q and %q, want the same", npm, got)
+	}
+	for _, other := range []string{
+		"https://europe-west3-python.pkg.dev/my-project/pypi/simple/",
+		"https://europe-west3-go.pkg.dev/my-project/go/mod",
+		"https://ghcr.io/v2/owner/repo/blobs/sha256:abc",
+		"https://registry.npmjs.org/leftpad",
+	} {
+		if got := s.authIdentityForURL(other); got == npm {
+			t.Errorf("identity for %s = the npm entry's, want different credentials", other)
+		}
+	}
+	if a, b := s.authIdentityForURL("https://ghcr.io/v2/x"), s.authIdentityForURL("https://ghcr.example.com/v2/x"); a != b || a == "" {
+		t.Errorf("static entries with the same header: identities %q and %q, want the same", a, b)
+	}
+	if got := s.authIdentityForURL("https://registry.npmjs.org/leftpad"); got != "" {
+		t.Errorf("identity without an entry = %q, want empty", got)
+	}
+}

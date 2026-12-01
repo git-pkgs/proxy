@@ -717,7 +717,8 @@ func (s *Server) newUpstreamClients(artifactTimeout time.Duration) (metadataClie
 		holdStore = s.db
 	}
 	s.rateLimits = upstreamhttp.NewSharedRateLimitGate(gate, holdStore, s.logger)
-	authTransport := upstreamhttp.NewTransport(s.rateLimits, upstreamhttp.AuthFunc(s.authForURL))
+	authTransport := upstreamhttp.NewTransport(s.rateLimits, upstreamhttp.AuthFunc(s.authForURL)).
+		WithCredentialIdentity(s.authIdentityForURL)
 	metadata := *safeClient
 	metadata.Timeout = s.cfg.ParseHTTPTimeout()
 	metadata.Transport = authTransport
@@ -980,6 +981,36 @@ func (s *Server) authForURL(url string) (headerName, headerValue string) {
 		return s.gcp.header(auth.UsernameExpanded(), auth.Scopes)
 	}
 	return auth.Header()
+}
+
+// authIdentityForURL names the credentials authForURL gives url, without the
+// current value of an ecr or gcp token, so redirect checks see the same
+// credentials when the token is refreshed between two lookups. It returns ""
+// when there are none.
+func (s *Server) authIdentityForURL(url string) string {
+	auth := s.cfg.Upstream.AuthForURL(url)
+	if auth == nil {
+		return ""
+	}
+	switch {
+	case strings.EqualFold(auth.Type, "ecr"):
+		region := auth.Region
+		if region == "" {
+			region = ecrRegion(url)
+		}
+		return "ecr\x00" + region
+	case strings.EqualFold(auth.Type, "gcp"):
+		scopes := auth.Scopes
+		if len(scopes) == 0 {
+			scopes = []string{gcpDefaultScope}
+		}
+		return "gcp\x00" + gcpScopeKey(scopes) + "\x00" + auth.UsernameExpanded()
+	}
+	name, value := auth.Header()
+	if name == "" || value == "" {
+		return ""
+	}
+	return "header\x00" + strings.ToLower(name) + "\x00" + value
 }
 
 func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
