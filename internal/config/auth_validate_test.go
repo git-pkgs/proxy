@@ -177,3 +177,86 @@ func TestInvalidUpstreamAuthScopeLeavesOutItsCredentials(t *testing.T) {
 		}
 	}
 }
+
+// A gcp token works on every Google API the identity can reach, so it is
+// only sent over https, except to a loopback address.
+func TestValidateGCPUpstreamAuthRequiresHTTPS(t *testing.T) {
+	for _, tc := range []struct {
+		scope string
+		ok    bool
+	}{
+		{"https://europe-west3-npm.pkg.dev/my-project", true},
+		{"HTTPS://europe-west3-npm.pkg.dev/my-project", true},
+		{"http://localhost:8080/repo", true},
+		{"http://127.0.0.1:8080", true},
+		{"http://[::1]:8080", true},
+		{"http://europe-west3-npm.pkg.dev/my-project", false},
+		{"http://localhost.evil.test", false},
+		{"ftp://europe-west3-npm.pkg.dev", false},
+	} {
+		cfg := Default()
+		cfg.Upstream.Auth = map[string]AuthConfig{tc.scope: {Type: "gcp"}}
+		err := cfg.Validate()
+		if tc.ok {
+			if err != nil {
+				t.Errorf("%s: Validate() error = %v", tc.scope, err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), "https") {
+			t.Errorf("%s: Validate() error = %v, want one requiring https", tc.scope, err)
+		}
+	}
+
+	cfg := Default()
+	cfg.Upstream.Auth = map[string]AuthConfig{"http://registry.example.com": {Type: "bearer", Token: "t"}}
+	if err := cfg.Validate(); err != nil {
+		t.Errorf("bearer over http: Validate() error = %v, want the https rule to apply to gcp only", err)
+	}
+}
+
+// The username of a gcp entry goes into a Basic credential as user:token, so
+// a colon in it would move part of it into the password.
+func TestValidateGCPUpstreamAuthRejectsColonInUsername(t *testing.T) {
+	t.Setenv("GCP_TEST_COLON_USER", "a:b")
+	for _, username := range []string{"oauth2:accesstoken", "${GCP_TEST_COLON_USER}"} {
+		cfg := Default()
+		cfg.Upstream.Auth = map[string]AuthConfig{
+			"https://europe-west3-python.pkg.dev/my-project": {Type: "gcp", Username: username},
+		}
+		err := cfg.Validate()
+		if err == nil || !strings.Contains(err.Error(), "username") {
+			t.Errorf("username %q: Validate() error = %v, want one about the username", username, err)
+		}
+		if err != nil && strings.Contains(err.Error(), "a:b") {
+			t.Errorf("username %q: Validate() error = %q leaks the expanded value", username, err)
+		}
+	}
+}
+
+func TestWarningsGCPUsernameExpandsToNothing(t *testing.T) {
+	t.Setenv("GCP_TEST_USER", "oauth2accesstoken")
+	t.Setenv("GCP_TEST_EMPTY_USER", "")
+
+	cfg := Default()
+	cfg.Upstream.Auth = map[string]AuthConfig{
+		"https://a.pkg.dev/set":   {Type: "gcp", Username: "${GCP_TEST_USER}"},
+		"https://a.pkg.dev/none":  {Type: "gcp"},
+		"https://a.pkg.dev/empty": {Type: "gcp", Username: "${GCP_TEST_EMPTY_USER}"},
+		"https://a.pkg.dev/unset": {Type: "gcp", Username: "${GCP_TEST_UNSET_USER}"},
+	}
+	var got []string
+	for _, w := range cfg.Warnings() {
+		if strings.Contains(w, "upstream.auth") {
+			got = append(got, w)
+		}
+	}
+	if len(got) != 2 {
+		t.Fatalf("Warnings() = %q, want one each for the empty and unset usernames", got)
+	}
+	for i, scope := range []string{"https://a.pkg.dev/empty", "https://a.pkg.dev/unset"} {
+		if !strings.Contains(got[i], `"`+scope+`"`) || !strings.Contains(got[i], "Bearer") {
+			t.Errorf("warning %d = %q, want it to name %q and say the token is sent as Bearer", i, got[i], scope)
+		}
+	}
+}

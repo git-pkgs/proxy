@@ -1339,7 +1339,7 @@ AWS credentials are resolved by the SDK's default chain, which covers EKS IAM Ro
 
 ### Google Cloud
 
-Google Artifact Registry, and other Google APIs served over HTTP, accept OAuth2 access tokens, which expire after an hour. The `gcp` auth type gets one from [Application Default Credentials](https://docs.cloud.google.com/docs/authentication/application-default-credentials) when a request needs it, caches it, and refreshes it shortly before expiry, so no static credential appears in the config file. A token is sent only to URLs under the entry's scope, like any other entry's credentials. This uses Artifact Registry repositories of any mode (standard, remote or virtual) as upstreams:
+Google Artifact Registry, and other Google APIs served over HTTP, accept OAuth2 access tokens, which expire after an hour. The `gcp` auth type gets one from [Application Default Credentials](https://docs.cloud.google.com/docs/authentication/application-default-credentials) when a request needs it, caches it, and refreshes it shortly before expiry, so no static credential appears in the config file. A token is sent only to URLs under the entry's scope, like any other entry's credentials. Since the token works on every Google API the identity can reach, a `gcp` entry's URL must use `https`, except for `localhost` and loopback addresses; any other `http` URL fails the configuration check. This uses Artifact Registry repositories of any mode (standard, remote or virtual) as upstreams:
 
 ```yaml
 upstream:
@@ -1375,7 +1375,7 @@ upstream:
       username: oauth2accesstoken
 ```
 
-`username` can reference an environment variable with `${VAR_NAME}`, like the other credentials; one that expands to nothing sends the Bearer form.
+`username` can reference an environment variable with `${VAR_NAME}`, like the other credentials; one that expands to nothing sends the Bearer form, and the proxy logs a warning naming the entry at startup. A username with a colon in it, after expansion, fails the configuration check.
 
 `scopes` sets the OAuth2 scopes the token is requested with. It defaults to `https://www.googleapis.com/auth/cloud-platform`, which Artifact Registry requires; what the token can do is then limited by the identity's IAM roles. A `gcp` entry takes no `token`, `password`, `header_name`, `header_value` or `region`, and `scopes` applies to no other type; either fails the configuration check.
 

@@ -2523,7 +2523,7 @@ func (u *UpstreamConfig) validateAuth() error {
 				return fmt.Errorf("invalid upstream.auth %q: scopes only apply to type gcp", authScopeName(pattern))
 			}
 		case "gcp":
-			if err := auth.validateGCP(); err != nil {
+			if err := auth.validateGCP(pattern); err != nil {
 				return fmt.Errorf("invalid upstream.auth %q: %w", authScopeName(pattern), err)
 			}
 		default:
@@ -2534,8 +2534,18 @@ func (u *UpstreamConfig) validateAuth() error {
 }
 
 // validateGCP rejects static credentials on a gcp entry, which would
-// otherwise be ignored in favour of the Application Default Credentials token.
-func (a AuthConfig) validateGCP() error {
+// otherwise be ignored in favour of the Application Default Credentials token,
+// a scope a token could be sent to in cleartext, and a username that would
+// make a malformed Basic credential.
+func (a AuthConfig) validateGCP(pattern string) error {
+	// A Google access token works on every Google API the identity can
+	// reach, so it only goes to a loopback address without TLS.
+	if scope, err := parseAuthURL(pattern); err == nil && !strings.EqualFold(scope.Scheme, "https") && !isLoopbackHost(scope.Hostname()) {
+		return errors.New("type gcp sends a Google access token, so its URL must use https")
+	}
+	if strings.Contains(a.UsernameExpanded(), ":") {
+		return errors.New("type gcp sends the username in a Basic credential, which cannot have a colon in the username")
+	}
 	for _, field := range []struct{ name, value string }{
 		{"token", a.Token},
 		{"password", a.Password},
@@ -2563,6 +2573,28 @@ func authScopeName(pattern string) string {
 		return "(invalid URL)"
 	}
 	return (&url.URL{Scheme: parsed.Scheme, Host: parsed.Host, Path: parsed.Path, RawPath: parsed.RawPath}).String()
+}
+
+// isLoopbackHost reports whether host is localhost or a loopback IP address.
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// gcpUsernameUnset lists gcp entries whose username is set but expands to
+// nothing, so their token is sent as Bearer rather than Basic.
+func (u *UpstreamConfig) gcpUsernameUnset() []string {
+	var scopes []string
+	for pattern, auth := range u.Auth {
+		if strings.EqualFold(auth.Type, "gcp") && auth.Username != "" && auth.UsernameExpanded() == "" {
+			scopes = append(scopes, authScopeName(pattern))
+		}
+	}
+	slices.Sort(scopes)
+	return scopes
 }
 
 // An ECR entry gets its credentials from AWS, a GCP entry from Google.
