@@ -49,6 +49,8 @@ type MavenHandler struct {
 	pluginPortalUpstreamURL string
 	proxyURL                string
 	repositories            map[string]mavenSource
+	// untimed remembers versions found without a time; see untimedVersions.
+	untimed untimedVersions
 }
 
 // mavenSource is the repository a request is served from.

@@ -99,7 +99,9 @@ func (h *MavenHandler) mavenTimeKey(source mavenSource, group, artifact, version
 // unless unknown_publish_time holds it, as in the other ecosystems. listed
 // is false for a version without a .pom, or whose coordinates can't name
 // one, which has no time either. A failed request is an error, so a
-// rate-limited upstream can't let a version through.
+// rate-limited upstream can't let a version through. While versions without
+// a time are held, one found without a time is remembered for a while
+// rather than asked about again (untimedVersions).
 func (h *MavenHandler) publishTime(ctx context.Context, source mavenSource, artifactDir, version string) (published time.Time, listed bool, err error) {
 	group, artifact, ok := mavenCoordinates(artifactDir)
 	if !ok || !usableMavenVersion(version) {
@@ -113,12 +115,23 @@ func (h *MavenHandler) publishTime(ctx context.Context, source mavenSource, arti
 	}
 
 	pomPath := artifactDir + "/" + version + "/" + artifact + "-" + version + ".pom"
-	published, found, err := h.pomLastModified(ctx, source.upstreamURL+"/"+pomPath)
+	pomURL := source.upstreamURL + "/" + pomPath
+	// Only while versions without a time are held; see untimedVersions.
+	remember := !h.proxy.cooldown().IsAllowed("maven", mavenPackagePURL(group, artifact), time.Time{})
+	if remember {
+		if found, ok := h.untimed.get(pomURL, time.Now()); ok {
+			return time.Time{}, found, nil
+		}
+	}
+	published, found, err := h.pomLastModified(ctx, pomURL)
 	if err == nil && !found && source.fallbackURL != "" {
 		published, found, err = h.pomLastModified(ctx, source.fallbackURL+"/"+pomPath)
 	}
 	if err != nil {
 		return time.Time{}, false, err
+	}
+	if remember && published.IsZero() {
+		h.untimed.put(pomURL, found, time.Now())
 	}
 	if store && !published.IsZero() {
 		if err := h.proxy.DB.SetVersionPublishedAt(versionPURL, packagePURL, published); err != nil {

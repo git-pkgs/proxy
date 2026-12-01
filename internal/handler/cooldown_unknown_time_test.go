@@ -403,3 +403,54 @@ func TestUnknownPublishTimeRewriteExpiry(t *testing.T) {
 		t.Errorf("rewrite expires at %v, want %v", got, want)
 	}
 }
+
+// TestMavenUnknownPublishTimeRemembersNoTime checks that under hold a
+// version found without a time isn't asked about again on every request, so
+// clients can't make the proxy send a HEAD per untimed version each time.
+func TestMavenUnknownPublishTimeRemembersNoTime(t *testing.T) {
+	u := newMavenCooldownUpstream(t)
+	u.versions = []string{"1.0", "1.5", "1.7"}
+	u.latest, u.release = "1.7", "1.7"
+	u.times["1.5"] = time.Now().Add(-20 * 24 * time.Hour)
+	u.times["1.7"] = u.times["1.5"]
+	u.undated = map[string]bool{"1.5": true, "1.7": true}
+	u.pomStatus["1.7"] = http.StatusNotFound
+	h, proxy := newMavenCooldownHandler(t, u)
+	proxy.HoldUnknownPublishTime = true
+
+	for range 2 {
+		for _, file := range []string{"1.5/lib-1.5.jar", "1.7/lib-1.7.jar"} {
+			wantStatus(t, getMaven(h, mavenTestDir+file), http.StatusForbidden, "")
+		}
+	}
+	u.mu.Lock()
+	heads := u.heads
+	u.mu.Unlock()
+	// One for 1.5's .pom, and two for 1.7's: at the upstream and the
+	// Gradle Plugin Portal fallback.
+	if heads != 3 {
+		t.Errorf("HEAD requests = %d, want 3, one round per version", heads)
+	}
+}
+
+func TestUntimedVersionsExpire(t *testing.T) {
+	var c untimedVersions
+	now := time.Now()
+	c.put("a", true, now)
+	c.put("b", false, now)
+	if found, ok := c.get("a", now.Add(mavenUntimedTTL-time.Second)); !ok || !found {
+		t.Errorf("a = %t, %t; want found, remembered", found, ok)
+	}
+	if found, ok := c.get("b", now); !ok || found {
+		t.Errorf("b = %t, %t; want not found, remembered", found, ok)
+	}
+	if _, ok := c.get("a", now.Add(mavenUntimedTTL)); ok {
+		t.Error("a is remembered after the TTL")
+	}
+	for i := range mavenUntimedMax + 1 {
+		c.put(fmt.Sprint(i), false, now)
+	}
+	if n := c.len(); n > mavenUntimedMax {
+		t.Errorf("%d versions remembered, want at most %d", n, mavenUntimedMax)
+	}
+}
