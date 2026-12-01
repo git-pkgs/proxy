@@ -200,6 +200,9 @@ func TestCooldownUnknownPublishTimeValues(t *testing.T) {
 			cfg = Default()
 			cfg.Cooldown.Profiles = map[string]CooldownConfig{"strict": {Default: "3d", UnknownPublishTime: tc.value}}
 			err = cfg.Validate()
+			if tc.valid && err != nil {
+				t.Fatalf("Validate with profile = %v, want nil", err)
+			}
 			if !tc.valid && (err == nil || !strings.Contains(err.Error(), "cooldown.profiles.strict: invalid unknown_publish_time")) {
 				t.Fatalf("Validate with profile = %v, want invalid unknown_publish_time", err)
 			}
