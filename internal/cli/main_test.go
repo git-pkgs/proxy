@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"os"
@@ -54,8 +54,7 @@ func TestServeHelpProcess(*testing.T) {
 	if os.Getenv("PROXY_TEST_SERVE_HELP") != "1" {
 		return
 	}
-	os.Args = []string{"proxy", "serve", "-help"}
-	main()
+	runMain("serve", "-help")
 }
 
 func TestMirrorLogsEnvWarnings(t *testing.T) {
@@ -75,6 +74,5 @@ func TestMirrorEnvWarningsProcess(*testing.T) {
 	if os.Getenv("PROXY_TEST_MIRROR_ENV_WARNINGS") != "1" {
 		return
 	}
-	os.Args = []string{"proxy", "mirror", "pkg:npm/lodash@4.17.21"}
-	main()
+	runMain("mirror", "pkg:npm/lodash@4.17.21")
 }

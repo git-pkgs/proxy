@@ -30,6 +30,7 @@ proxy/
 │   └── proxy/
 │       └── main.go          # CLI entry point
 ├── internal/
+│   ├── cli/                 # Commands and flags
 │   ├── config/              # Configuration loading
 │   │   └── config.go
 │   ├── database/            # SQLite cache metadata
