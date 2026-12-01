@@ -22,6 +22,7 @@ func TestWithCooldownCopiesProxyFields(t *testing.T) {
 	p, _, _, _ := setupTestProxy(t)
 	p.RouteFor = func(string, string) *ArtifactRoute { return nil }
 	p.Cooldown = profilePolicy(t, "1d")
+	p.HoldUnknownPublishTime = true
 	p.ShortestCooldown = 24 * time.Hour
 	p.LongestCooldown = func(string) time.Duration { return 48 * time.Hour }
 	p.Denylist = &denylist.Policy{}
@@ -58,12 +59,16 @@ func TestWithCooldownCopiesProxyFields(t *testing.T) {
 	if view.Cooldown != policy || view.ShortestCooldown != 72*time.Hour || view.LongestCooldown("chef") != 72*time.Hour || view.shared != p {
 		t.Fatal("view did not select its policy and shared proxy")
 	}
+	// Like the durations, a profile sets its own unknown_publish_time.
+	if view.HoldUnknownPublishTime {
+		t.Error("view inherited HoldUnknownPublishTime")
+	}
 	original, copied := reflect.ValueOf(p).Elem(), reflect.ValueOf(view).Elem()
 	for i := range original.NumField() {
 		name := original.Type().Field(i).Name
 		before, after := original.Field(i), copied.Field(i)
 		switch name {
-		case "Cooldown", "ShortestCooldown", "LongestCooldown", "shared":
+		case "Cooldown", "HoldUnknownPublishTime", "ShortestCooldown", "LongestCooldown", "shared":
 			continue
 		case "fetchMu", "inFlight", "detachSlots", "metaMu", "inFlightMeta", "metaDetachSlots", "refreshing", "refreshes", "publishIndexes", "cooldownWatch", "viewCooldown":
 			if !after.IsZero() {

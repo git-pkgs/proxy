@@ -308,9 +308,7 @@ func (s *Server) serve(listener net.Listener) error {
 	if err != nil {
 		return fmt.Errorf("configuring cooldown policy: %w", err)
 	}
-	proxy.Cooldown = cooldownPolicy
-	proxy.ShortestCooldown = s.cfg.Cooldown.Shortest()
-	proxy.LongestCooldown = s.cfg.Cooldown.Longest
+	configureCooldown(proxy, &s.cfg.Cooldown, cooldownPolicy)
 	if s.cooldown, err = newCooldownView(s.cfg.Cooldown, cooldownPolicy); err != nil {
 		return err
 	}

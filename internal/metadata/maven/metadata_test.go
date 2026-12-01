@@ -16,8 +16,11 @@ var now = time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 type windowPolicy struct {
 	window   time.Duration
 	disabled bool
-	purls    []string
-	at       []time.Time
+	// holdUnknown holds back a version without a time, as the proxy's
+	// policy does with unknown_publish_time: hold.
+	holdUnknown bool
+	purls       []string
+	at          []time.Time
 }
 
 func (p *windowPolicy) Enabled() bool { return !p.disabled }
@@ -28,6 +31,9 @@ func (p *windowPolicy) Evaluate(eco, packagePURL string, publishedAt, evaluatedA
 	}
 	p.purls = append(p.purls, packagePURL)
 	p.at = append(p.at, evaluatedAt)
+	if publishedAt.IsZero() {
+		return cooldown.Decision{Allowed: !p.holdUnknown}
+	}
 	available := publishedAt.Add(p.window)
 	return cooldown.Decision{Allowed: !evaluatedAt.Before(available), AvailableAt: available}
 }
@@ -173,6 +179,31 @@ func TestFilterLeavesSnapshotsAndUnknownTimes(t *testing.T) {
 		t.Errorf("latest %q release %q", latest, release)
 	}
 	// 1.1 has no time and is let through without ending the walk.
+	if !slices.Equal(src.asked, []string{"2.0", "1.1", "1.0"}) {
+		t.Errorf("asked %v", src.asked)
+	}
+}
+
+func TestFilterHoldsUnknownTimes(t *testing.T) {
+	src := &timeSource{times: map[string]time.Time{
+		"1.0": now.Add(-48 * time.Hour),
+		"2.0": now.Add(-time.Hour),
+	}}
+	body := metadataDoc(now, "2.1-SNAPSHOT", "2.0", "1.0", "1.1", "2.0", "2.1-SNAPSHOT")
+	out, err := Filter("com/example/lib", []byte(body), Options{
+		Cooldown: &windowPolicy{window: 24 * time.Hour, holdUnknown: true}, EvaluatedAt: now, PublishTime: src.lookup,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions, latest, release := versionsOf(t, out)
+	if !slices.Equal(versions, []string{"1.0", "2.1-SNAPSHOT"}) {
+		t.Errorf("versions %v", versions)
+	}
+	if latest != "2.1-SNAPSHOT" || release != "1.0" {
+		t.Errorf("latest %q release %q", latest, release)
+	}
+	// 1.1 has no time and is held back; the walk goes on to 1.0.
 	if !slices.Equal(src.asked, []string{"2.0", "1.1", "1.0"}) {
 		t.Errorf("asked %v", src.asked)
 	}

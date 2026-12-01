@@ -1021,9 +1021,10 @@ func validateRegistryURL(what, raw, registryURL string) (string, error) {
 // versions row first and only falls back to the packument for a version the
 // proxy has never seen, persisting the parsed time so the packument is
 // fetched and parsed at most once per version. A version with no usable
-// publish time is allowed through, matching how applyCooldownFiltering
-// treats it. A packument that can't be fetched or parsed is an error, so a
-// failing upstream can't let a version through.
+// publish time is evaluated at the zero time, as applyCooldownFiltering
+// does, which lets it through unless unknown_publish_time holds it. A
+// packument that can't be fetched or parsed is an error, so a failing
+// upstream can't let a version through.
 //
 // The versions row is keyed by the plain version PURL, which does not say
 // which registry the version came from, so routed packages leave it alone:
@@ -1053,14 +1054,9 @@ func (h *NPMHandler) versionInCooldown(packageName, version string, metadata fun
 		return false, err
 	}
 
-	published := data.published
-	if published == "" {
-		return false, nil
-	}
-
-	publishedAt, err := time.Parse(time.RFC3339, published)
+	publishedAt, err := time.Parse(time.RFC3339, data.published)
 	if err != nil {
-		return false, nil
+		return h.proxy.unknownTimeHeld("npm", packageName), nil
 	}
 
 	if !routed {

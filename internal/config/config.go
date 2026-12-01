@@ -277,6 +277,17 @@ type CooldownConfig struct {
 	// PackagePatterns overrides the cooldown for packages whose PURLs match a glob.
 	// Exact package overrides take precedence over matching patterns.
 	PackagePatterns map[string]string `json:"package_patterns" yaml:"package_patterns"`
+
+	// UnknownPublishTime decides what happens to a version whose publish
+	// time the upstream doesn't give, where cooldown applies: "allow"
+	// (default) lets it through, "hold" treats it as in cooldown.
+	UnknownPublishTime string `json:"unknown_publish_time,omitempty" yaml:"unknown_publish_time,omitempty"`
+}
+
+// HoldsUnknownPublishTime reports whether versions without a publish time
+// are held back (unknown_publish_time: hold).
+func (c *CooldownConfig) HoldsUnknownPublishTime() bool {
+	return c != nil && c.UnknownPublishTime == unknownPublishTimeHold
 }
 
 // NormalizedPackages returns a copy of the package overrides with valid PURL
@@ -1769,6 +1780,7 @@ func (c *Config) LoadFromEnv() {
 	setEnvString(&c.Upstream.HomebrewAPI, "PROXY_UPSTREAM_HOMEBREW_API")
 	setEnvString(&c.Upstream.HomebrewArtifact, "PROXY_UPSTREAM_HOMEBREW_ARTIFACT")
 	setEnvString(&c.Cooldown.Default, "PROXY_COOLDOWN_DEFAULT")
+	setEnvString(&c.Cooldown.UnknownPublishTime, "PROXY_COOLDOWN_UNKNOWN_PUBLISH_TIME")
 	c.setEnvBool(&c.Scanning.Enabled, "PROXY_SCANNING_ENABLED")
 	c.setEnvBool(&c.Scanning.FailOpen, "PROXY_SCANNING_FAIL_OPEN")
 	setEnvString(&c.Scanning.Timeout, "PROXY_SCANNING_TIMEOUT")

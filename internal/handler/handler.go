@@ -224,6 +224,11 @@ type Proxy struct {
 	RouteFor func(ecosystem, name string) *ArtifactRoute
 	Logger   *slog.Logger
 	Cooldown CooldownPolicy
+	// HoldUnknownPublishTime holds back a version whose publish time the
+	// upstream doesn't give, where cooldown applies, rather than letting it
+	// through (cooldown.unknown_publish_time: hold). Views made with
+	// WithCooldown have their own.
+	HoldUnknownPublishTime bool
 	// ShortestCooldown is the shortest cooldown configured anywhere. It
 	// bounds how long a rewrite filtered by cooldown is cached.
 	ShortestCooldown time.Duration

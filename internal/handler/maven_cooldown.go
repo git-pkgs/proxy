@@ -93,29 +93,31 @@ func (h *MavenHandler) mavenTimeKey(source mavenSource, group, artifact, version
 }
 
 // publishTime returns a version's publish time from the versions table, or
-// from the Last-Modified of its .pom, which is then stored. A version
-// without a .pom, or whose .pom has no Last-Modified, gets the zero time and
-// is let through, as in the other ecosystems. A failed request is an error,
-// so a rate-limited upstream can't let a version through.
-func (h *MavenHandler) publishTime(ctx context.Context, source mavenSource, artifactDir, version string) (time.Time, error) {
+// from the Last-Modified of its .pom, which is then stored. A version whose
+// .pom has no Last-Modified gets the zero time, which cooldown lets through
+// unless unknown_publish_time holds it, as in the other ecosystems. listed
+// is false for a version without a .pom, or whose coordinates can't name
+// one, which has no time either. A failed request is an error, so a
+// rate-limited upstream can't let a version through.
+func (h *MavenHandler) publishTime(ctx context.Context, source mavenSource, artifactDir, version string) (published time.Time, listed bool, err error) {
 	group, artifact, ok := mavenCoordinates(artifactDir)
 	if !ok || !usableMavenVersion(version) {
-		return time.Time{}, nil
+		return time.Time{}, false, nil
 	}
 	versionPURL, packagePURL, store := h.mavenTimeKey(source, group, artifact, version)
 	if store {
 		if ver, err := h.proxy.DB.GetVersionByPURL(versionPURL); err == nil && ver != nil && ver.PublishedAt.Valid {
-			return ver.PublishedAt.Time, nil
+			return ver.PublishedAt.Time, true, nil
 		}
 	}
 
 	pomPath := artifactDir + "/" + version + "/" + artifact + "-" + version + ".pom"
 	published, found, err := h.pomLastModified(ctx, source.upstreamURL+"/"+pomPath)
 	if err == nil && !found && source.fallbackURL != "" {
-		published, _, err = h.pomLastModified(ctx, source.fallbackURL+"/"+pomPath)
+		published, found, err = h.pomLastModified(ctx, source.fallbackURL+"/"+pomPath)
 	}
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, false, err
 	}
 	if store && !published.IsZero() {
 		if err := h.proxy.DB.SetVersionPublishedAt(versionPURL, packagePURL, published); err != nil {
@@ -123,7 +125,7 @@ func (h *MavenHandler) publishTime(ctx context.Context, source mavenSource, arti
 				"group", group, "artifact", artifact, "version", version, "error", err)
 		}
 	}
-	return published, nil
+	return published, found, nil
 }
 
 // cooldownFromDownload returns a context that stores the publish time of a
@@ -205,7 +207,7 @@ func (h *MavenHandler) checkCooldown(w http.ResponseWriter, r *http.Request, sou
 	if !ok || h.proxy.Cooldown.For("maven", mavenPackagePURL(group, artifact)) == 0 {
 		return false
 	}
-	published, err := h.publishTime(r.Context(), source, artifactDir, version)
+	published, listed, err := h.publishTime(r.Context(), source, artifactDir, version)
 	if err != nil {
 		if writeUpstreamHeld(w, err) {
 			return true
@@ -215,7 +217,9 @@ func (h *MavenHandler) checkCooldown(w http.ResponseWriter, r *http.Request, sou
 		http.Error(w, "failed to check cooldown", http.StatusBadGateway)
 		return true
 	}
-	if !h.proxy.cooldown().IsAllowed("maven", mavenPackagePURL(group, artifact), published) {
+	// A version without a .pom is not one in cooldown: the request goes on
+	// and gets upstream's 404, so a build moves on to its next repository.
+	if listed && !h.proxy.cooldown().IsAllowed("maven", mavenPackagePURL(group, artifact), published) {
 		h.proxy.Logger.Info("cooldown: withholding maven version",
 			"group", group, "artifact", artifact, "version", version)
 		http.Error(w, errMavenCooldown+": "+canonicalVersionPURL("maven", group+":"+artifact, version), http.StatusForbidden)
@@ -294,7 +298,8 @@ func (h *MavenHandler) filterMetadata(ctx context.Context, source mavenSource, a
 		Cooldown:    h.proxy.cooldown(),
 		EvaluatedAt: time.Now(),
 		PublishTime: func(version string) (time.Time, error) {
-			return h.publishTime(ctx, source, artifactDir, version)
+			published, _, err := h.publishTime(ctx, source, artifactDir, version)
+			return published, err
 		},
 		OnWithheld: func(version string, published time.Time) {
 			h.proxy.Logger.Info("cooldown: filtering maven version", "group", group, "artifact", artifact, "version", version)

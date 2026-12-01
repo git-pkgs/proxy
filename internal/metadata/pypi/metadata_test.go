@@ -180,3 +180,27 @@ func TestRewriteJSONWithDisabledCooldown(t *testing.T) {
 		t.Errorf("kept = %q, %v; want every release and the urls", kept, err)
 	}
 }
+
+func TestSimpleVersions(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		body   string
+		isJSON bool
+		want   []string
+	}{
+		{"html", `<a href="https://files.example/packages/ab/demo-1.0.tar.gz#sha256=00">demo-1.0.tar.gz</a>
+<a href='https://files.example/packages/cd/demo-2.0-py3-none-any.whl'>demo-2.0-py3-none-any.whl</a>
+<a href="https://files.example/packages/ef/demo.bin">demo.bin</a>`, false, []string{"1.0", "2.0"}},
+		{"json", `{"files":[{"filename":"demo-1.0.tar.gz"},{"filename":"demo.bin"}],"versions":["1.0","3.0"]}`, true, []string{"1.0", "1.0", "3.0"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := SimpleVersions([]byte(tc.body), tc.isJSON)
+			if err != nil || !slices.Equal(got, tc.want) {
+				t.Errorf("SimpleVersions = %v, %v; want %v", got, err, tc.want)
+			}
+		})
+	}
+	if _, err := SimpleVersions([]byte("not json"), true); err == nil {
+		t.Error("unreadable JSON page: want an error")
+	}
+}

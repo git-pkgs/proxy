@@ -27,8 +27,10 @@ import (
 const mavenTestDir = "/com/example/lib/"
 
 // mavenCooldownUpstream serves com.example:lib. Each version's .pom has the
-// Last-Modified in times; pomStatus overrides the status of a version's
-// .pom. Requests for .pom files are counted.
+// Last-Modified in times, except the versions in undated, whose files have
+// none; the versions in portalOnly are only at the Gradle Plugin Portal
+// fallback; pomStatus overrides the status of a version's .pom. Requests for
+// .pom files are counted.
 type mavenCooldownUpstream struct {
 	server      *httptest.Server
 	versions    []string
@@ -36,6 +38,8 @@ type mavenCooldownUpstream struct {
 	release     string
 	lastUpdated time.Time
 	times       map[string]time.Time
+	undated     map[string]bool
+	portalOnly  map[string]bool
 	pomStatus   map[string]int
 
 	mu         sync.Mutex
@@ -85,11 +89,11 @@ func (u *mavenCooldownUpstream) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	version, file, _ := strings.Cut(rest, "/")
 	published, known := u.times[version]
-	if !known {
+	if !known || (u.portalOnly[version] && !strings.HasPrefix(r.URL.Path, "/portal/")) {
 		http.NotFound(w, r)
 		return
 	}
-	if strings.HasSuffix(file, ".module") {
+	if strings.HasSuffix(file, ".module") && !u.undated[version] {
 		w.Header().Set(headerLastModified, published.UTC().Format(http.TimeFormat))
 	}
 	if strings.HasSuffix(file, ".pom") {
@@ -100,8 +104,10 @@ func (u *mavenCooldownUpstream) serve(w http.ResponseWriter, r *http.Request) {
 			u.userAgents = append(u.userAgents, r.UserAgent())
 		}
 		u.mu.Unlock()
-		// No leading zero on the day, as plugins.gradle.org sends it.
-		w.Header().Set(headerLastModified, published.UTC().Format("Mon, 2 Jan 2006 15:04:05 GMT"))
+		if !u.undated[version] {
+			// No leading zero on the day, as plugins.gradle.org sends it.
+			w.Header().Set(headerLastModified, published.UTC().Format("Mon, 2 Jan 2006 15:04:05 GMT"))
+		}
 		if status := u.pomStatus[version]; status != 0 {
 			// An error page dated long ago must not count as an old version.
 			w.Header().Set(headerLastModified, time.Unix(0, 0).UTC().Format(http.TimeFormat))

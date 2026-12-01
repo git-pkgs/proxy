@@ -217,6 +217,51 @@ func RewriteSimpleJSON(body []byte, filteredVersions map[string]bool, o Options)
 	return json.Marshal(metadata)
 }
 
+// SimpleVersions returns the versions a simple API page lists files of, read
+// from the file names as the simple filters read them: from each link's href
+// in HTML, and from each file's filename and the versions list (PEP 700) in
+// JSON. A file whose name gives no version is left out.
+func SimpleVersions(body []byte, isJSON bool) ([]string, error) {
+	var versions []string
+	add := func(filename string) {
+		if _, version := FilenameIdentity(filename); version != "" {
+			versions = append(versions, version)
+		}
+	}
+	if isJSON {
+		var page struct {
+			Files []struct {
+				Filename string `json:"filename"`
+			} `json:"files"`
+			Versions []string `json:"versions"`
+		}
+		if err := json.Unmarshal(body, &page); err != nil {
+			return nil, err
+		}
+		for _, f := range page.Files {
+			add(f.Filename)
+		}
+		return append(versions, page.Versions...), nil
+	}
+	z := html.NewTokenizer(bytes.NewReader(body))
+	for {
+		switch z.Next() {
+		case html.ErrorToken:
+			return versions, nil
+		case html.StartTagToken, html.SelfClosingTagToken:
+			token := z.Token()
+			if token.Data != "a" {
+				continue
+			}
+			for _, attr := range token.Attr {
+				if u, err := url.Parse(attr.Val); attr.Key == "href" && err == nil {
+					add(path.Base(u.Path))
+				}
+			}
+		}
+	}
+}
+
 // RewriteJSON rewrites a JSON API document, a package's or one version's:
 // releases the denylist names or cooldown holds back are left out, and file
 // URLs point at the proxy. It also returns what it kept: the releases, and
@@ -320,7 +365,7 @@ func heldBack(packagePURL string, files any, o Options) (bool, time.Time) {
 		return false, time.Time{}
 	}
 	publishedAt := newestUploadTime(filesArr)
-	return !publishedAt.IsZero() && !o.Cooldown.Evaluate("pypi", packagePURL, publishedAt, o.EvaluatedAt).Allowed, publishedAt
+	return !o.Cooldown.Evaluate("pypi", packagePURL, publishedAt, o.EvaluatedAt).Allowed, publishedAt
 }
 
 func rewriteFileEntries(files any, o Options) {

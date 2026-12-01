@@ -135,6 +135,87 @@ func TestAcceptsValidTopLevelCooldown(t *testing.T) {
 	}
 }
 
+func TestLoadCooldownUnknownPublishTime(t *testing.T) {
+	filename := filepath.Join(t.TempDir(), "config.yaml")
+	data := `cooldown:
+  default: 7d
+  unknown_publish_time: hold
+  profiles:
+    lenient:
+      default: 3d
+    strict:
+      default: 14d
+      unknown_publish_time: hold
+`
+	if err := os.WriteFile(filename, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Cooldown.HoldsUnknownPublishTime() {
+		t.Error("global policy lets versions without a time through")
+	}
+	// A profile has its own setting, as it has its own durations.
+	lenient, strict := cfg.Cooldown.Profiles["lenient"], cfg.Cooldown.Profiles["strict"]
+	if lenient.HoldsUnknownPublishTime() {
+		t.Error("profile inherited the global unknown_publish_time")
+	}
+	if !strict.HoldsUnknownPublishTime() {
+		t.Error("profile's unknown_publish_time ignored")
+	}
+}
+
+func TestCooldownUnknownPublishTimeValues(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		hold  bool
+		valid bool
+	}{
+		{"", false, true},
+		{"allow", false, true},
+		{"hold", true, true},
+		{"Hold", false, false},
+		{"refuse", false, false},
+		{"true", false, false},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			cfg := Default()
+			cfg.Cooldown.UnknownPublishTime = tc.value
+			err := cfg.Validate()
+			if tc.valid && err != nil {
+				t.Fatalf("Validate = %v, want nil", err)
+			}
+			if !tc.valid && (err == nil || !strings.Contains(err.Error(), "cooldown: invalid unknown_publish_time")) {
+				t.Fatalf("Validate = %v, want invalid unknown_publish_time", err)
+			}
+			if got := cfg.Cooldown.HoldsUnknownPublishTime(); got != tc.hold {
+				t.Errorf("HoldsUnknownPublishTime = %t, want %t", got, tc.hold)
+			}
+
+			cfg = Default()
+			cfg.Cooldown.Profiles = map[string]CooldownConfig{"strict": {Default: "3d", UnknownPublishTime: tc.value}}
+			err = cfg.Validate()
+			if !tc.valid && (err == nil || !strings.Contains(err.Error(), "cooldown.profiles.strict: invalid unknown_publish_time")) {
+				t.Fatalf("Validate with profile = %v, want invalid unknown_publish_time", err)
+			}
+		})
+	}
+}
+
+func TestLoadCooldownUnknownPublishTimeFromEnv(t *testing.T) {
+	t.Setenv("PROXY_COOLDOWN_UNKNOWN_PUBLISH_TIME", "hold")
+	cfg := Default()
+	cfg.LoadFromEnv()
+	if cfg.Cooldown.UnknownPublishTime != "hold" || !cfg.Cooldown.HoldsUnknownPublishTime() {
+		t.Errorf("Cooldown.UnknownPublishTime = %q, want hold", cfg.Cooldown.UnknownPublishTime)
+	}
+}
+
 func TestRejectsInvalidCooldownFromEnv(t *testing.T) {
 	t.Setenv("PROXY_COOLDOWN_DEFAULT", "1w")
 	cfg := Default()

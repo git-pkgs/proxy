@@ -143,7 +143,9 @@ func (h *PyPIHandler) handleSimplePackage(w http.ResponseWriter, r *http.Request
 	var filteredVersions map[string]bool
 	if cooldown {
 		var err error
-		filteredVersions, err = h.fetchFilteredVersions(r, name)
+		filteredVersions, err = h.fetchFilteredVersions(r, name, func() ([]string, error) {
+			return pypi.SimpleVersions(upstream.body, isJSONMediaType(contentType))
+		})
 		if err != nil {
 			h.proxy.writeCooldownLookupError(w, "pypi", name, err)
 			return
@@ -306,9 +308,11 @@ func ensureVaryAccept(header http.Header) {
 
 // fetchFilteredVersions fetches JSON metadata and returns a set of version
 // strings that should be filtered out due to cooldown. A package the JSON API
-// doesn't know has no publish times to go by and gets an empty set; any other
-// failure to read them is an error.
-func (h *PyPIHandler) fetchFilteredVersions(r *http.Request, name string) (map[string]bool, error) {
+// doesn't know has no publish times to go by; any other failure to read them
+// is an error. A version without a time, including one the page lists, by
+// listed, but the JSON API doesn't, is let through unless
+// unknown_publish_time holds it.
+func (h *PyPIHandler) fetchFilteredVersions(r *http.Request, name string, listed func() ([]string, error)) (map[string]bool, error) {
 	times, err := h.fetchReleaseTimes(r, name)
 	if err != nil {
 		return nil, err
@@ -318,9 +322,25 @@ func (h *PyPIHandler) fetchFilteredVersions(r *http.Request, name string) (map[s
 	filtered := make(map[string]bool)
 
 	for version, publishedAt := range times {
-		if !publishedAt.IsZero() && !h.proxy.cooldown().IsAllowed("pypi", packagePURL, publishedAt) {
+		if !h.proxy.cooldown().IsAllowed("pypi", packagePURL, publishedAt) {
 			filtered[version] = true
 			h.proxy.recordWithheldPyPI(name, version, publishedAt)
+		}
+	}
+
+	if h.proxy.unknownTimeHeld("pypi", name) {
+		versions, err := listed()
+		if err != nil {
+			return nil, fmt.Errorf("reading versions of the simple page: %w", err)
+		}
+		timed := make(map[string]bool, len(times))
+		for release := range times {
+			timed[pypi.CanonicalVersion(release)] = true
+		}
+		for _, version := range versions {
+			if !timed[pypi.CanonicalVersion(version)] {
+				filtered[version] = true
+			}
 		}
 	}
 
@@ -517,8 +537,9 @@ func (h *PyPIHandler) rewriteJSONMetadata(body []byte) ([]byte, []string, error)
 // recorded in lockfiles and requirements pins, so pip can reach the download
 // path without ever reading the index.
 //
-// A release whose upload time cannot be determined is allowed through, matching
-// how fetchFilteredVersions treats it. Failing to read the times is an error.
+// A release whose upload time cannot be determined, or that the JSON API
+// doesn't have, is let through unless unknown_publish_time holds it, as
+// fetchFilteredVersions does. Failing to read the times is an error.
 // The time read is stored for storedCooldown, and a newer one stored
 // meanwhile decides.
 //
@@ -545,13 +566,13 @@ func (h *PyPIHandler) versionInCooldown(r *http.Request, name, version string, s
 		if seen != nil {
 			seen(nil)
 		}
-		return false, nil
+		return h.proxy.unknownTimeHeld("pypi", name), nil
 	}
 	if err != nil {
 		return false, err
 	}
 	if publishedAt.IsZero() {
-		return false, nil
+		return h.proxy.unknownTimeHeld("pypi", name), nil
 	}
 	publishedAt = h.storeUploadTime(name, version, publishedAt)
 	return !h.proxy.cooldown().IsAllowed("pypi", canonicalPackagePURL("pypi", name), publishedAt), nil
@@ -642,6 +663,14 @@ func (h *PyPIHandler) handleDownload(w http.ResponseWriter, r *http.Request) {
 
 	filename := parts[len(parts)-1]
 	name, version := h.parseFilename(filename)
+
+	// A file whose name gives no package and version has no time to look
+	// up, and no package override to exempt it.
+	if name == "" && h.proxy.holdsUnknownTime("pypi", "") {
+		h.proxy.Logger.Info("cooldown: withholding pypi file without a version", "filename", filename)
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
 
 	var declared string
 	var read bool

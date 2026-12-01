@@ -40,9 +40,10 @@ type Options struct {
 	Cooldown    CooldownPolicy
 	EvaluatedAt time.Time
 	// PublishTime returns a version's publish time, the zero time when it
-	// is unknown, which lets the version through. It is called from the
-	// newest version back, only as far as versions can be in cooldown, so
-	// a caller can look times up lazily. An error ends the filter.
+	// is unknown, which the policy lets through unless it holds versions
+	// without one. It is called from the newest version back, only as far
+	// as versions can be in cooldown, so a caller can look times up
+	// lazily. An error ends the filter.
 	PublishTime func(version string) (time.Time, error)
 	// OnWithheld is called synchronously for each version cooldown holds
 	// back, with its publish time.
@@ -108,10 +109,11 @@ func Filter(artifactDir string, body []byte, o Options) ([]byte, error) {
 				return nil, fmt.Errorf("reading time of %s: %w", v, err)
 			}
 		}
-		if published.IsZero() {
-			continue
-		}
 		if o.allowed(packagePURL, published) {
+			// A version without a time says nothing about the older ones.
+			if published.IsZero() {
+				continue
+			}
 			break
 		}
 		removed[v] = true

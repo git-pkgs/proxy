@@ -27,9 +27,6 @@ func (h *GoHandler) cooldownEnabled() bool {
 }
 
 func (h *GoHandler) allowedAt(module string, published time.Time) bool {
-	if published.IsZero() {
-		return true
-	}
 	return h.proxy.cooldown().IsAllowed("golang", canonicalPackagePURL("golang", module), published)
 }
 
@@ -73,36 +70,37 @@ func (h *GoHandler) goTimeKey(module, version string) (versionPURL, packagePURL 
 }
 
 // publishTime returns a version's time from the versions table, or from its
-// .info, which is then stored. A version upstream doesn't know, or whose
-// .info has no time, gets the zero time and is let through, as in the other
-// ecosystems. A failed fetch is an error, so a flaky or rate-limited
-// upstream can't let a version through.
-func (h *GoHandler) publishTime(ctx context.Context, escapedModule, module, version string) (time.Time, error) {
+// .info, which is then stored. A version whose .info has no time gets the
+// zero time, which cooldown lets through unless unknown_publish_time holds
+// it, as in the other ecosystems. listed is false for a version upstream
+// doesn't know, which has no time either. A failed fetch is an error, so a
+// flaky or rate-limited upstream can't let a version through.
+func (h *GoHandler) publishTime(ctx context.Context, escapedModule, module, version string) (published time.Time, listed bool, err error) {
 	if versionPURL, _, ok := h.goTimeKey(module, version); ok {
 		if ver, err := h.proxy.DB.GetVersionByPURL(versionPURL); err == nil && ver != nil && ver.PublishedAt.Valid {
-			return ver.PublishedAt.Time, nil
+			return ver.PublishedAt.Time, true, nil
 		}
 	}
 
 	escapedVersion, err := gomodule.EscapeVersion(version)
 	if err != nil {
-		return time.Time{}, nil
+		return time.Time{}, false, nil
 	}
 	body, err := h.fetchGoMetadata(ctx, escapedModule, module, "@v/"+escapedVersion+".info")
 	if errors.Is(err, ErrUpstreamNotFound) {
-		return time.Time{}, nil
+		return time.Time{}, false, nil
 	}
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, false, err
 	}
 	info, err := golang.ParseInfo(body)
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, false, err
 	}
 	if !info.Time.IsZero() {
 		h.storePublishTime(module, version, info.Time)
 	}
-	return info.Time, nil
+	return info.Time, true, nil
 }
 
 func (h *GoHandler) storePublishTime(module, version string, published time.Time) {
@@ -122,14 +120,17 @@ func (h *GoHandler) checkCooldown(w http.ResponseWriter, r *http.Request, escape
 	if !h.cooldownEnabled() {
 		return false
 	}
-	published, err := h.publishTime(r.Context(), escapedModule, module, version)
+	published, listed, err := h.publishTime(r.Context(), escapedModule, module, version)
 	if err != nil {
 		h.proxy.Logger.Warn("cooldown: could not read go version time",
 			"module", module, "version", version, "error", err)
 		http.Error(w, "failed to check cooldown", http.StatusBadGateway)
 		return true
 	}
-	if !h.allowedAt(module, published) {
+	// A version upstream doesn't know is not one in cooldown: the request
+	// goes on and gets upstream's 404, after which the go command tries
+	// the next GOPROXY entry.
+	if listed && !h.allowedAt(module, published) {
 		h.refuseCooldown(w, module, version)
 		return true
 	}
@@ -152,7 +153,8 @@ func (h *GoHandler) allowedVersions(ctx context.Context, escapedModule, module s
 		Cooldown:    h.proxy.cooldown(),
 		EvaluatedAt: time.Now(),
 		PublishTime: func(ctx context.Context, version string) (time.Time, error) {
-			return h.publishTime(ctx, escapedModule, module, version)
+			published, _, err := h.publishTime(ctx, escapedModule, module, version)
+			return published, err
 		},
 		OnWithheld: func(version string, published time.Time) {
 			h.proxy.Logger.Info("cooldown: filtering go module version", "module", module, "version", version)
