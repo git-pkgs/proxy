@@ -2473,6 +2473,12 @@ func ParseSize(s string) (int64, error) {
 	return num, nil
 }
 
+// UsernameExpanded returns the username with ${VAR} references expanded, as
+// Header does for basic authentication.
+func (a *AuthConfig) UsernameExpanded() string {
+	return expandEnv(a.Username)
+}
+
 // Header returns the HTTP header name and value for this auth config.
 // Returns empty strings if the config is invalid or incomplete.
 func (a *AuthConfig) Header() (name, value string) {

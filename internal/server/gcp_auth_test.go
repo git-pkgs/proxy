@@ -391,6 +391,34 @@ func TestAuthForURLRoutesGCPType(t *testing.T) {
 	}
 }
 
+func TestAuthForURLExpandsGCPUsername(t *testing.T) {
+	t.Setenv("GCP_AUTH_USER", "oauth2accesstoken")
+	g := testGCPTokens()
+	g.getToken = func(_ context.Context, _ []string) (*oauth2.Token, error) {
+		return gcpToken("ya29.secret", time.Hour), nil
+	}
+	s := &Server{
+		gcp: g,
+		cfg: &config.Config{Upstream: config.UpstreamConfig{
+			Auth: map[string]config.AuthConfig{
+				"https://europe-west3-python.pkg.dev/my-project/env":   {Type: "gcp", Username: "${GCP_AUTH_USER}"},
+				"https://europe-west3-python.pkg.dev/my-project/lit":   {Type: "gcp", Username: "literal"},
+				"https://europe-west3-python.pkg.dev/my-project/unset": {Type: "gcp", Username: "${GCP_AUTH_UNSET_USER}"},
+			},
+		}},
+	}
+
+	for _, tc := range []struct{ url, want string }{
+		{"https://europe-west3-python.pkg.dev/my-project/env/simple/", "Basic " + base64.StdEncoding.EncodeToString([]byte("oauth2accesstoken:ya29.secret"))},
+		{"https://europe-west3-python.pkg.dev/my-project/lit/simple/", "Basic " + base64.StdEncoding.EncodeToString([]byte("literal:ya29.secret"))},
+		{"https://europe-west3-python.pkg.dev/my-project/unset/simple/", "Bearer ya29.secret"},
+	} {
+		if name, value := s.authForURL(tc.url); name != "Authorization" || value != tc.want {
+			t.Errorf("authForURL(%q) = %q, %q; want %q", tc.url, name, value, tc.want)
+		}
+	}
+}
+
 func TestGCPTokenIsNotSentToRedirectTarget(t *testing.T) {
 	g := testGCPTokens()
 	g.getToken = func(_ context.Context, _ []string) (*oauth2.Token, error) {

@@ -977,7 +977,7 @@ func (s *Server) authForURL(url string) (headerName, headerValue string) {
 		return s.ecr.header(region)
 	}
 	if strings.EqualFold(auth.Type, "gcp") {
-		return s.gcp.header(auth.Username, auth.Scopes)
+		return s.gcp.header(auth.UsernameExpanded(), auth.Scopes)
 	}
 	return auth.Header()
 }

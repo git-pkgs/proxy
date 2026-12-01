@@ -1375,6 +1375,8 @@ upstream:
       username: oauth2accesstoken
 ```
 
+`username` can reference an environment variable with `${VAR_NAME}`, like the other credentials; one that expands to nothing sends the Bearer form.
+
 `scopes` sets the OAuth2 scopes the token is requested with. It defaults to `https://www.googleapis.com/auth/cloud-platform`, which Artifact Registry requires; what the token can do is then limited by the identity's IAM roles. A `gcp` entry takes no `token`, `password`, `header_name`, `header_value` or `region`, and `scopes` applies to no other type; either fails the configuration check.
 
 Application Default Credentials cover GKE Workload Identity Federation, the service account attached to a GCE instance, Cloud Run service or other Google Cloud runtime, a credentials file named by `GOOGLE_APPLICATION_CREDENTIALS` (a service account key, or a workload identity federation configuration for running outside Google Cloud), and the user credentials `gcloud auth application-default login` stores. Grant the identity `roles/artifactregistry.reader` on the repositories, or on the project. On GKE, the Helm chart doesn't set a service account, so the pods run as their namespace's `default` Kubernetes service account. Grant the role to that service account's principal, `principal://iam.googleapis.com/projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/PROJECT_ID.svc.id.goog/subject/ns/NAMESPACE/sa/default`, or annotate it with `iam.gke.io/gcp-service-account` to act as a Google service account that has the role.
