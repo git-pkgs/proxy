@@ -101,8 +101,8 @@ func TestNPMUnknownPublishTime(t *testing.T) {
 }
 
 // newUnknownTimePyPIHandler serves newpkg's simple page with files of 1.0.0,
-// uploaded long ago, and 1.1.0, whose file has no upload time in the JSON
-// API. Without a JSON API, the upstream answers it with 404.
+// uploaded long ago, 1.1.0, whose file has no upload time in the JSON API,
+// and newpkg.bin, whose name gives no version. Without a JSON API, the upstream answers it with 404.
 func newUnknownTimePyPIHandler(t *testing.T, tc unknownTimeCase, jsonAPI bool) http.Handler {
 	t.Helper()
 	var upstream *httptest.Server
@@ -113,6 +113,7 @@ func newUnknownTimePyPIHandler(t *testing.T, tc unknownTimeCase, jsonAPI bool) h
 			_, _ = fmt.Fprintf(w, `<html><body>
 <a href="%[1]s/packages/ab/cd/ef/newpkg-1.0.0.tar.gz">newpkg-1.0.0.tar.gz</a>
 <a href="%[1]s/packages/ab/cd/ef/newpkg-1.1.0.tar.gz">newpkg-1.1.0.tar.gz</a>
+<a href="%[1]s/packages/ab/cd/ef/newpkg.bin">newpkg.bin</a>
 </body></html>`, upstream.URL)
 		case "/pypi/newpkg/json":
 			if !jsonAPI {
@@ -149,6 +150,10 @@ func TestPyPIUnknownPublishTime(t *testing.T) {
 			if !strings.Contains(page.Body.String(), "newpkg-1.0.0.tar.gz") {
 				t.Errorf("simple page lost 1.0.0, which has a time:\n%s", page.Body)
 			}
+			// A file whose name gives no version has no time either.
+			if got := strings.Contains(page.Body.String(), "newpkg.bin"); got != tc.listed {
+				t.Errorf("simple page lists newpkg.bin: %t, want %t\n%s", got, tc.listed, page.Body)
+			}
 			doc := serveGet(t, h, "/pypi/newpkg/json")
 			wantStatus(t, doc, http.StatusOK, "")
 			if got := strings.Contains(doc.Body.String(), "newpkg-1.1.0.tar.gz"); got != tc.listed {
@@ -176,6 +181,9 @@ func TestPyPIUnknownPublishTimeWithoutJSONAPI(t *testing.T) {
 					t.Errorf("simple page lists %s: %t, want %t\n%s", file, got, tc.listed, page.Body)
 				}
 				wantStatus(t, serveGet(t, h, "/packages/packages/ab/cd/ef/"+file), tc.status, "")
+			}
+			if got := strings.Contains(page.Body.String(), "newpkg.bin"); got != tc.listed {
+				t.Errorf("simple page lists newpkg.bin: %t, want %t\n%s", got, tc.listed, page.Body)
 			}
 		})
 	}

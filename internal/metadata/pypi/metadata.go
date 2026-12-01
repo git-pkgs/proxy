@@ -54,7 +54,8 @@ var (
 )
 
 // RewriteSimpleHTML rewrites package URLs in simple API HTML to point at the
-// proxy. Links for the versions in filteredVersions are removed entirely.
+// proxy. Links for the versions in filteredVersions are removed entirely, and
+// those whose file name gives no version when it has UnversionedFiles.
 func RewriteSimpleHTML(body []byte, filteredVersions map[string]bool, o Options) []byte {
 	if len(filteredVersions) > 0 {
 		filteredVersions = canonicalVersions(filteredVersions)
@@ -64,7 +65,7 @@ func RewriteSimpleHTML(body []byte, filteredVersions map[string]bool, o Options)
 				return match
 			}
 			_, version := FilenameIdentity(strings.TrimSpace(string(innerMatch[1])))
-			if version != "" && filteredVersions[CanonicalVersion(version)] {
+			if filteredVersions[CanonicalVersion(version)] {
 				return nil
 			}
 			return match
@@ -191,7 +192,7 @@ func RewriteSimpleJSON(body []byte, filteredVersions map[string]bool, o Options)
 
 		if filename, ok := entry["filename"].(string); ok {
 			_, version := FilenameIdentity(filename)
-			if version != "" && filteredVersions[CanonicalVersion(version)] {
+			if filteredVersions[CanonicalVersion(version)] {
 				continue
 			}
 		}
@@ -217,16 +218,19 @@ func RewriteSimpleJSON(body []byte, filteredVersions map[string]bool, o Options)
 	return json.Marshal(metadata)
 }
 
+// UnversionedFiles, as a key of the filtered versions the simple filters
+// take, stands for the files whose name gives no version.
+const UnversionedFiles = ""
+
 // SimpleVersions returns the versions a simple API page lists files of, read
 // from the file names as the simple filters read them: from each link's href
 // in HTML, and from each file's filename and the versions list (PEP 700) in
-// JSON. A file whose name gives no version is left out.
+// JSON. A file whose name gives no version is listed as UnversionedFiles.
 func SimpleVersions(body []byte, isJSON bool) ([]string, error) {
 	var versions []string
 	add := func(filename string) {
-		if _, version := FilenameIdentity(filename); version != "" {
-			versions = append(versions, version)
-		}
+		_, version := FilenameIdentity(filename)
+		versions = append(versions, version)
 	}
 	if isJSON {
 		var page struct {
@@ -360,10 +364,9 @@ func heldBack(packagePURL string, files any, o Options) (bool, time.Time) {
 	if o.Cooldown == nil || !o.Cooldown.Enabled() || packagePURL == "" {
 		return false, time.Time{}
 	}
-	filesArr, ok := files.([]any)
-	if !ok {
-		return false, time.Time{}
-	}
+	// Files that aren't a list, such as null, give no upload time, like an
+	// empty list.
+	filesArr, _ := files.([]any)
 	publishedAt := newestUploadTime(filesArr)
 	return !o.Cooldown.Evaluate("pypi", packagePURL, publishedAt, o.EvaluatedAt).Allowed, publishedAt
 }

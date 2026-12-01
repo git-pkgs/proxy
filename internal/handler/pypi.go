@@ -311,7 +311,8 @@ func ensureVaryAccept(header http.Header) {
 // doesn't know has no publish times to go by; any other failure to read them
 // is an error. A version without a time, including one the page lists, by
 // listed, but the JSON API doesn't, is let through unless
-// unknown_publish_time holds it.
+// unknown_publish_time holds it; so are the page's files whose name gives no
+// version (pypi.UnversionedFiles), whose downloads are refused then.
 func (h *PyPIHandler) fetchFilteredVersions(r *http.Request, name string, listed func() ([]string, error)) (map[string]bool, error) {
 	times, err := h.fetchReleaseTimes(r, name)
 	if err != nil {
