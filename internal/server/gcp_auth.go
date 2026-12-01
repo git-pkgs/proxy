@@ -3,8 +3,10 @@ package server
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"slices"
 	"strings"
 	"sync"
@@ -98,7 +100,7 @@ func (g *gcpTokens) header(username string, scopes []string) (name, value string
 func (g *gcpTokens) refresh(key string, scopes []string) gcpCachedToken {
 	t, err := g.fetch(scopes)
 	if err != nil {
-		g.logger.Error("fetching Google access token", "scopes", key, "error", err)
+		g.logger.Error("fetching Google access token", append([]any{"scopes", key}, gcpErrorAttrs(err)...)...)
 		return g.cacheFailure(key)
 	}
 	if t == nil || t.AccessToken == "" {
@@ -178,6 +180,49 @@ func (g *gcpTokens) store(key string, tok gcpCachedToken) {
 	g.mu.Unlock()
 }
 
+// gcpErrorAttrs describes a token fetch failure without its message. The
+// error text can carry credential material: external account credentials
+// sourced from an executable put the executable's whole response, which can
+// hold the subject token, into the error when it doesn't parse, and a failed
+// token exchange quotes the response body. So only the kind of failure, the
+// stage it happened at, and an HTTP status and OAuth2 error code are logged.
+func gcpErrorAttrs(err error) []any {
+	var attrs []any
+	var stage *gcpStageError
+	if errors.As(err, &stage) {
+		attrs = append(attrs, "stage", stage.stage)
+	}
+
+	var retrieve *oauth2.RetrieveError
+	var netErr net.Error
+	switch {
+	case errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()):
+		attrs = append(attrs, "error_kind", "timeout")
+	case errors.As(err, &retrieve):
+		attrs = append(attrs, "error_kind", "http")
+		if retrieve.Response != nil {
+			attrs = append(attrs, "http_status", retrieve.Response.StatusCode)
+		}
+		if retrieve.ErrorCode != "" {
+			attrs = append(attrs, "oauth_error", retrieve.ErrorCode)
+		}
+	case errors.As(err, &netErr):
+		attrs = append(attrs, "error_kind", "network")
+	default:
+		attrs = append(attrs, "error_kind", "other")
+	}
+	return attrs
+}
+
+// gcpStageError records which step of getting a token failed.
+type gcpStageError struct {
+	stage string
+	err   error
+}
+
+func (e *gcpStageError) Error() string { return e.stage + ": " + e.err.Error() }
+func (e *gcpStageError) Unwrap() error { return e.err }
+
 // gcpScopeKey identifies a set of scopes regardless of order and repeats.
 func gcpScopeKey(scopes []string) string {
 	sorted := slices.Clone(scopes)
@@ -188,7 +233,11 @@ func gcpScopeKey(scopes []string) string {
 func fetchGCPToken(ctx context.Context, scopes []string) (*oauth2.Token, error) {
 	creds, err := google.FindDefaultCredentials(ctx, scopes...)
 	if err != nil {
-		return nil, err
+		return nil, &gcpStageError{stage: "finding Application Default Credentials", err: err}
 	}
-	return creds.TokenSource.Token()
+	t, err := creds.TokenSource.Token()
+	if err != nil {
+		return nil, &gcpStageError{stage: "getting a token from the credentials", err: err}
+	}
+	return t, nil
 }

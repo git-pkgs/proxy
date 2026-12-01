@@ -1,15 +1,18 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -280,13 +283,68 @@ func TestGCPTokensBacksOffAfterError(t *testing.T) {
 	}
 }
 
+func TestGCPTokensLogsNoCredentialMaterialOnError(t *testing.T) {
+	const secret = "eyJhbGciOiJSUzI1NiJ9.subject-token-secret"
+	cases := []struct {
+		name string
+		err  error
+		want []string
+	}{
+		{
+			name: "executable response",
+			err:  fmt.Errorf("oauth2/google/externalaccount: unable to parse response\nResponse: {\"id_token\": %q}", secret),
+			want: []string{"error_kind=other"},
+		},
+		{
+			name: "token endpoint",
+			err: &oauth2.RetrieveError{
+				Response:  &http.Response{StatusCode: http.StatusBadRequest, Status: "400 Bad Request"},
+				Body:      []byte(`{"error":"invalid_grant","subject_token":"` + secret + `"}`),
+				ErrorCode: "invalid_grant",
+			},
+			want: []string{"error_kind=http", "http_status=400", "oauth_error=invalid_grant"},
+		},
+		{
+			name: "timeout",
+			err:  fmt.Errorf("%s: %w", secret, context.DeadlineExceeded),
+			want: []string{"error_kind=timeout"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			g := newGCPTokens(slog.New(slog.NewTextHandler(&buf, nil)))
+			g.getToken = func(_ context.Context, _ []string) (*oauth2.Token, error) {
+				return nil, tc.err
+			}
+
+			if name, value := g.header("", nil); name != "" || value != "" {
+				t.Fatalf("header() = %q, %q; want empty on error", name, value)
+			}
+			out := buf.String()
+			if strings.Contains(out, "subject-token-secret") {
+				t.Fatalf("log contains credential material: %s", out)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(out, want) {
+					t.Errorf("log %q does not contain %q", out, want)
+				}
+			}
+		})
+	}
+}
+
 func TestFetchGCPTokenWithoutCredentials(t *testing.T) {
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(t.TempDir(), "missing.json"))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, err := fetchGCPToken(ctx, []string{gcpDefaultScope}); err == nil {
+	_, err := fetchGCPToken(ctx, []string{gcpDefaultScope})
+	if err == nil {
 		t.Fatal("fetchGCPToken() error = nil, want an error for a missing credentials file")
+	}
+	if attrs := fmt.Sprint(gcpErrorAttrs(err)); !strings.Contains(attrs, "finding Application Default Credentials") {
+		t.Errorf("gcpErrorAttrs() = %s, want the credentials lookup stage", attrs)
 	}
 }
 
