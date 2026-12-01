@@ -6,12 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"io/fs"
 	"net"
+	"os"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"cloud.google.com/go/compute/metadata"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 	"golang.org/x/sync/singleflight"
@@ -58,7 +61,7 @@ type gcpTokens struct {
 
 	// getToken fetches a fresh access token for the given scopes. Overridable
 	// in tests.
-	getToken func(ctx context.Context, scopes []string) (*oauth2.Token, error)
+	getToken func(scopes []string) (*oauth2.Token, error)
 }
 
 type gcpCachedToken struct {
@@ -72,7 +75,7 @@ func newGCPTokens(logger *slog.Logger) *gcpTokens {
 		logger:   logger,
 		cache:    make(map[string]gcpCachedToken),
 		timeout:  gcpTokenTimeout,
-		getToken: fetchGCPToken,
+		getToken: newGCPCredentials().token,
 	}
 }
 
@@ -135,8 +138,8 @@ func (g *gcpTokens) refresh(key string, scopes []string) gcpCachedToken {
 // expires. It caches a token that arrives late, so the next request uses it
 // rather than waiting out the failure backoff.
 func (g *gcpTokens) fetch(key string, scopes []string) (gcpCachedToken, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), g.timeout)
-	defer cancel()
+	timer := time.NewTimer(g.timeout)
+	defer timer.Stop()
 
 	type result struct {
 		token gcpCachedToken
@@ -144,7 +147,7 @@ func (g *gcpTokens) fetch(key string, scopes []string) (gcpCachedToken, error) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		t, err := g.getToken(ctx, scopes)
+		t, err := g.getToken(scopes)
 		var tok gcpCachedToken
 		if err == nil {
 			tok, err = newGCPCachedToken(t, time.Now())
@@ -157,8 +160,8 @@ func (g *gcpTokens) fetch(key string, scopes []string) (gcpCachedToken, error) {
 	select {
 	case r := <-done:
 		return r.token, r.err
-	case <-ctx.Done():
-		return gcpCachedToken{}, fmt.Errorf("no token after %v: %w", g.timeout, ctx.Err())
+	case <-timer.C:
+		return gcpCachedToken{}, fmt.Errorf("no token after %v: %w", g.timeout, context.DeadlineExceeded)
 	}
 }
 
@@ -241,6 +244,8 @@ func (g *gcpTokens) storeToken(key string, tok gcpCachedToken) {
 // hold the subject token, into the error when it doesn't parse, and a failed
 // token exchange quotes the response body. So only the kind of failure, the
 // stage it happened at, and an HTTP status and OAuth2 error code are logged.
+// The kinds that tell common setup problems apart are recognised by type or by
+// messages the Google libraries return as fixed text.
 func gcpErrorAttrs(err error) []any {
 	var attrs []any
 	var stage *gcpStageError
@@ -250,6 +255,8 @@ func gcpErrorAttrs(err error) []any {
 
 	var retrieve *oauth2.RetrieveError
 	var netErr net.Error
+	var notDefined metadata.NotDefinedError
+	var metadataErr *metadata.Error
 	switch {
 	case errors.Is(err, errGCPEmptyToken):
 		attrs = append(attrs, "error_kind", "empty_token")
@@ -257,6 +264,16 @@ func gcpErrorAttrs(err error) []any {
 		attrs = append(attrs, "error_kind", "expired_token")
 	case errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()):
 		attrs = append(attrs, "error_kind", "timeout")
+	case errors.Is(err, fs.ErrNotExist):
+		attrs = append(attrs, "error_kind", "credentials_file_missing")
+	case strings.Contains(err.Error(), "google: could not find default credentials"):
+		attrs = append(attrs, "error_kind", "no_credentials")
+	case strings.Contains(err.Error(), "can't get a token from the metadata service; not running on GCE"):
+		attrs = append(attrs, "error_kind", "metadata_unavailable")
+	case errors.As(err, &notDefined):
+		attrs = append(attrs, "error_kind", "metadata_not_defined")
+	case errors.As(err, &metadataErr):
+		attrs = append(attrs, "error_kind", "metadata", "http_status", metadataErr.Code)
 	case errors.As(err, &retrieve):
 		attrs = append(attrs, "error_kind", "http")
 		if retrieve.Response != nil {
@@ -289,14 +306,62 @@ func gcpScopeKey(scopes []string) string {
 	return strings.Join(slices.Compact(sorted), " ")
 }
 
-func fetchGCPToken(ctx context.Context, scopes []string) (*oauth2.Token, error) {
-	creds, err := google.FindDefaultCredentials(ctx, scopes...)
+// gcpCredentials looks up Application Default Credentials once per set of
+// scopes and reuses their token source, which caches its token and refreshes
+// it when it expires. A failed lookup is not kept, so the next fetch tries
+// again.
+type gcpCredentials struct {
+	mu      sync.Mutex
+	sources map[string]oauth2.TokenSource
+
+	// find looks up the credentials. Overridable in tests.
+	find func(ctx context.Context, scopes ...string) (*google.Credentials, error)
+}
+
+func newGCPCredentials() *gcpCredentials {
+	return &gcpCredentials{sources: make(map[string]oauth2.TokenSource), find: google.FindDefaultCredentials}
+}
+
+func (c *gcpCredentials) token(scopes []string) (*oauth2.Token, error) {
+	src, err := c.source(scopes)
 	if err != nil {
 		return nil, &gcpStageError{stage: "finding Application Default Credentials", err: err}
 	}
-	t, err := creds.TokenSource.Token()
+	t, err := src.Token()
 	if err != nil {
 		return nil, &gcpStageError{stage: "getting a token from the credentials", err: err}
 	}
 	return t, nil
+}
+
+func (c *gcpCredentials) source(scopes []string) (oauth2.TokenSource, error) {
+	key := gcpScopeKey(scopes)
+	c.mu.Lock()
+	src := c.sources[key]
+	c.mu.Unlock()
+	if src != nil {
+		return src, nil
+	}
+
+	// The lookup reports a missing GOOGLE_APPLICATION_CREDENTIALS file
+	// without wrapping the error, so it is checked here to log it as such.
+	if name := os.Getenv("GOOGLE_APPLICATION_CREDENTIALS"); name != "" {
+		if _, err := os.Stat(name); errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("GOOGLE_APPLICATION_CREDENTIALS names a file that does not exist: %w", err)
+		}
+	}
+	// The token source keeps this context for every later fetch, so it must
+	// not be one that gets cancelled.
+	creds, err := c.find(context.Background(), scopes...)
+	if err != nil {
+		return nil, err
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if existing := c.sources[key]; existing != nil {
+		return existing, nil
+	}
+	c.sources[key] = creds.TokenSource
+	return creds.TokenSource, nil
 }

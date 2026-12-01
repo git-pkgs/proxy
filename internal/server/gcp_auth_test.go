@@ -18,7 +18,9 @@ import (
 	"testing"
 	"time"
 
+	"cloud.google.com/go/compute/metadata"
 	"golang.org/x/oauth2"
+	"golang.org/x/oauth2/google"
 
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/httpclient"
@@ -35,7 +37,7 @@ func gcpToken(value string, lifetime time.Duration) *oauth2.Token {
 func TestGCPTokensCachesUntilExpiry(t *testing.T) {
 	g := testGCPTokens()
 	calls := 0
-	g.getToken = func(_ context.Context, scopes []string) (*oauth2.Token, error) {
+	g.getToken = func(scopes []string) (*oauth2.Token, error) {
 		calls++
 		if !slices.Equal(scopes, []string{gcpDefaultScope}) {
 			t.Errorf("scopes = %q, want [%s]", scopes, gcpDefaultScope)
@@ -61,7 +63,7 @@ func TestGCPTokensCachesUntilExpiry(t *testing.T) {
 func TestGCPTokensKeepAShortLivedTokenForAFewSeconds(t *testing.T) {
 	g := testGCPTokens()
 	calls := 0
-	g.getToken = func(_ context.Context, _ []string) (*oauth2.Token, error) {
+	g.getToken = func(_ []string) (*oauth2.Token, error) {
 		calls++
 		return gcpToken("ya29.short", time.Minute), nil
 	}
@@ -76,7 +78,7 @@ func TestGCPTokensKeepAShortLivedTokenForAFewSeconds(t *testing.T) {
 		t.Errorf("refresh due in %v, want between 5s and %v", until, gcpTokenMinRefresh)
 	}
 
-	g.getToken = func(_ context.Context, _ []string) (*oauth2.Token, error) {
+	g.getToken = func(_ []string) (*oauth2.Token, error) {
 		calls++
 		return gcpToken("ya29.tiny", 4*time.Second), nil
 	}
@@ -92,7 +94,7 @@ func TestGCPTokensKeepAShortLivedTokenForAFewSeconds(t *testing.T) {
 
 func TestGCPTokensTreatAnExpiredTokenAsAFailure(t *testing.T) {
 	g := testGCPTokens()
-	g.getToken = func(_ context.Context, _ []string) (*oauth2.Token, error) {
+	g.getToken = func(_ []string) (*oauth2.Token, error) {
 		return gcpToken("ya29.expired", -time.Second), nil
 	}
 
@@ -118,7 +120,7 @@ func TestGCPTokensServeAValidTokenWhileRefreshing(t *testing.T) {
 	})
 	var calls atomic.Int32
 	release := make(chan struct{})
-	g.getToken = func(_ context.Context, _ []string) (*oauth2.Token, error) {
+	g.getToken = func(_ []string) (*oauth2.Token, error) {
 		calls.Add(1)
 		<-release
 		return gcpToken("ya29.new", time.Hour), nil
@@ -163,7 +165,7 @@ func TestGCPTokensKeepATokenThatArrivesAfterTheTimeout(t *testing.T) {
 	g.timeout = 50 * time.Millisecond
 	var calls atomic.Int32
 	release := make(chan struct{})
-	g.getToken = func(_ context.Context, _ []string) (*oauth2.Token, error) {
+	g.getToken = func(_ []string) (*oauth2.Token, error) {
 		calls.Add(1)
 		<-release
 		return gcpToken("ya29.late", time.Hour), nil
@@ -204,7 +206,7 @@ func TestGCPTokensKeepTheLongerLivedToken(t *testing.T) {
 
 func TestGCPTokensAssumeAnHourWithoutExpiry(t *testing.T) {
 	g := testGCPTokens()
-	g.getToken = func(_ context.Context, _ []string) (*oauth2.Token, error) {
+	g.getToken = func(_ []string) (*oauth2.Token, error) {
 		return &oauth2.Token{AccessToken: "ya29.noexpiry"}, nil
 	}
 
@@ -220,7 +222,7 @@ func TestGCPTokensAssumeAnHourWithoutExpiry(t *testing.T) {
 
 func TestGCPTokensBasicWithUsername(t *testing.T) {
 	g := testGCPTokens()
-	g.getToken = func(_ context.Context, _ []string) (*oauth2.Token, error) {
+	g.getToken = func(_ []string) (*oauth2.Token, error) {
 		return gcpToken("ya29.secret", time.Hour), nil
 	}
 
@@ -240,7 +242,7 @@ func TestGCPTokensUsesValidCachedTokenWhenRefreshFails(t *testing.T) {
 		refreshAt: time.Now().Add(-time.Minute),
 		expiresAt: time.Now().Add(time.Minute),
 	})
-	g.getToken = func(_ context.Context, _ []string) (*oauth2.Token, error) {
+	g.getToken = func(_ []string) (*oauth2.Token, error) {
 		calls.Add(1)
 		return nil, errors.New("metadata server unavailable")
 	}
@@ -275,7 +277,7 @@ func TestGCPTokensRejectsExpiredCachedTokenWhenRefreshFails(t *testing.T) {
 		refreshAt: time.Now().Add(-2 * time.Minute),
 		expiresAt: time.Now().Add(-time.Minute),
 	}
-	g.getToken = func(_ context.Context, _ []string) (*oauth2.Token, error) {
+	g.getToken = func(_ []string) (*oauth2.Token, error) {
 		calls++
 		return nil, errors.New("metadata server unavailable")
 	}
@@ -295,7 +297,7 @@ func TestGCPTokensStopWaitingForATokenSourceThatIgnoresTheTimeout(t *testing.T) 
 	g.timeout = 50 * time.Millisecond
 	release := make(chan struct{})
 	defer close(release)
-	g.getToken = func(_ context.Context, _ []string) (*oauth2.Token, error) {
+	g.getToken = func(_ []string) (*oauth2.Token, error) {
 		// The metadata server token source doesn't take a context.
 		<-release
 		return gcpToken("ya29.late", time.Hour), nil
@@ -318,7 +320,7 @@ func TestGCPTokensStopWaitingForATokenSourceThatIgnoresTheTimeout(t *testing.T) 
 
 func TestGCPTokensRejectsEmptyToken(t *testing.T) {
 	g := testGCPTokens()
-	g.getToken = func(_ context.Context, _ []string) (*oauth2.Token, error) {
+	g.getToken = func(_ []string) (*oauth2.Token, error) {
 		return &oauth2.Token{Expiry: time.Now().Add(time.Hour)}, nil
 	}
 
@@ -334,7 +336,7 @@ func TestGCPTokensRejectsEmptyToken(t *testing.T) {
 func TestGCPTokensPerScopes(t *testing.T) {
 	g := testGCPTokens()
 	seen := map[string]int{}
-	g.getToken = func(_ context.Context, scopes []string) (*oauth2.Token, error) {
+	g.getToken = func(scopes []string) (*oauth2.Token, error) {
 		key := gcpScopeKey(scopes)
 		seen[key]++
 		return gcpToken(key, time.Hour), nil
@@ -367,7 +369,7 @@ func TestGCPTokensConcurrentMissesShareOneFetch(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
 	var startedOnce sync.Once
-	g.getToken = func(_ context.Context, _ []string) (*oauth2.Token, error) {
+	g.getToken = func(_ []string) (*oauth2.Token, error) {
 		calls.Add(1)
 		startedOnce.Do(func() { close(started) })
 		<-release
@@ -400,7 +402,7 @@ func TestGCPTokensConcurrentMissesShareOneFetch(t *testing.T) {
 func TestGCPTokensBacksOffAfterError(t *testing.T) {
 	g := testGCPTokens()
 	calls := 0
-	g.getToken = func(_ context.Context, _ []string) (*oauth2.Token, error) {
+	g.getToken = func(_ []string) (*oauth2.Token, error) {
 		calls++
 		return nil, errors.New("could not find default credentials")
 	}
@@ -459,7 +461,7 @@ func TestGCPTokensLogsNoCredentialMaterialOnError(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var buf bytes.Buffer
 			g := newGCPTokens(slog.New(slog.NewTextHandler(&buf, nil)))
-			g.getToken = func(_ context.Context, _ []string) (*oauth2.Token, error) {
+			g.getToken = func(_ []string) (*oauth2.Token, error) {
 				return nil, tc.err
 			}
 
@@ -482,20 +484,109 @@ func TestGCPTokensLogsNoCredentialMaterialOnError(t *testing.T) {
 func TestFetchGCPTokenWithoutCredentials(t *testing.T) {
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(t.TempDir(), "missing.json"))
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_, err := fetchGCPToken(ctx, []string{gcpDefaultScope})
+	_, err := newGCPCredentials().token([]string{gcpDefaultScope})
 	if err == nil {
-		t.Fatal("fetchGCPToken() error = nil, want an error for a missing credentials file")
+		t.Fatal("token() error = nil, want an error for a missing credentials file")
 	}
-	if attrs := fmt.Sprint(gcpErrorAttrs(err)); !strings.Contains(attrs, "finding Application Default Credentials") {
-		t.Errorf("gcpErrorAttrs() = %s, want the credentials lookup stage", attrs)
+	attrs := fmt.Sprint(gcpErrorAttrs(err))
+	for _, want := range []string{"finding Application Default Credentials", "credentials_file_missing"} {
+		if !strings.Contains(attrs, want) {
+			t.Errorf("gcpErrorAttrs() = %s, want it to contain %q", attrs, want)
+		}
+	}
+}
+
+func TestGCPErrorAttrsNameCommonFailures(t *testing.T) {
+	const secret = "metadata-body-secret"
+	for _, tc := range []struct {
+		name string
+		err  error
+		want []string
+	}{
+		{
+			name: "no credentials",
+			err:  &gcpStageError{stage: "finding Application Default Credentials", err: errors.New("google: could not find default credentials. See https://cloud.google.com/docs/authentication/external/set-up-adc for more information")},
+			want: []string{"error_kind=no_credentials"},
+		},
+		{
+			name: "not on GCE",
+			err:  errors.New("oauth2/google: can't get a token from the metadata service; not running on GCE"),
+			want: []string{"error_kind=metadata_unavailable"},
+		},
+		{
+			name: "metadata not defined",
+			err:  metadata.NotDefinedError("instance/service-accounts/default/token"),
+			want: []string{"error_kind=metadata_not_defined"},
+		},
+		{
+			name: "metadata status",
+			err:  &metadata.Error{Code: http.StatusServiceUnavailable, Message: secret},
+			want: []string{"error_kind=metadata", "http_status=503"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			attrs := fmt.Sprint(gcpErrorAttrsPairs(gcpErrorAttrs(tc.err)))
+			for _, want := range tc.want {
+				if !strings.Contains(attrs, want) {
+					t.Errorf("gcpErrorAttrs() = %s, want it to contain %q", attrs, want)
+				}
+			}
+			if strings.Contains(attrs, secret) {
+				t.Errorf("gcpErrorAttrs() = %s leaks the error message", attrs)
+			}
+		})
+	}
+}
+
+// gcpErrorAttrsPairs joins slog key-value pairs as key=value.
+func gcpErrorAttrsPairs(attrs []any) []string {
+	var pairs []string
+	for i := 0; i+1 < len(attrs); i += 2 {
+		pairs = append(pairs, fmt.Sprintf("%v=%v", attrs[i], attrs[i+1]))
+	}
+	return pairs
+}
+
+// Credentials are looked up once per set of scopes and their token source,
+// which caches the token itself, is reused. A failed lookup is retried.
+func TestGCPCredentialsReuseTheTokenSource(t *testing.T) {
+	c := newGCPCredentials()
+	finds := map[string]int{}
+	fail := true
+	c.find = func(ctx context.Context, scopes ...string) (*google.Credentials, error) {
+		if ctx.Err() != nil {
+			t.Error("credentials were found with a cancelled context, which their token source keeps")
+		}
+		key := gcpScopeKey(scopes)
+		finds[key]++
+		if fail {
+			return nil, errors.New("google: could not find default credentials")
+		}
+		return &google.Credentials{TokenSource: oauth2.StaticTokenSource(gcpToken("ya29."+key, time.Hour))}, nil
+	}
+
+	if _, err := c.token([]string{gcpDefaultScope}); err == nil {
+		t.Fatal("token() error = nil, want the lookup error")
+	}
+	fail = false
+	for range 3 {
+		tok, err := c.token([]string{gcpDefaultScope})
+		if err != nil || tok.AccessToken != "ya29."+gcpDefaultScope {
+			t.Fatalf("token() = %v, %v", tok, err)
+		}
+	}
+	readOnly := "https://www.googleapis.com/auth/cloud-platform.read-only"
+	if tok, err := c.token([]string{readOnly}); err != nil || tok.AccessToken != "ya29."+readOnly {
+		t.Fatalf("read-only token() = %v, %v", tok, err)
+	}
+	if finds[gcpDefaultScope] != 2 || finds[readOnly] != 1 {
+		t.Fatalf("lookups = %v, want two for the default scope (one failed) and one for read-only", finds)
 	}
 }
 
 func TestAuthForURLRoutesGCPType(t *testing.T) {
 	g := testGCPTokens()
-	g.getToken = func(_ context.Context, scopes []string) (*oauth2.Token, error) {
+	g.getToken = func(scopes []string) (*oauth2.Token, error) {
 		if !slices.Equal(scopes, []string{"https://www.googleapis.com/auth/cloud-platform.read-only"}) {
 			t.Errorf("scopes = %q, want the configured scope", scopes)
 		}
@@ -539,7 +630,7 @@ func TestAuthForURLRoutesGCPType(t *testing.T) {
 func TestAuthForURLExpandsGCPUsername(t *testing.T) {
 	t.Setenv("GCP_AUTH_USER", "oauth2accesstoken")
 	g := testGCPTokens()
-	g.getToken = func(_ context.Context, _ []string) (*oauth2.Token, error) {
+	g.getToken = func(_ []string) (*oauth2.Token, error) {
 		return gcpToken("ya29.secret", time.Hour), nil
 	}
 	s := &Server{
@@ -566,7 +657,7 @@ func TestAuthForURLExpandsGCPUsername(t *testing.T) {
 
 func TestGCPTokenIsNotSentToRedirectTarget(t *testing.T) {
 	g := testGCPTokens()
-	g.getToken = func(_ context.Context, _ []string) (*oauth2.Token, error) {
+	g.getToken = func(_ []string) (*oauth2.Token, error) {
 		return gcpToken("ya29.secret", time.Hour), nil
 	}
 
@@ -612,7 +703,7 @@ func TestGCPTokenIsNotSentToRedirectTarget(t *testing.T) {
 func TestGCPAuthFailureReturnsUpstreamChallenge(t *testing.T) {
 	g := testGCPTokens()
 	var tokenRequests atomic.Int32
-	g.getToken = func(_ context.Context, _ []string) (*oauth2.Token, error) {
+	g.getToken = func(_ []string) (*oauth2.Token, error) {
 		tokenRequests.Add(1)
 		return nil, errors.New("could not find default credentials")
 	}
