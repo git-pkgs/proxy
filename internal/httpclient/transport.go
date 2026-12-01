@@ -47,7 +47,7 @@ type Transport struct {
 	base         http.RoundTripper
 	authForURL   AuthFunc
 	credentialID CredentialIdentityFunc
-	retryWait  func(context.Context, time.Duration) error
+	retryWait    func(context.Context, time.Duration) error
 
 	mu         sync.Mutex
 	tokens     map[string]cachedToken

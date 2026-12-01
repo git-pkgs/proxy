@@ -760,8 +760,8 @@ func TestAuthIdentityForURLIgnoresTokenRotation(t *testing.T) {
 				"https://europe-west3-docker.pkg.dev":            {Type: "gcp", Scopes: []string{gcpDefaultScope}},
 				"https://europe-west3-python.pkg.dev/my-project": {Type: "gcp", Username: "oauth2accesstoken"},
 				"https://europe-west3-go.pkg.dev/my-project":     {Type: "gcp", Scopes: []string{readOnly}},
-				"https://ghcr.io":                                {Type: "bearer", Token: "ghcr-token"},
-				"https://ghcr.example.com":                       {Type: "bearer", Token: "ghcr-token"},
+				"https://ghcr.io":          {Type: "bearer", Token: "ghcr-token"},
+				"https://ghcr.example.com": {Type: "bearer", Token: "ghcr-token"},
 			},
 		}},
 	}

@@ -5,8 +5,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"log/slog"
 	"io/fs"
+	"log/slog"
 	"net"
 	"os"
 	"slices"
@@ -36,6 +36,10 @@ const (
 	// skew is kept before it is refreshed, so such a token isn't fetched
 	// again for every request.
 	gcpTokenMinRefresh = 10 * time.Second
+
+	// gcpTokenMinRefreshShare is the share of a short-lived token's
+	// remaining lifetime it is kept for at least, as a divisor: a half.
+	gcpTokenMinRefreshShare = 2
 )
 
 var (
@@ -180,7 +184,7 @@ func newGCPCachedToken(t *oauth2.Token, now time.Time) (gcpCachedToken, error) {
 		return gcpCachedToken{}, errGCPExpiredToken
 	}
 	refreshAt := expiresAt.Add(-gcpTokenSkew)
-	if floor := now.Add(min(expiresAt.Sub(now)/2, gcpTokenMinRefresh)); refreshAt.Before(floor) {
+	if floor := now.Add(min(expiresAt.Sub(now)/gcpTokenMinRefreshShare, gcpTokenMinRefresh)); refreshAt.Before(floor) {
 		refreshAt = floor
 	}
 	return gcpCachedToken{value: t.AccessToken, refreshAt: refreshAt, expiresAt: expiresAt}, nil
@@ -311,36 +315,36 @@ func gcpScopeKey(scopes []string) string {
 // it when it expires. A failed lookup is not kept, so the next fetch tries
 // again.
 type gcpCredentials struct {
-	mu      sync.Mutex
-	sources map[string]oauth2.TokenSource
+	mu    sync.Mutex
+	found map[string]*google.Credentials
 
 	// find looks up the credentials. Overridable in tests.
 	find func(ctx context.Context, scopes ...string) (*google.Credentials, error)
 }
 
 func newGCPCredentials() *gcpCredentials {
-	return &gcpCredentials{sources: make(map[string]oauth2.TokenSource), find: google.FindDefaultCredentials}
+	return &gcpCredentials{found: make(map[string]*google.Credentials), find: google.FindDefaultCredentials}
 }
 
 func (c *gcpCredentials) token(scopes []string) (*oauth2.Token, error) {
-	src, err := c.source(scopes)
+	creds, err := c.credentials(scopes)
 	if err != nil {
 		return nil, &gcpStageError{stage: "finding Application Default Credentials", err: err}
 	}
-	t, err := src.Token()
+	t, err := creds.TokenSource.Token()
 	if err != nil {
 		return nil, &gcpStageError{stage: "getting a token from the credentials", err: err}
 	}
 	return t, nil
 }
 
-func (c *gcpCredentials) source(scopes []string) (oauth2.TokenSource, error) {
+func (c *gcpCredentials) credentials(scopes []string) (*google.Credentials, error) {
 	key := gcpScopeKey(scopes)
 	c.mu.Lock()
-	src := c.sources[key]
+	cached := c.found[key]
 	c.mu.Unlock()
-	if src != nil {
-		return src, nil
+	if cached != nil {
+		return cached, nil
 	}
 
 	// The lookup reports a missing GOOGLE_APPLICATION_CREDENTIALS file
@@ -359,9 +363,9 @@ func (c *gcpCredentials) source(scopes []string) (oauth2.TokenSource, error) {
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if existing := c.sources[key]; existing != nil {
+	if existing := c.found[key]; existing != nil {
 		return existing, nil
 	}
-	c.sources[key] = creds.TokenSource
-	return creds.TokenSource, nil
+	c.found[key] = creds
+	return creds, nil
 }
