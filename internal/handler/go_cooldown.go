@@ -116,25 +116,44 @@ func (h *GoHandler) storePublishTime(module, version string, published time.Time
 
 // checkCooldown answers a request for an exact version in cooldown, or whose
 // time couldn't be read, and reports whether it did.
-func (h *GoHandler) checkCooldown(w http.ResponseWriter, r *http.Request, escapedModule, module, version string) bool {
+//
+// A version whose .info upstream doesn't have has no time, but isn't refused
+// here: a version upstream doesn't know gets its 404, after which the go
+// command tries the next GOPROXY entry. heldIfFound reports that
+// unknown_publish_time holds such a version, so the file is to be refused
+// once upstream is found to have it: the go command fetches the .mod and
+// .zip of a version go.sum pins without reading its .info.
+func (h *GoHandler) checkCooldown(w http.ResponseWriter, r *http.Request, escapedModule, module, version string) (handled, heldIfFound bool) {
 	if !h.cooldownEnabled() {
-		return false
+		return false, false
 	}
 	published, listed, err := h.publishTime(r.Context(), escapedModule, module, version)
 	if err != nil {
 		h.proxy.Logger.Warn("cooldown: could not read go version time",
 			"module", module, "version", version, "error", err)
 		http.Error(w, "failed to check cooldown", http.StatusBadGateway)
-		return true
+		return true, false
 	}
-	// A version upstream doesn't know is not one in cooldown: the request
-	// goes on and gets upstream's 404, after which the go command tries
-	// the next GOPROXY entry.
-	if listed && !h.allowedAt(module, published) {
+	allowed := h.allowedAt(module, published)
+	if !listed {
+		return false, !allowed
+	}
+	if !allowed {
 		h.refuseCooldown(w, module, version)
-		return true
+		return true, false
 	}
-	return false
+	return false, false
+}
+
+// refuseModIfFound answers a request for the .mod of a version
+// unknown_publish_time holds and whose .info upstream doesn't have: with
+// 403 when upstream has the .mod, and otherwise with upstream's answer.
+func (h *GoHandler) refuseModIfFound(w http.ResponseWriter, r *http.Request, escapedModule, module, version, rest string) {
+	if _, err := h.fetchGoMetadata(r.Context(), escapedModule, module, "@v/"+rest); err != nil {
+		h.writeGoMetadataError(w, err)
+		return
+	}
+	h.refuseCooldown(w, module, version)
 }
 
 func (h *GoHandler) refuseCooldown(w http.ResponseWriter, module, version string) {

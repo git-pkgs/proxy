@@ -207,6 +207,7 @@ func TestMavenUnknownPublishTime(t *testing.T) {
 			// 1.7 has files but no .pom, so no time either.
 			u.times["1.7"] = u.times["1.5"]
 			u.pomStatus["1.7"] = http.StatusNotFound
+			u.undated["1.7"] = true
 			h, proxy := newMavenCooldownHandler(t, u)
 			proxy.Cooldown = tc.policy
 			proxy.HoldUnknownPublishTime = tc.hold
@@ -225,8 +226,9 @@ func TestMavenUnknownPublishTime(t *testing.T) {
 			}
 
 			// The .pom is checked once downloaded, the .jar before, and
-			// the .jar of a version without a .pom once downloaded.
-			for _, file := range []string{"1.5/lib-1.5.pom", "1.5/lib-1.5.jar", "1.6/lib-1.6.jar", "1.7/lib-1.7.jar"} {
+			// the .jar and Gradle .module of a version without a .pom
+			// once downloaded.
+			for _, file := range []string{"1.5/lib-1.5.pom", "1.5/lib-1.5.jar", "1.6/lib-1.6.jar", "1.7/lib-1.7.jar", "1.7/lib-1.7.module"} {
 				wantStatus(t, getMaven(h, mavenTestDir+file), tc.status, "")
 			}
 			// A version the upstream doesn't have isn't one in cooldown:
@@ -238,7 +240,8 @@ func TestMavenUnknownPublishTime(t *testing.T) {
 }
 
 // newUnknownTimeGoUpstream serves example.com/mod with v1.0.0, committed
-// long ago, and v1.1.0, whose .info has no Time.
+// long ago, v1.1.0, whose .info has no Time, and v1.2.0, which isn't listed
+// and whose .info is missing, though its .mod and .zip are there.
 func newUnknownTimeGoUpstream(t *testing.T) *httptest.Server {
 	t.Helper()
 	old := time.Now().Add(-30 * 24 * time.Hour).UTC().Format(time.RFC3339)
@@ -250,8 +253,10 @@ func newUnknownTimeGoUpstream(t *testing.T) *httptest.Server {
 			_, _ = io.WriteString(w, `{"Version":"v1.1.0"}`)
 		case "/example.com/mod/@v/v1.0.0.info":
 			_, _ = fmt.Fprintf(w, `{"Version":"v1.0.0","Time":%q}`, old)
-		case "/example.com/mod/@v/v1.0.0.mod", "/example.com/mod/@v/v1.1.0.mod":
+		case "/example.com/mod/@v/v1.0.0.mod", "/example.com/mod/@v/v1.1.0.mod", "/example.com/mod/@v/v1.2.0.mod":
 			_, _ = io.WriteString(w, "module example.com/mod\n")
+		case "/example.com/mod/@v/v1.0.0.zip", "/example.com/mod/@v/v1.1.0.zip", "/example.com/mod/@v/v1.2.0.zip":
+			_, _ = io.WriteString(w, "zip bytes")
 		default:
 			http.NotFound(w, r)
 		}
@@ -264,7 +269,7 @@ func TestGoUnknownPublishTime(t *testing.T) {
 	for _, tc := range unknownTimeCases("pkg:golang/example.com/mod", http.StatusForbidden) {
 		t.Run(tc.name, func(t *testing.T) {
 			upstream := newUnknownTimeGoUpstream(t)
-			proxy, _, _, _ := setupTestProxy(t)
+			proxy := newUnknownTimeGoProxy(t, upstream)
 			proxy.Cooldown = tc.policy
 			proxy.HoldUnknownPublishTime = tc.hold
 			h := NewGoHandlerWithUpstream(proxy, "http://localhost:8080", upstream.URL).Routes()
@@ -289,13 +294,49 @@ func TestGoUnknownPublishTime(t *testing.T) {
 				t.Errorf("@latest = %s, want %s", latest.Body, wantVersion)
 			}
 
-			for _, p := range []string{"/example.com/mod/@v/v1.1.0.info", "/example.com/mod/@v/v1.1.0.mod"} {
+			for _, p := range []string{"/example.com/mod/@v/v1.1.0.info", "/example.com/mod/@v/v1.1.0.mod", "/example.com/mod/@v/v1.1.0.zip"} {
+				wantStatus(t, goGet(h, p), tc.status, "")
+			}
+			// The go command fetches the .mod and .zip of a version
+			// go.sum pins without its .info, so a version whose .info is
+			// missing is held once the upstream is found to have the file.
+			for _, p := range []string{"/example.com/mod/@v/v1.2.0.mod", "/example.com/mod/@v/v1.2.0.zip"} {
 				wantStatus(t, goGet(h, p), tc.status, "")
 			}
 			// A version the upstream doesn't know gets its 404, not 403.
-			wantStatus(t, goGet(h, "/example.com/mod/@v/v9.9.9.mod"), http.StatusNotFound, "")
+			for _, p := range []string{"/example.com/mod/@v/v9.9.9.mod", "/example.com/mod/@v/v9.9.9.zip"} {
+				wantStatus(t, goGet(h, p), http.StatusNotFound, "")
+			}
 		})
 	}
+}
+
+// TestGoUnknownPublishTimeCached checks that hold refuses a version without
+// a time whose zip was cached before hold was set.
+func TestGoUnknownPublishTimeCached(t *testing.T) {
+	upstream := newUnknownTimeGoUpstream(t)
+	proxy := newUnknownTimeGoProxy(t, upstream)
+	proxy.Cooldown = &cooldown.Config{Default: "7d"}
+	h := NewGoHandlerWithUpstream(proxy, "http://localhost:8080", upstream.URL).Routes()
+	for _, v := range []string{"v1.1.0", "v1.2.0"} {
+		wantStatus(t, goGet(h, "/example.com/mod/@v/"+v+".zip"), http.StatusOK, "")
+	}
+
+	proxy.HoldUnknownPublishTime = true
+	for _, v := range []string{"v1.1.0", "v1.2.0"} {
+		wantStatus(t, goGet(h, "/example.com/mod/@v/"+v+".zip"), http.StatusForbidden, "")
+	}
+}
+
+// newUnknownTimeGoProxy returns a test proxy that fetches zips from
+// upstream.
+func newUnknownTimeGoProxy(t *testing.T, upstream *httptest.Server) *Proxy {
+	t.Helper()
+	proxy, _, _, _ := setupTestProxy(t)
+	fetcher := fetch.NewFetcher(fetch.WithHTTPClient(upstream.Client()), fetch.WithMaxRetries(0))
+	proxy.Fetcher = fetcher
+	t.Cleanup(func() { _ = fetcher.Close() })
+	return proxy
 }
 
 // TestUnknownPublishTimeOnlyCoveredEcosystems checks that hold leaves the

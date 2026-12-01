@@ -303,7 +303,8 @@ func (h *MavenHandler) handleDownload(w http.ResponseWriter, r *http.Request, so
 		return
 	}
 	if checkAfter {
-		if handled, _ := h.checkCooldown(w, r, source, urlPath, version); handled {
+		var handled bool
+		if handled, heldIfFound = h.checkCooldown(w, r, source, urlPath, version); handled {
 			_ = result.Reader.Close()
 			return
 		}
