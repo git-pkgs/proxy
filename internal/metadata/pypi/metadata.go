@@ -64,7 +64,9 @@ func RewriteSimpleHTML(body []byte, filteredVersions map[string]bool, o Options)
 			if len(innerMatch) < minSubmatchParts {
 				return match
 			}
-			_, version := FilenameIdentity(strings.TrimSpace(string(innerMatch[1])))
+			// The text is HTML: decode character references, as the href
+			// filter does by parsing the page.
+			_, version := FilenameIdentity(html.UnescapeString(strings.TrimSpace(string(innerMatch[1]))))
 			if filteredVersions[CanonicalVersion(version)] {
 				return nil
 			}

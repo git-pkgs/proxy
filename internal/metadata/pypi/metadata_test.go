@@ -257,3 +257,15 @@ func TestSimpleFiltersLeaveOutUnversionedFiles(t *testing.T) {
 		t.Errorf("RewriteSimpleJSON = %s, %v; want demo.bin left out and demo-1.0.tar.gz kept", out, err)
 	}
 }
+
+// An anchor's text is HTML, so a character reference in it names the same
+// file as its decoded form and must not make the file look unversioned.
+func TestRewriteSimpleHTMLDecodesLinkText(t *testing.T) {
+	filtered := map[string]bool{UnversionedFiles: true}
+	page := `<a href="https://files.example/packages/ab/demo-1.0.tar.gz">demo&#45;1.0.tar.gz</a>
+<a href="https://files.example/packages/ef/demo.bin">demo.bin</a>`
+	out := string(RewriteSimpleHTML([]byte(page), filtered, testOptions()))
+	if strings.Contains(out, "demo.bin") || !strings.Contains(out, "demo&#45;1.0.tar.gz") {
+		t.Errorf("RewriteSimpleHTML = %s, want demo.bin left out and demo-1.0.tar.gz kept", out)
+	}
+}
