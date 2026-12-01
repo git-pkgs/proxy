@@ -10,6 +10,7 @@ import (
 
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
+	"github.com/aws/aws-sdk-go-v2/service/ecrpublic"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -35,6 +36,8 @@ type ecrTokens struct {
 	// returns the raw base64 "AWS:password" value plus its expiry. Overridable
 	// in tests.
 	getToken func(ctx context.Context, region string) (string, time.Time, error)
+
+	public *ecrTokens // ECR Public, cached apart from the regions
 }
 
 type ecrToken struct {
@@ -48,6 +51,11 @@ func newECRTokens(logger *slog.Logger) *ecrTokens {
 		logger:   logger,
 		cache:    make(map[string]ecrToken),
 		getToken: fetchECRToken,
+		public: &ecrTokens{
+			logger:   logger.With("registry", "public.ecr.aws"),
+			cache:    make(map[string]ecrToken),
+			getToken: fetchECRPublicToken,
+		},
 	}
 }
 
@@ -162,6 +170,22 @@ func ecrRegion(rawURL string) string {
 	return ""
 }
 
+// ecrPublic reports whether rawURL is on ECR Public.
+func ecrPublic(rawURL string) bool {
+	parsed, err := url.Parse(rawURL)
+	return err == nil && strings.EqualFold(parsed.Hostname(), "public.ecr.aws")
+}
+
+// publicHeader returns the ECR Public token as Bearer, or as Basic on /token/.
+func (e *ecrTokens) publicHeader(rawURL string) (name, value string) {
+	name, value = e.public.header("us-east-1") // ECR Public's only region
+	parsed, err := url.Parse(rawURL)
+	if value == "" || err != nil || strings.HasPrefix(parsed.Path, "/token/") {
+		return name, value
+	}
+	return name, "Bearer " + strings.TrimPrefix(value, "Basic ")
+}
+
 func fetchECRToken(ctx context.Context, region string) (string, time.Time, error) {
 	var opts []func(*awsconfig.LoadOptions) error
 	if region != "" {
@@ -181,6 +205,29 @@ func fetchECRToken(ctx context.Context, region string) (string, time.Time, error
 	}
 
 	data := out.AuthorizationData[0]
+	expiresAt := time.Now().Add(ecrDefaultTokenLifetime)
+	if data.ExpiresAt != nil {
+		expiresAt = *data.ExpiresAt
+	}
+	return *data.AuthorizationToken, expiresAt, nil
+}
+
+// fetchECRPublicToken gets a token from the ecr-public API.
+func fetchECRPublicToken(ctx context.Context, region string) (string, time.Time, error) {
+	cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(region))
+	if err != nil {
+		return "", time.Time{}, err
+	}
+
+	out, err := ecrpublic.NewFromConfig(cfg).GetAuthorizationToken(ctx, &ecrpublic.GetAuthorizationTokenInput{})
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	data := out.AuthorizationData
+	if data == nil || data.AuthorizationToken == nil {
+		return "", time.Time{}, nil
+	}
+
 	expiresAt := time.Now().Add(ecrDefaultTokenLifetime)
 	if data.ExpiresAt != nil {
 		expiresAt = *data.ExpiresAt

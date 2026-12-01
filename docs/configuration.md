@@ -1337,6 +1337,17 @@ upstream:
 
 AWS credentials are resolved by the SDK's default chain, which covers EKS IAM Roles for Service Accounts (IRSA), EC2/ECS instance profiles, `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` environment variables, and `~/.aws/credentials`. The IAM identity needs the `ecr:GetAuthorizationToken` action plus the usual `ecr:BatchGetImage` / `ecr:GetDownloadUrlForLayer` permissions on the target repositories. The region is inferred from private ECR IPv4, dual-stack, and FIPS hostnames. For other endpoint formats, set `region` explicitly or configure a default region for the SDK.
 
+ECR Public (`public.ecr.aws`) takes the same `type: ecr`. Its token comes from `ecr-public:GetAuthorizationToken`, which also needs `sts:GetServiceBearerToken`, and is always fetched in `us-east-1`, so `region` is ignored. Pulls from ECR Public work without credentials too; an authenticated token raises the pull rate limit. If no token can be fetched, the proxy pulls anonymously.
+
+```yaml
+upstream:
+  oci:
+    ecr-public: "https://public.ecr.aws"
+  auth:
+    "https://public.ecr.aws":
+      type: ecr
+```
+
 ### Google Cloud
 
 Google Artifact Registry, and other Google APIs served over HTTP, accept OAuth2 access tokens, which expire after an hour. The `gcp` auth type gets one from [Application Default Credentials](https://docs.cloud.google.com/docs/authentication/application-default-credentials) when a request needs it, caches it, and refreshes it shortly before expiry, so no static credential appears in the config file. A token is sent only to URLs under the entry's scope, like any other entry's credentials. Since the token works on every Google API the identity can reach, a `gcp` entry's URL must use `https`, except for `localhost` and loopback addresses; any other `http` URL fails the configuration check. This uses Artifact Registry repositories of any mode (standard, remote or virtual) as upstreams:
@@ -1382,7 +1393,6 @@ upstream:
 Application Default Credentials cover GKE Workload Identity Federation, the service account attached to a GCE instance, Cloud Run service or other Google Cloud runtime, a credentials file named by `GOOGLE_APPLICATION_CREDENTIALS` (a service account key, or a workload identity federation configuration for running outside Google Cloud), and the user credentials `gcloud auth application-default login` stores. The credentials are looked up once for each set of scopes, on the first fetch that succeeds in finding them, and reused after that, so a change to which credentials apply, such as a new `GOOGLE_APPLICATION_CREDENTIALS` file, takes a restart. Grant the identity `roles/artifactregistry.reader` on the repositories, or on the project. On GKE, the Helm chart doesn't set a service account, so the pods run as their namespace's `default` Kubernetes service account. Grant the role to that service account's principal, `principal://iam.googleapis.com/projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/PROJECT_ID.svc.id.goog/subject/ns/NAMESPACE/sa/default`, or annotate it with `iam.gke.io/gcp-service-account` to act as a Google service account that has the role.
 
 Like `ecr`, nothing is fetched at startup. A token is refreshed about four minutes before it expires; requests keep using it while the refresh runs in the background, so only a request with no unexpired token waits for a fetch. When no credentials can be found or a fetch fails or takes longer than 10 seconds, the error is logged, a request with no unexpired token goes out without credentials, so the client gets the upstream's 401, and the next attempt waits 30 seconds. A token that was fetched earlier is used until it expires, and one that arrives after the 10 seconds is still cached for the requests that follow. A token that is already expired when it arrives counts as a failed fetch.
-
 ### URL Matching
 
 Auth keys must be absolute URLs. Matching compares the scheme, host, effective port, and path-segment prefix, preventing credentials for `registry.example.com` from being sent to a lookalike host such as `registry.example.com.evil.test`. The longest matching scope wins, so you can configure different credentials for different paths:

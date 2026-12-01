@@ -518,13 +518,13 @@ func (h *PyPIHandler) rewriteJSONMetadata(body []byte) ([]byte, []string, error)
 // path without ever reading the index.
 //
 // A release whose upload time cannot be determined is allowed through, matching
-// how fetchFilteredVersions treats it. Failing to read the times is an error.
-// The time read is stored for storedCooldown, and a newer one stored
-// meanwhile decides.
+// how fetchFilteredVersions treats it. Failing to read the times is an error,
+// including when the metadata cache falls back to a stale copy on an upstream
+// error other than ErrUpstreamNotFound. The time read is stored for
+// storedCooldown, and a newer one stored meanwhile decides.
 //
 // seen, when set, is called with each JSON API document read, and with nil
-// when the JSON API has none for the package or the document is a stale
-// copy.
+// when the JSON API has none for the package.
 func (h *PyPIHandler) versionInCooldown(r *http.Request, name, version string, seen func(body []byte)) (bool, error) {
 	if !h.proxy.cooldownApplies("pypi", name) {
 		return false, nil
@@ -532,9 +532,10 @@ func (h *PyPIHandler) versionInCooldown(r *http.Request, name, version string, s
 
 	publishedAt, err := readListed(r.Context(), h.proxy, "pypi", name+"/json", h.jsonURL(name), contentTypeJSON, "",
 		func(res metadataResult) (time.Time, bool, error) {
-			if seen != nil && res.stale {
-				seen(nil)
-			} else if seen != nil {
+			if res.stale {
+				return time.Time{}, false, res.upstreamErr
+			}
+			if seen != nil {
 				seen(res.body)
 			}
 			times, err := h.parseReleaseTimes(res.body)
