@@ -215,3 +215,30 @@ func TestPyPIDownloadReadsAMissingJSONAPIOnce(t *testing.T) {
 		t.Errorf("JSON API requests = %d, want 1", got)
 	}
 }
+
+// TestPyPIDownloadIsNotCheckedAgainstAStaleDocument checks that a document
+// the metadata cache serves because the JSON API failed, which a previous
+// upstream may have sent, doesn't decide whether a file is served.
+func TestPyPIDownloadIsNotCheckedAgainstAStaleDocument(t *testing.T) {
+	for _, withCooldown := range []bool{false, true} {
+		name := "without cooldown"
+		if withCooldown {
+			name = "with cooldown"
+		}
+		t.Run(name, func(t *testing.T) {
+			handler, setJSON, _, fetcher := pypiDigestHandler(t)
+			proxy := handler.proxy
+			proxy.CacheMetadata, proxy.MetadataTTL = true, time.Nanosecond
+			if withCooldown {
+				proxy.Cooldown = &cooldown.Config{Default: "7d"}
+			}
+			setJSON(pypiDigestJSON("old upstream"))
+			if _, _, err := proxy.FetchOrCacheMetadata(t.Context(), "pypi", "demo/json", handler.jsonURL("demo")); err != nil {
+				t.Fatal(err)
+			}
+			setJSON("") // the JSON API now answers 404
+
+			wantPyPIFile(t, pypiDigestGet(t, handler.Routes(), fetcher, "new upstream"), "new upstream")
+		})
+	}
+}

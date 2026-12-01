@@ -2,6 +2,7 @@ package handler
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -351,8 +352,10 @@ func (h *PyPIHandler) jsonURL(name string) string {
 
 // declaredDigest returns the SHA-256 the JSON API lists for a file, as a
 // digest for ArtifactRequest. An empty one leaves the file unchecked: the
-// upstream has no JSON API, or has dropped the file. A cached file is
-// checked only against a document the metadata cache holds.
+// upstream has no JSON API, or has dropped the file, or its JSON API failed
+// and the metadata cache served a copy from before, which another upstream
+// may have sent. A cached file is checked only against a document the
+// metadata cache holds within its TTL.
 func (h *PyPIHandler) declaredDigest(r *http.Request, name, version, filename string) string {
 	if _, hit := h.proxy.cachedMetadataState(r.Context(), "pypi", name+"/json", nil); hit != nil {
 		return pypiDigest(hit.body, filename)
@@ -360,15 +363,15 @@ func (h *PyPIHandler) declaredDigest(r *http.Request, name, version, filename st
 	if cached, err := h.proxy.HasCachedArtifact(r.Context(), "pypi", name, version, filename); err != nil || cached {
 		return ""
 	}
-	body, _, err := h.proxy.FetchOrCacheMetadata(r.Context(), "pypi", name+"/json", h.jsonURL(name))
-	if err != nil {
-		if !errors.Is(err, ErrUpstreamNotFound) {
+	res := h.proxy.fetchMetadataDocument(r.Context(), "pypi", name+"/json", h.jsonURL(name), contentTypeJSON, nil)
+	if res.err != nil || res.stale {
+		if err := cmp.Or(res.err, res.upstreamErr); !errors.Is(err, ErrUpstreamNotFound) {
 			h.proxy.Logger.Warn("pypi: could not read the JSON API, serving the file unchecked",
 				"name", name, "filename", filename, "error", err)
 		}
 		return ""
 	}
-	return pypiDigest(body, filename)
+	return pypiDigest(res.body, filename)
 }
 
 // pypiDigest returns the SHA-256 a JSON API document lists for a file as a
@@ -520,7 +523,8 @@ func (h *PyPIHandler) rewriteJSONMetadata(body []byte) ([]byte, []string, error)
 // meanwhile decides.
 //
 // seen, when set, is called with each JSON API document read, and with nil
-// when the JSON API has none for the package.
+// when the JSON API has none for the package or the document is a stale
+// copy.
 func (h *PyPIHandler) versionInCooldown(r *http.Request, name, version string, seen func(body []byte)) (bool, error) {
 	if !h.proxy.cooldownApplies("pypi", name) {
 		return false, nil
@@ -528,7 +532,9 @@ func (h *PyPIHandler) versionInCooldown(r *http.Request, name, version string, s
 
 	publishedAt, err := readListed(r.Context(), h.proxy, "pypi", name+"/json", h.jsonURL(name), contentTypeJSON, "",
 		func(res metadataResult) (time.Time, bool, error) {
-			if seen != nil {
+			if seen != nil && res.stale {
+				seen(nil)
+			} else if seen != nil {
 				seen(res.body)
 			}
 			times, err := h.parseReleaseTimes(res.body)
