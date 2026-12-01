@@ -27,6 +27,8 @@ func TestWithCooldownCopiesProxyFields(t *testing.T) {
 	p.Denylist = &denylist.Policy{}
 	p.CacheMetadata = true
 	p.MetadataTTL = time.Hour
+	p.MetadataRefreshWait = time.Second
+	p.MetadataStaleMaxAge = 24 * time.Hour
 	p.MetadataMaxSize = 1024
 	p.MetadataStreamMaxSize = 2048
 	p.GradleReadOnly = true
@@ -47,6 +49,7 @@ func TestWithCooldownCopiesProxyFields(t *testing.T) {
 	p.detachSlots = make(chan struct{}, 1)
 	p.inFlightMeta = map[string]*inflightMetadata{"metadata": {}}
 	p.metaDetachSlots = make(chan struct{}, 1)
+	p.refreshing = map[string]*backgroundRefresh{"metadata": {}}
 	p.publishIndexes.entries = map[string]publishIndexEntry{"document": {}}
 	p.cooldownWatch.active = map[*cooldownRecorder]struct{}{{}: {}}
 
@@ -62,7 +65,7 @@ func TestWithCooldownCopiesProxyFields(t *testing.T) {
 		switch name {
 		case "Cooldown", "ShortestCooldown", "LongestCooldown", "shared":
 			continue
-		case "fetchMu", "inFlight", "detachSlots", "metaMu", "inFlightMeta", "metaDetachSlots", "publishIndexes", "cooldownWatch", "viewCooldown":
+		case "fetchMu", "inFlight", "detachSlots", "metaMu", "inFlightMeta", "metaDetachSlots", "refreshing", "refreshes", "publishIndexes", "cooldownWatch", "viewCooldown":
 			if !after.IsZero() {
 				t.Errorf("view field %s is not empty", name)
 			}

@@ -36,6 +36,7 @@ type RuntimeView struct {
 	Evictions         []LabelledCount
 	MetadataEvictions []LabelledCount
 	ChangeFeedExpired []LabelledCount
+	ServedRefreshing  []LabelledCount
 
 	Breakers     []BreakerRow
 	BreakerTrips []LabelledCount
@@ -163,6 +164,7 @@ func runtimeView(snap *metrics.Snapshot, failureDetails bool) RuntimeView {
 	v.Evictions = countRows(snap, "proxy_artifacts_evicted_total", "reason", "ecosystem")
 	v.MetadataEvictions = countRows(snap, "proxy_metadata_evicted_total", "ecosystem")
 	v.ChangeFeedExpired = countRows(snap, "proxy_metadata_expired_by_change_feed_total", "ecosystem")
+	v.ServedRefreshing = countRows(snap, "proxy_metadata_served_while_refreshing_total", "ecosystem")
 
 	v.Breakers = breakerRows(snap)
 	v.BreakerTrips = failures("proxy_circuit_breaker_trips_total", "registry")

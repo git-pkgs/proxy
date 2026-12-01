@@ -94,6 +94,14 @@ var (
 		[]string{"ecosystem"},
 	)
 
+	MetadataServedWhileRefreshing = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "proxy_metadata_served_while_refreshing_total",
+			Help: "Metadata requests answered with a cached copy past its TTL while upstream was asked in the background, by ecosystem",
+		},
+		[]string{"ecosystem"},
+	)
+
 	FetchLeaseWaits = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "proxy_fetch_lease_waits_total",
@@ -344,6 +352,7 @@ func init() {
 		ArtifactsEvicted,
 		MetadataEvicted,
 		MetadataExpiredByChangeFeed,
+		MetadataServedWhileRefreshing,
 		FetchLeaseWaits,
 		UpstreamFetchDuration,
 		UpstreamErrors,
@@ -450,6 +459,12 @@ func RecordMetadataEvicted(ecosystem string) {
 // normalized like the cache hit counter.
 func RecordMetadataExpiredByChangeFeed(ecosystem string, n int) {
 	MetadataExpiredByChangeFeed.WithLabelValues(purl.NormalizeEcosystem(ecosystem)).Add(float64(n))
+}
+
+// RecordMetadataServedWhileRefreshing normalizes ecosystem, the metadata
+// cache's, like the cache hit counter.
+func RecordMetadataServedWhileRefreshing(ecosystem string) {
+	MetadataServedWhileRefreshing.WithLabelValues(purl.NormalizeEcosystem(ecosystem)).Inc()
 }
 
 // RecordFetchLeaseWait counts a cache miss that found another instance
