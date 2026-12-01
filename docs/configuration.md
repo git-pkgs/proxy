@@ -1501,7 +1501,7 @@ cooldown:
     "pkg:npm/@example/*": "0"
 ```
 
-It applies where cooldown does, so a package or ecosystem with a cooldown of `0`, from `packages`, `package_patterns` or `ecosystems`, is served as before, whatever times it has. A cooldown profile has its own `unknown_publish_time` and doesn't inherit the global one. A held version stays held until the upstream gives its time (for Go, see below). Metadata filtered with one held back is kept no longer than the shortest cooldown configured, between a minute and a day (see [rewritten metadata cache](#rewritten-metadata-cache)), so a time the upstream starts sending is picked up within that.
+It applies where cooldown does, so a package or ecosystem with a cooldown of `0`, from `packages`, `package_patterns` or `ecosystems`, is served as before, whatever times it has. A cooldown profile has its own `unknown_publish_time` and doesn't inherit the global one. A held version stays held until the upstream gives its time (for Go, see below). Metadata filtered with one held back is kept no longer than the shortest cooldown configured, between a minute and a day (see [rewritten metadata cache](#rewritten-metadata-cache)). It is filtered again from the stored upstream document, though, so with [`cache_metadata`](#metadata-caching) a time the upstream starts sending in its metadata, such as an npm packument or the PyPI JSON API, is picked up only once that document is older than `metadata_ttl` and has been fetched again; a version can stay held for the longer of the two.
 
 What counts as a version without a publish time:
 
