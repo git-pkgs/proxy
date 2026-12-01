@@ -270,6 +270,12 @@ func TestCLIDefaultCommandServes(t *testing.T) {
 	t.Fatalf("proxy %v did not serve /health within %s\n%s", args, serveStartTimeout, output.String())
 }
 
+func TestRootIncludesCompletion(t *testing.T) {
+	if subcommand(Root(Build{}), "completion") == nil {
+		t.Fatal("Root() has no completion command, so no man page is generated for it")
+	}
+}
+
 func TestPrepareArgs(t *testing.T) {
 	tests := []struct {
 		args, want []string

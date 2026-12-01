@@ -64,6 +64,8 @@ func Root(build Build) *cobra.Command {
 		newMirrorCmd(),
 		newHostedCmd(os.Getenv, os.Stdout, &http.Client{Timeout: hostedClientTimeout}),
 	)
+	// Registered here so the man page generator sees it too.
+	root.InitDefaultCompletionCmd()
 	return root
 }
 
@@ -71,7 +73,6 @@ func Root(build Build) *cobra.Command {
 // parses. It follows command words the way cobra does, so the value after a
 // flag of the selected command is copied through untouched.
 func prepareArgs(root *cobra.Command, args []string) []string {
-	root.InitDefaultCompletionCmd()
 	cmd, descend := root, true
 
 	out := make([]string, 0, len(args))
