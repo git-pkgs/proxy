@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"errors"
@@ -151,8 +151,7 @@ func TestMirrorHelperProcess(*testing.T) {
 	if args == "" {
 		return
 	}
-	os.Args = append([]string{"proxy", "mirror"}, strings.Split(args, "\n")...)
-	main()
+	runMain(append([]string{"mirror"}, strings.Split(args, "\n")...)...)
 }
 
 func TestMirrorExitCode(t *testing.T) {
@@ -208,13 +207,12 @@ func TestMirrorFailureProcess(*testing.T) {
 		return
 	}
 	dir := os.Getenv("PROXY_TEST_MIRROR_DIR")
-	os.Args = []string{
-		"proxy", "mirror",
-		"--storage-url", "file://" + filepath.Join(dir, "store"),
+	runMain(
+		"mirror",
+		"--storage-url", "file://"+filepath.Join(dir, "store"),
 		"--database-path", filepath.Join(dir, "cache.db"),
 		"pkg:bogus/foo@1.0.0",
-	}
-	main()
+	)
 }
 
 func TestCommandMirrorRefusesDisabledEcosystems(t *testing.T) {
