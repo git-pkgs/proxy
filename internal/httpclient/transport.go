@@ -203,7 +203,8 @@ var knownTokenServices = map[string]string{
 // registry at registry: both on the same scheme, host and port, or a known
 // pair of registry and token service hosts.
 func sameTokenService(registry, realm *url.URL) bool {
-	if strings.EqualFold(registry.Scheme, realm.Scheme) && strings.EqualFold(registry.Host, realm.Host) {
+	if strings.EqualFold(registry.Scheme, realm.Scheme) && strings.EqualFold(registry.Hostname(), realm.Hostname()) &&
+		effectivePort(registry) == effectivePort(realm) {
 		return true
 	}
 	if registry.Scheme != "https" || realm.Scheme != "https" || registry.Port() != "" || realm.Port() != "" {
@@ -211,6 +212,14 @@ func sameTokenService(registry, realm *url.URL) bool {
 	}
 	want, ok := knownTokenServices[strings.ToLower(registry.Hostname())]
 	return ok && strings.EqualFold(realm.Hostname(), want)
+}
+
+// effectivePort is u's port, or its scheme's default: "https://x" is "x:443".
+func effectivePort(u *url.URL) string {
+	if port := u.Port(); port != "" {
+		return port
+	}
+	return map[string]string{"https": "443", "http": "80"}[strings.ToLower(u.Scheme)]
 }
 
 func (t *Transport) applyAuthentication(req *http.Request, hasExplicitAuthorization bool) {
