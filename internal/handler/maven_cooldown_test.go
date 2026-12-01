@@ -286,7 +286,6 @@ func TestMavenCooldownRefusesFiles(t *testing.T) {
 
 // TestMavenCooldownSingleDigitDay checks a Last-Modified without a leading
 // zero on the day, as plugins.gradle.org sends it: "Tue, 8 Apr 2025".
-// http.ParseTime rejects it, which let the version through as undated.
 func TestMavenCooldownSingleDigitDay(t *testing.T) {
 	// The .jar reads the time with a HEAD, the .pom from its own download.
 	for file, heads := range map[string]int{"lib-1.0.jar": 1, "lib-1.0.pom": 0} {
