@@ -28,6 +28,16 @@ const (
 	// minutes before it expires, so a longer skew could ask it again on every
 	// request in that window and get the same token back.
 	gcpTokenSkew = 225 * time.Second
+
+	// gcpTokenMinRefresh is the longest a token that expires sooner than the
+	// skew is kept before it is refreshed, so such a token isn't fetched
+	// again for every request.
+	gcpTokenMinRefresh = 10 * time.Second
+)
+
+var (
+	errGCPEmptyToken   = errors.New("empty access token")
+	errGCPExpiredToken = errors.New("access token already expired")
 )
 
 // gcpTokens caches Google OAuth2 access tokens per set of scopes and refreshes
@@ -68,26 +78,12 @@ func newGCPTokens(logger *slog.Logger) *gcpTokens {
 
 // header returns an Authorization header carrying an access token for scopes
 // (the cloud-platform scope when empty), as Bearer or, when username is set,
-// as Basic with the token as the password. Concurrent refreshes for the same
-// scopes share a single fetch. If a refresh fails, a cached token remains
-// available until its actual expiry and another refresh is delayed briefly.
+// as Basic with the token as the password.
 func (g *gcpTokens) header(username string, scopes []string) (name, value string) {
 	if len(scopes) == 0 {
 		scopes = []string{gcpDefaultScope}
 	}
-	key := gcpScopeKey(scopes)
-
-	tok, ok := g.fresh(key)
-	if !ok {
-		v, _, _ := g.sf.Do(key, func() (any, error) {
-			if tok, ok := g.fresh(key); ok {
-				return tok, nil
-			}
-			return g.refresh(key, scopes), nil
-		})
-		tok = v.(gcpCachedToken)
-	}
-
+	tok := g.token(gcpScopeKey(scopes), scopes)
 	if tok.value == "" {
 		return "", ""
 	}
@@ -97,53 +93,94 @@ func (g *gcpTokens) header(username string, scopes []string) (name, value string
 	return "Authorization", "Bearer " + tok.value
 }
 
+// token returns the cached token for key, refreshing it when it is due.
+// Concurrent refreshes for the same scopes share a single fetch. A token that
+// is due for refresh but has not expired is returned at once while the
+// refresh runs in the background, so a request only waits for a fetch when
+// there is no token it can use. If a refresh fails, another is delayed
+// briefly.
+func (g *gcpTokens) token(key string, scopes []string) gcpCachedToken {
+	now := time.Now()
+	tok, ok := g.cached(key)
+	if ok && now.Before(tok.refreshAt) {
+		return tok
+	}
+	// DoChan's channel is buffered, so a caller that doesn't wait for it
+	// leaves nothing blocked.
+	ch := g.sf.DoChan(key, func() (any, error) {
+		if tok, ok := g.fresh(key); ok {
+			return tok, nil
+		}
+		return g.refresh(key, scopes), nil
+	})
+	if ok && tok.value != "" && now.Before(tok.expiresAt) {
+		return tok
+	}
+	return (<-ch).Val.(gcpCachedToken)
+}
+
 func (g *gcpTokens) refresh(key string, scopes []string) gcpCachedToken {
-	t, err := g.fetch(scopes)
+	tok, err := g.fetch(key, scopes)
 	if err != nil {
 		g.logger.Error("fetching Google access token", append([]any{"scopes", key}, gcpErrorAttrs(err)...)...)
 		return g.cacheFailure(key)
 	}
-	if t == nil || t.AccessToken == "" {
-		g.logger.Error("Google access token was empty", "scopes", key)
-		return g.cacheFailure(key)
-	}
-
-	expiresAt := t.Expiry
-	if expiresAt.IsZero() {
-		expiresAt = time.Now().Add(gcpDefaultTokenLifetime)
-	}
-	tok := gcpCachedToken{
-		value:     t.AccessToken,
-		refreshAt: expiresAt.Add(-gcpTokenSkew),
-		expiresAt: expiresAt,
-	}
-	g.store(key, tok)
 	return tok
 }
 
-// fetch gets a token, giving up after the timeout. The metadata server token
-// source on GCE and GKE doesn't take a context and retries on its own for up
-// to about 15 seconds, so the fetch runs in its own goroutine, which is left
-// to finish on its own if it is still going when the timeout expires.
-func (g *gcpTokens) fetch(scopes []string) (*oauth2.Token, error) {
+// fetch gets a token and caches it, giving up waiting after the timeout. The
+// metadata server token source on GCE and GKE doesn't take a context and
+// retries on its own for up to about 15 seconds, so the fetch runs in its own
+// goroutine, which is left to finish if it is still going when the timeout
+// expires. It caches a token that arrives late, so the next request uses it
+// rather than waiting out the failure backoff.
+func (g *gcpTokens) fetch(key string, scopes []string) (gcpCachedToken, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), g.timeout)
 	defer cancel()
 
 	type result struct {
-		token *oauth2.Token
+		token gcpCachedToken
 		err   error
 	}
 	done := make(chan result, 1)
 	go func() {
 		t, err := g.getToken(ctx, scopes)
-		done <- result{t, err}
+		var tok gcpCachedToken
+		if err == nil {
+			tok, err = newGCPCachedToken(t, time.Now())
+		}
+		if err == nil {
+			g.storeToken(key, tok)
+		}
+		done <- result{tok, err}
 	}()
 	select {
 	case r := <-done:
 		return r.token, r.err
 	case <-ctx.Done():
-		return nil, fmt.Errorf("no token after %v: %w", g.timeout, ctx.Err())
+		return gcpCachedToken{}, fmt.Errorf("no token after %v: %w", g.timeout, ctx.Err())
 	}
+}
+
+// newGCPCachedToken checks a fetched token and works out when to refresh it:
+// the skew before it expires, but not sooner than half its remaining
+// lifetime or gcpTokenMinRefresh, whichever is shorter.
+func newGCPCachedToken(t *oauth2.Token, now time.Time) (gcpCachedToken, error) {
+	if t == nil || t.AccessToken == "" {
+		return gcpCachedToken{}, errGCPEmptyToken
+	}
+	expiresAt := t.Expiry
+	if expiresAt.IsZero() {
+		expiresAt = now.Add(gcpDefaultTokenLifetime)
+	}
+	if !now.Before(expiresAt) {
+		return gcpCachedToken{}, errGCPExpiredToken
+	}
+	refreshAt := expiresAt.Add(-gcpTokenSkew)
+	if floor := now.Add(min(expiresAt.Sub(now)/2, gcpTokenMinRefresh)); refreshAt.Before(floor) {
+		refreshAt = floor
+	}
+	return gcpCachedToken{value: t.AccessToken, refreshAt: refreshAt, expiresAt: expiresAt}, nil
 }
 
 func (g *gcpTokens) fresh(key string) (gcpCachedToken, bool) {
@@ -151,19 +188,26 @@ func (g *gcpTokens) fresh(key string) (gcpCachedToken, bool) {
 	return tok, ok && time.Now().Before(tok.refreshAt)
 }
 
+// cacheFailure delays the next refresh after a failed one. A cached token
+// that hasn't expired stays in use until it does.
 func (g *gcpTokens) cacheFailure(key string) gcpCachedToken {
 	now := time.Now()
 	retryAt := now.Add(gcpTokenFailureBackoff)
-	tok, ok := g.cached(key)
-	if ok && now.Before(tok.expiresAt) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	tok, ok := g.cache[key]
+	if ok && tok.value != "" && now.Before(tok.expiresAt) {
 		if retryAt.After(tok.expiresAt) {
 			retryAt = tok.expiresAt
 		}
-		tok.refreshAt = retryAt
+		// A token that arrived since the refresh started is not due yet.
+		if tok.refreshAt.Before(retryAt) {
+			tok.refreshAt = retryAt
+		}
 	} else {
 		tok = gcpCachedToken{refreshAt: retryAt, expiresAt: retryAt}
 	}
-	g.store(key, tok)
+	g.cache[key] = tok
 	return tok
 }
 
@@ -178,6 +222,17 @@ func (g *gcpTokens) store(key string, tok gcpCachedToken) {
 	g.mu.Lock()
 	g.cache[key] = tok
 	g.mu.Unlock()
+}
+
+// storeToken caches a fetched token unless the cache holds one that lasts
+// longer, which a fetch that finished late must not replace.
+func (g *gcpTokens) storeToken(key string, tok gcpCachedToken) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if cur, ok := g.cache[key]; ok && cur.value != "" && tok.expiresAt.Before(cur.expiresAt) {
+		return
+	}
+	g.cache[key] = tok
 }
 
 // gcpErrorAttrs describes a token fetch failure without its message. The
@@ -196,6 +251,10 @@ func gcpErrorAttrs(err error) []any {
 	var retrieve *oauth2.RetrieveError
 	var netErr net.Error
 	switch {
+	case errors.Is(err, errGCPEmptyToken):
+		attrs = append(attrs, "error_kind", "empty_token")
+	case errors.Is(err, errGCPExpiredToken):
+		attrs = append(attrs, "error_kind", "expired_token")
 	case errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()):
 		attrs = append(attrs, "error_kind", "timeout")
 	case errors.As(err, &retrieve):

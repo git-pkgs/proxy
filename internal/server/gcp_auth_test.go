@@ -55,7 +55,10 @@ func TestGCPTokensCachesUntilExpiry(t *testing.T) {
 	}
 }
 
-func TestGCPTokensRefreshesWithinSkew(t *testing.T) {
+// A token that expires sooner than the skew would be due for refresh as
+// soon as it is fetched. It is still kept for a few seconds rather than
+// fetched again for every request.
+func TestGCPTokensKeepAShortLivedTokenForAFewSeconds(t *testing.T) {
 	g := testGCPTokens()
 	calls := 0
 	g.getToken = func(_ context.Context, _ []string) (*oauth2.Token, error) {
@@ -65,8 +68,137 @@ func TestGCPTokensRefreshesWithinSkew(t *testing.T) {
 
 	g.header("", nil)
 	g.header("", nil)
-	if calls != 2 {
-		t.Fatalf("getToken called %d times, want 2 (token within skew window)", calls)
+	if calls != 1 {
+		t.Fatalf("getToken called %d times, want 1", calls)
+	}
+	tok, _ := g.cached(gcpScopeKey([]string{gcpDefaultScope}))
+	if until := time.Until(tok.refreshAt); until < 5*time.Second || until > gcpTokenMinRefresh {
+		t.Errorf("refresh due in %v, want between 5s and %v", until, gcpTokenMinRefresh)
+	}
+
+	g.getToken = func(_ context.Context, _ []string) (*oauth2.Token, error) {
+		calls++
+		return gcpToken("ya29.tiny", 4*time.Second), nil
+	}
+	g.mu.Lock()
+	g.cache = map[string]gcpCachedToken{}
+	g.mu.Unlock()
+	g.header("", nil)
+	tok, _ = g.cached(gcpScopeKey([]string{gcpDefaultScope}))
+	if until := time.Until(tok.refreshAt); until <= time.Second || until > 2*time.Second {
+		t.Errorf("refresh of a 4s token due in %v, want about half its lifetime", until)
+	}
+}
+
+func TestGCPTokensTreatAnExpiredTokenAsAFailure(t *testing.T) {
+	g := testGCPTokens()
+	g.getToken = func(_ context.Context, _ []string) (*oauth2.Token, error) {
+		return gcpToken("ya29.expired", -time.Second), nil
+	}
+
+	if name, value := g.header("", nil); name != "" || value != "" {
+		t.Fatalf("header() = %q, %q; want empty for an expired token", name, value)
+	}
+	tok, ok := g.cached(gcpScopeKey([]string{gcpDefaultScope}))
+	if !ok || tok.value != "" || time.Until(tok.refreshAt) > gcpTokenFailureBackoff {
+		t.Fatalf("cached %+v, want a failure retried within the failure backoff", tok)
+	}
+}
+
+// Once a token is due for refresh but has not expired, requests keep using
+// it while one refresh runs in the background, rather than waiting for a
+// slow metadata server.
+func TestGCPTokensServeAValidTokenWhileRefreshing(t *testing.T) {
+	g := testGCPTokens()
+	key := gcpScopeKey([]string{gcpDefaultScope})
+	g.store(key, gcpCachedToken{
+		value:     "ya29.old",
+		refreshAt: time.Now().Add(-time.Second),
+		expiresAt: time.Now().Add(3 * time.Minute),
+	})
+	var calls atomic.Int32
+	release := make(chan struct{})
+	g.getToken = func(_ context.Context, _ []string) (*oauth2.Token, error) {
+		calls.Add(1)
+		<-release
+		return gcpToken("ya29.new", time.Hour), nil
+	}
+
+	for range 3 {
+		done := make(chan string, 1)
+		go func() {
+			_, value := g.header("", nil)
+			done <- value
+		}()
+		select {
+		case got := <-done:
+			if got != "Bearer ya29.old" {
+				t.Fatalf("header() = %q during the refresh, want the cached token", got)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("header() waited for the refresh with a valid token cached")
+		}
+	}
+	close(release)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, value := g.header("", nil); value == "Bearer ya29.new" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the refreshed token was never used")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Errorf("getToken called %d times, want 1", got)
+	}
+}
+
+// A token that arrives after the request stopped waiting for it is kept, so
+// the next request uses it rather than waiting out the failure backoff.
+func TestGCPTokensKeepATokenThatArrivesAfterTheTimeout(t *testing.T) {
+	g := testGCPTokens()
+	g.timeout = 50 * time.Millisecond
+	var calls atomic.Int32
+	release := make(chan struct{})
+	g.getToken = func(_ context.Context, _ []string) (*oauth2.Token, error) {
+		calls.Add(1)
+		<-release
+		return gcpToken("ya29.late", time.Hour), nil
+	}
+
+	if name, value := g.header("", nil); name != "" || value != "" {
+		t.Fatalf("header() = %q, %q; want empty after the timeout", name, value)
+	}
+	close(release)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, value := g.header("", nil); value == "Bearer ya29.late" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the late token was never used")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Errorf("getToken called %d times, want 1", got)
+	}
+}
+
+// A late token does not replace one that a later refresh already stored and
+// that lasts longer.
+func TestGCPTokensKeepTheLongerLivedToken(t *testing.T) {
+	g := testGCPTokens()
+	key := gcpScopeKey([]string{gcpDefaultScope})
+	newer := gcpCachedToken{value: "ya29.newer", refreshAt: time.Now().Add(50 * time.Minute), expiresAt: time.Now().Add(time.Hour)}
+	g.store(key, newer)
+	g.storeToken(key, gcpCachedToken{value: "ya29.older", refreshAt: time.Now().Add(20 * time.Minute), expiresAt: time.Now().Add(30 * time.Minute)})
+	if tok, _ := g.cached(key); tok.value != "ya29.newer" {
+		t.Fatalf("cached %q, want the longer-lived token kept", tok.value)
 	}
 }
 
@@ -101,14 +233,15 @@ func TestGCPTokensBasicWithUsername(t *testing.T) {
 
 func TestGCPTokensUsesValidCachedTokenWhenRefreshFails(t *testing.T) {
 	g := testGCPTokens()
-	calls := 0
-	g.cache[gcpScopeKey([]string{gcpDefaultScope})] = gcpCachedToken{
+	var calls atomic.Int32
+	key := gcpScopeKey([]string{gcpDefaultScope})
+	g.store(key, gcpCachedToken{
 		value:     "ya29.cached",
 		refreshAt: time.Now().Add(-time.Minute),
 		expiresAt: time.Now().Add(time.Minute),
-	}
+	})
 	g.getToken = func(_ context.Context, _ []string) (*oauth2.Token, error) {
-		calls++
+		calls.Add(1)
 		return nil, errors.New("metadata server unavailable")
 	}
 
@@ -116,9 +249,21 @@ func TestGCPTokensUsesValidCachedTokenWhenRefreshFails(t *testing.T) {
 	if name != "Authorization" || value != "Bearer ya29.cached" {
 		t.Fatalf("header() = %q, %q; want cached token", name, value)
 	}
-	g.header("", nil)
-	if calls != 1 {
-		t.Fatalf("getToken called %d times, want 1 during failure backoff", calls)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if tok, _ := g.cached(key); time.Now().Before(tok.refreshAt) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the failed refresh was never recorded")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, value := g.header("", nil); value != "Bearer ya29.cached" {
+		t.Fatalf("header() = %q after the failed refresh, want cached token", value)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("getToken called %d times, want 1 during failure backoff", got)
 	}
 }
 
