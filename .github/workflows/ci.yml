@@ -84,8 +84,8 @@ jobs:
         run: golangci-lint run ./...
 
   # The handlers and what they use build without the storage backends and
-  # the SQL drivers (#501), so they can run on targets such as WASI. Building
-  # them for wasip1 keeps it that way. The backends and drivers are wired in
+  # the SQL drivers (#501). Building them for wasip1 keeps it that way; it
+  # doesn't show that they run there. The backends and drivers are wired in
   # by internal/server and internal/cli, which are left out.
   wasm:
     name: wasm build
