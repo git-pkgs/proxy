@@ -54,11 +54,14 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302
         with:
           images: ghcr.io/${{ github.repository }}
-          # The action's default tags, plus sha-<short sha> for main.
+          # The action's default tags, plus sha-<short sha> for main and the
+          # release version without its v. The lower priority keeps the v tag
+          # as the version the binary reports.
           tags: |
             type=schedule
             type=ref,event=branch
             type=ref,event=tag
+            type=semver,pattern={{version}},priority=500
             type=ref,event=pr
             type=sha,enable={{is_default_branch}}
 
@@ -158,8 +161,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: printf '%s' "$GH_TOKEN" | helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
 
+      # The chart uses appVersion as the image tag, so it is the git tag with
+      # its v, the tag every release image has.
       - name: Lint and package chart
         env:
+          TAG: ${{ github.ref_name }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
@@ -168,11 +174,13 @@ jobs:
           helm package \
             --destination build \
             --version "$VERSION" \
-            --app-version "$VERSION" \
+            --app-version "$TAG" \
             deploy/charts/proxy
           metadata="$(helm show chart "build/proxy-${VERSION}.tgz")"
           [[ "$(awk '$1 == "version:" {print $2}' <<<"$metadata")" == "$VERSION" ]]
-          [[ "$(awk '$1 == "appVersion:" {gsub(/\"/, "", $2); print $2}' <<<"$metadata")" == "$VERSION" ]]
+          [[ "$(awk '$1 == "appVersion:" {gsub(/\"/, "", $2); print $2}' <<<"$metadata")" == "$TAG" ]]
+          helm template proxy "build/proxy-${VERSION}.tgz" |
+            grep -F "image: \"ghcr.io/${GITHUB_REPOSITORY}:${TAG}\""
 
       - name: Push chart
         env:
