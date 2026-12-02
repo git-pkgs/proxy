@@ -64,7 +64,7 @@ The proxy is built from several independent packages:
 
 ### `internal/database`
 
-SQLite-based cache metadata. Tracks packages, versions, and artifacts. Uses `modernc.org/sqlite` for a pure-Go SQLite driver (no CGO).
+SQLite-based cache metadata. Tracks packages, versions, and artifacts. Uses `modernc.org/sqlite` for a pure-Go SQLite driver (no CGO). The drivers are registered by `internal/database/drivers`, which `internal/server` and `internal/cli` import; a test package that opens a database imports it too.
 
 Key types:
 - `Package` - Package metadata (purl, ecosystem, name)
