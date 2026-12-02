@@ -73,7 +73,7 @@ Key types:
 
 ### `internal/storage`
 
-Artifact file storage abstraction. The package holds the interface and the path layout and imports no storage driver. The backends are in `internal/storage/backend`, backed by `gocloud.dev/blob`: local filesystem (`file://`), S3 (`s3://`), Google Cloud Storage (`gs://`) and Azure (`azblob://`) URLs.
+Artifact file storage abstraction. The package holds the interface and the path layout and imports no storage driver. The backends are in `internal/storage/backend`. `Blob` uses `gocloud.dev/blob` for local filesystem (`file://`), S3 (`s3://`) and Azure (`azblob://`) URLs; `GCS` uses `github.com/git-pkgs/gcs` for Google Cloud Storage (`gs://`). `OpenBucket` picks one by URL scheme.
 
 Interface:
 ```go

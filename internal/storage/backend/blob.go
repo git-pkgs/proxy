@@ -1,5 +1,5 @@
-// Package backend holds the artifact storage backends, which are opened from
-// gocloud.dev/blob URLs:
+// Package backend holds the artifact storage backends. OpenBucket opens one
+// from a URL: Blob, on gocloud.dev/blob, or GCS for gs:// URLs.
 //
 //   - file:///path/to/dir - Local filesystem storage
 //   - s3://bucket-name - Amazon S3
