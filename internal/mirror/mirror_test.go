@@ -16,6 +16,7 @@ import (
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/handler"
 	"github.com/git-pkgs/proxy/internal/storage"
+	"github.com/git-pkgs/proxy/internal/storage/backend"
 	"github.com/git-pkgs/registries/fetch"
 )
 
@@ -34,7 +35,7 @@ func setupTestMirror(t *testing.T, workers int) *Mirror {
 	t.Cleanup(func() { _ = db.Close() })
 
 	storeDir := t.TempDir()
-	store, err := storage.OpenBucket(context.Background(), "file://"+storeDir)
+	store, err := backend.OpenBucket(context.Background(), "file://"+storeDir)
 	if err != nil {
 		t.Fatalf("opening storage: %v", err)
 	}

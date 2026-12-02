@@ -1,4 +1,4 @@
-package storage
+package backend
 
 import (
 	"context"
@@ -9,6 +9,8 @@ import (
 	"time"
 
 	gcstorage "github.com/git-pkgs/gcs"
+
+	"github.com/git-pkgs/proxy/internal/storage"
 )
 
 // GCS adapts a Google Cloud Storage bucket to Storage.
@@ -43,7 +45,7 @@ func (g *GCS) Store(ctx context.Context, path string, r io.Reader) (int64, strin
 func (g *GCS) Open(ctx context.Context, path string) (io.ReadCloser, error) {
 	r, err := g.bucket.Open(ctx, path)
 	if errors.Is(err, gcstorage.ErrNotFound) {
-		return nil, ErrNotFound
+		return nil, storage.ErrNotFound
 	}
 	return r, err
 }
@@ -59,7 +61,7 @@ func (g *GCS) Delete(ctx context.Context, path string) error {
 func (g *GCS) Size(ctx context.Context, path string) (int64, error) {
 	size, err := g.bucket.Size(ctx, path)
 	if errors.Is(err, gcstorage.ErrNotFound) {
-		return 0, ErrNotFound
+		return 0, storage.ErrNotFound
 	}
 	return size, err
 }
@@ -69,7 +71,7 @@ func (g *GCS) Size(ctx context.Context, path string) (int64, error) {
 func (g *GCS) SignedURL(ctx context.Context, path string, expiry time.Duration) (string, error) {
 	u, err := g.bucket.SignedURL(ctx, path, expiry)
 	if errors.Is(err, gcstorage.ErrSignedURLUnsupported) {
-		return "", ErrSignedURLUnsupported
+		return "", storage.ErrSignedURLUnsupported
 	}
 	if err != nil {
 		return "", err
@@ -81,15 +83,15 @@ func (g *GCS) UsedSpace(ctx context.Context) (int64, error) {
 	return g.bucket.UsedSpace(ctx)
 }
 
-func (g *GCS) ListPrefix(ctx context.Context, prefix string) ([]ObjectInfo, error) {
+func (g *GCS) ListPrefix(ctx context.Context, prefix string) ([]storage.ObjectInfo, error) {
 	objects, err := g.bucket.ListPrefix(ctx, prefix)
 	if err != nil {
 		return nil, err
 	}
 
-	result := make([]ObjectInfo, 0, len(objects))
+	result := make([]storage.ObjectInfo, 0, len(objects))
 	for _, object := range objects {
-		result = append(result, ObjectInfo{
+		result = append(result, storage.ObjectInfo{
 			Path:    object.Name,
 			Size:    object.Size,
 			ModTime: object.ModTime,

@@ -1,4 +1,15 @@
-package storage
+// Package backend holds the artifact storage backends, which are opened from
+// gocloud.dev/blob URLs:
+//
+//   - file:///path/to/dir - Local filesystem storage
+//   - s3://bucket-name - Amazon S3
+//   - s3://bucket?endpoint=http://localhost:9000 - S3-compatible (MinIO)
+//   - gs://bucket-name - Google Cloud Storage (supports GKE Workload Identity
+//     via Application Default Credentials)
+//   - azblob://container-name - Azure Blob Storage
+//
+// Use OpenBucket to create a storage backend from a URL.
+package backend
 
 import (
 	"context"
@@ -23,7 +34,11 @@ import (
 	_ "gocloud.dev/blob/fileblob"
 	_ "gocloud.dev/blob/s3blob"
 	"gocloud.dev/gcerrors"
+
+	"github.com/git-pkgs/proxy/internal/storage"
 )
+
+const dirPermissions = 0755
 
 const osWindows = "windows"
 
@@ -98,7 +113,7 @@ func WithSignEndpoint(signEndpoint string) Option {
 // For local filesystem, the directory is created if it doesn't exist.
 //
 //nolint:ireturn // The URL scheme selects the storage implementation.
-func OpenBucket(ctx context.Context, urlStr string, opts ...Option) (Storage, error) {
+func OpenBucket(ctx context.Context, urlStr string, opts ...Option) (storage.Storage, error) {
 	var o options
 	for _, opt := range opts {
 		opt(&o)
@@ -349,7 +364,7 @@ func (b *Blob) Open(ctx context.Context, path string) (io.ReadCloser, error) {
 		r, err := os.Open(localPath)
 		if err != nil {
 			if os.IsNotExist(err) {
-				return nil, ErrNotFound
+				return nil, storage.ErrNotFound
 			}
 			return nil, fmt.Errorf("opening local reader: %w", err)
 		}
@@ -359,7 +374,7 @@ func (b *Blob) Open(ctx context.Context, path string) (io.ReadCloser, error) {
 	r, err := b.bucket.NewReader(ctx, path, nil)
 	if err != nil {
 		if isNotExist(err) {
-			return nil, ErrNotFound
+			return nil, storage.ErrNotFound
 		}
 		return nil, fmt.Errorf("opening reader: %w", err)
 	}
@@ -389,7 +404,7 @@ func (b *Blob) Delete(ctx context.Context, path string) error {
 		return fmt.Errorf("deleting object: %w", err)
 	}
 	if p := b.localPath(path); p != "" {
-		if dir := filepath.Dir(p); dir != b.fileRoot && isFetchDir(filepath.Base(dir)) {
+		if dir := filepath.Dir(p); dir != b.fileRoot && storage.IsFetchDir(filepath.Base(dir)) {
 			_ = os.Remove(dir) // fails, harmlessly, while the directory holds anything
 		}
 	}
@@ -403,7 +418,7 @@ func (b *Blob) SignedURL(ctx context.Context, path string, expiry time.Duration)
 	})
 	if err != nil {
 		if gcerrors.Code(err) == gcerrors.Unimplemented {
-			return "", ErrSignedURLUnsupported
+			return "", storage.ErrSignedURLUnsupported
 		}
 		return "", fmt.Errorf("signing URL: %w", err)
 	}
@@ -437,7 +452,7 @@ func (b *Blob) Size(ctx context.Context, path string) (int64, error) {
 	attrs, err := b.bucket.Attributes(ctx, path)
 	if err != nil {
 		if isNotExist(err) {
-			return 0, ErrNotFound
+			return 0, storage.ErrNotFound
 		}
 		return 0, fmt.Errorf("getting attributes: %w", err)
 	}
@@ -463,9 +478,9 @@ func (b *Blob) UsedSpace(ctx context.Context) (int64, error) {
 }
 
 // ListPrefix returns object metadata for keys under a prefix.
-func (b *Blob) ListPrefix(ctx context.Context, prefix string) ([]ObjectInfo, error) {
+func (b *Blob) ListPrefix(ctx context.Context, prefix string) ([]storage.ObjectInfo, error) {
 	iter := b.bucket.List(&blob.ListOptions{Prefix: prefix})
-	objects := make([]ObjectInfo, 0)
+	objects := make([]storage.ObjectInfo, 0)
 
 	for {
 		obj, err := iter.Next(ctx)
@@ -479,7 +494,7 @@ func (b *Blob) ListPrefix(ctx context.Context, prefix string) ([]ObjectInfo, err
 			continue
 		}
 
-		info := ObjectInfo{
+		info := storage.ObjectInfo{
 			Path:    obj.Key,
 			Size:    obj.Size,
 			ModTime: obj.ModTime,

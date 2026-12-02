@@ -16,9 +16,10 @@ import (
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/storage"
+	"github.com/git-pkgs/proxy/internal/storage/backend"
 )
 
-func setupEvictionTest(t *testing.T) (*database.DB, *storage.Blob) {
+func setupEvictionTest(t *testing.T) (*database.DB, *backend.Blob) {
 	t.Helper()
 
 	tempDir := t.TempDir()
@@ -30,15 +31,15 @@ func setupEvictionTest(t *testing.T) (*database.DB, *storage.Blob) {
 		t.Fatalf("failed to create database: %v", err)
 	}
 
-	store, err := storage.OpenBucket(context.Background(), "file://"+storagePath)
+	store, err := backend.OpenBucket(context.Background(), "file://"+storagePath)
 	if err != nil {
 		_ = db.Close()
 		t.Fatalf("failed to create storage: %v", err)
 	}
-	blob, ok := store.(*storage.Blob)
+	blob, ok := store.(*backend.Blob)
 	if !ok {
 		_ = db.Close()
-		t.Fatalf("OpenBucket returned %T, want *storage.Blob", store)
+		t.Fatalf("OpenBucket returned %T, want *backend.Blob", store)
 	}
 
 	t.Cleanup(func() {
@@ -279,7 +280,7 @@ func TestStartEvictionLoop_UnlimitedSkips(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 
-	store, err := storage.OpenBucket(context.Background(), "file://"+storagePath)
+	store, err := backend.OpenBucket(context.Background(), "file://"+storagePath)
 	if err != nil {
 		t.Fatalf("failed to create storage: %v", err)
 	}

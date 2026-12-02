@@ -245,7 +245,7 @@ The `MigrateSchema()` function handles backward compatibility with older git-pkg
 
 ### `internal/storage`
 
-File storage abstraction. Current implementation uses local filesystem.
+File storage abstraction. The package holds the interface and the path layout; the backends are in `internal/storage/backend`, so a package that only reads and writes artifacts builds without the cloud SDKs.
 
 **Interface:**
 

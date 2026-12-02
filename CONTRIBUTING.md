@@ -73,7 +73,7 @@ Key types:
 
 ### `internal/storage`
 
-Artifact file storage abstraction backed by `gocloud.dev/blob`. Supports local filesystem (`file://`), S3 (`s3://`), and Azure (`azblob://`) URLs.
+Artifact file storage abstraction. The package holds the interface and the path layout and imports no storage driver. The backends are in `internal/storage/backend`, backed by `gocloud.dev/blob`: local filesystem (`file://`), S3 (`s3://`), Google Cloud Storage (`gs://`) and Azure (`azblob://`) URLs.
 
 Interface:
 ```go

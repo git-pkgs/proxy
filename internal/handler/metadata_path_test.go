@@ -19,6 +19,7 @@ import (
 
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/storage"
+	"github.com/git-pkgs/proxy/internal/storage/backend"
 	"github.com/git-pkgs/registries/fetch"
 )
 
@@ -57,7 +58,7 @@ func fileStorageProxy(t *testing.T, client *http.Client) (*Proxy, *database.DB) 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	store, err := storage.OpenBucket(context.Background(), "file://"+filepath.Join(dir, "cache"))
+	store, err := backend.OpenBucket(context.Background(), "file://"+filepath.Join(dir, "cache"))
 	if err != nil {
 		t.Fatal(err)
 	}

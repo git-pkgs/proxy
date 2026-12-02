@@ -12,7 +12,7 @@ import (
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/handler"
-	"github.com/git-pkgs/proxy/internal/storage"
+	"github.com/git-pkgs/proxy/internal/storage/backend"
 	"github.com/git-pkgs/registries/fetch"
 	"github.com/go-chi/chi/v5"
 )
@@ -32,7 +32,7 @@ func TestAPKSnapshotsConfigured(t *testing.T) {
 		t.Fatalf("creating database: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	store, err := storage.OpenBucket(context.Background(), "file://"+t.TempDir())
+	store, err := backend.OpenBucket(context.Background(), "file://"+t.TempDir())
 	if err != nil {
 		t.Fatalf("opening storage: %v", err)
 	}

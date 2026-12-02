@@ -83,9 +83,10 @@ jobs:
       - name: golangci-lint
         run: golangci-lint run ./...
 
-  # The metadata transformations and policy packages build without the
-  # proxy's database, storage, metrics and network stack (#501), so they can
-  # run on targets such as WASI. Building them for wasip1 keeps it that way.
+  # The metadata transformations, the policy packages and the storage
+  # interface build without the proxy's database, storage backends, metrics
+  # and network stack (#501), so they can run on targets such as WASI.
+  # Building them for wasip1 keeps it that way.
   wasm:
     name: wasm build
     runs-on: ubuntu-latest
@@ -103,7 +104,7 @@ jobs:
         env:
           GOOS: wasip1
           GOARCH: wasm
-        run: go build ./internal/metadata/... ./internal/config ./internal/denylist ./internal/packageurl
+        run: go build ./internal/metadata/... ./internal/config ./internal/denylist ./internal/packageurl ./internal/storage
 
   helm:
     name: Helm chart

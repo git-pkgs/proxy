@@ -12,13 +12,13 @@ import (
 
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/handler"
-	"github.com/git-pkgs/proxy/internal/storage"
+	"github.com/git-pkgs/proxy/internal/storage/backend"
 	"github.com/git-pkgs/registries/fetch"
 )
 
 // openCountingBlob counts the objects a request opens.
 type openCountingBlob struct {
-	*storage.Blob
+	*backend.Blob
 	opens atomic.Int32
 }
 
@@ -46,13 +46,13 @@ func TestMarkRequestContextHeadSkipsStorageOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	opened, err := storage.OpenBucket(context.Background(), "file://"+filepath.Join(dir, "artifacts"))
+	opened, err := backend.OpenBucket(context.Background(), "file://"+filepath.Join(dir, "artifacts"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	blob, ok := opened.(*storage.Blob)
+	blob, ok := opened.(*backend.Blob)
 	if !ok {
-		t.Fatalf("OpenBucket returned %T, want *storage.Blob", opened)
+		t.Fatalf("OpenBucket returned %T, want *backend.Blob", opened)
 	}
 	store := &openCountingBlob{Blob: blob}
 	fetcher := fetch.NewFetcher(fetch.WithHTTPClient(upstream.Client()), fetch.WithMaxRetries(0))
