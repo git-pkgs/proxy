@@ -143,3 +143,8 @@ jobs:
             --set 'extraInitContainers[0].command={sh,-c,exit 0}' \
             --set-string 'deploymentAnnotations.reloader\.stakater\.com/auto=true' \
             >/dev/null
+          helm template proxy deploy/charts/proxy \
+            --set serviceMonitor.enabled=true \
+            --set serviceMonitor.interval=30s \
+            --set 'serviceMonitor.labels.release=prometheus' \
+            >/dev/null
