@@ -22,7 +22,8 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build \
 
 FROM alpine:3.24.4
 
-RUN apk add --no-cache ca-certificates git
+# The base image's packages lag Alpine's security fixes until its next tag.
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates git
 
 COPY --from=builder /proxy /usr/local/bin/proxy
 
