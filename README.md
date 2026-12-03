@@ -116,6 +116,10 @@ external database and object-storage configuration options.
 Set `deploymentAnnotations` to add annotations to the Deployment itself,
 separately from `podAnnotations`.
 
+Set `serviceMonitor.enabled=true` to create a Prometheus Operator
+`ServiceMonitor` that scrapes `/metrics`. Use `serviceMonitor.labels` to match
+your Prometheus `serviceMonitorSelector`.
+
 The SQLite database needs a local disk or a block-backed volume, even with one
 replica; `ReadWriteOnce` alone doesn't guarantee that, since the storage class
 can still be NFS. If the cluster only offers network filesystem storage, use

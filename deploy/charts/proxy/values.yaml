@@ -114,6 +114,23 @@ ingress:
   #    hosts:
   #      - proxy.example.com
 
+# Prometheus Operator ServiceMonitor for the /metrics endpoint. Requires the
+# monitoring.coreos.com/v1 CRDs to be installed in the cluster.
+serviceMonitor:
+  enabled: false
+  # Defaults to the release namespace.
+  namespace: ""
+  # Extra labels, for example to match the Prometheus serviceMonitorSelector.
+  labels: {}
+  annotations: {}
+  path: /metrics
+  # Empty values use the Prometheus defaults.
+  interval: ""
+  scrapeTimeout: ""
+  honorLabels: false
+  relabelings: []
+  metricRelabelings: []
+
 # Annotations on the Deployment itself, for example to enable ConfigMap reloading.
 deploymentAnnotations: {}
 podAnnotations: {}
