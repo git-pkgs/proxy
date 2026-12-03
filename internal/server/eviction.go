@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/git-pkgs/proxy/internal/database"
-	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/proxy/internal/metrics/prom"
 	"github.com/git-pkgs/proxy/internal/storage"
 )
 
@@ -165,7 +165,7 @@ func clearEntry(db *database.DB, logger *slog.Logger, entry database.CacheEntry)
 	if entry.Kind == database.CacheEntryMetadata {
 		cleared, err := db.EvictMetadataCache(entry.Key, entry.Name, entry.StoragePath.String, entry.LastAccessedAt)
 		if cleared {
-			metrics.RecordMetadataEvicted(entry.Key)
+			prom.RecordMetadataEvicted(entry.Key)
 		}
 		return cleared, err
 	}

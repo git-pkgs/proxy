@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/proxy/internal/metrics/prom"
 	"github.com/git-pkgs/proxy/internal/storage"
 )
 
@@ -185,9 +185,9 @@ func (c *healthCache) Check() error {
 	if err != nil {
 		var pe *probeError
 		if errors.As(err, &pe) {
-			metrics.RecordHealthProbeFailure(pe.step, metrics.FailureDetail{Err: pe.err})
+			prom.RecordHealthProbeFailure(pe.step, prom.FailureDetail{Err: pe.err})
 		} else {
-			metrics.RecordHealthProbeFailure("unknown", metrics.FailureDetail{Err: err})
+			prom.RecordHealthProbeFailure("unknown", prom.FailureDetail{Err: err})
 		}
 	}
 

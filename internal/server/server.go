@@ -89,7 +89,7 @@ import (
 	"github.com/git-pkgs/proxy/internal/gitcache"
 	"github.com/git-pkgs/proxy/internal/handler"
 	upstreamhttp "github.com/git-pkgs/proxy/internal/httpclient"
-	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/proxy/internal/metrics/prom"
 	"github.com/git-pkgs/proxy/internal/mirror"
 	"github.com/git-pkgs/proxy/internal/packageurl"
 	"github.com/git-pkgs/proxy/internal/scanner"
@@ -350,8 +350,8 @@ func (s *Server) serve(listener net.Listener) error {
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if countsAsTraffic(r.URL.Path) {
-				metrics.IncrementActiveRequests()
-				defer metrics.DecrementActiveRequests()
+				prom.IncrementActiveRequests()
+				defer prom.DecrementActiveRequests()
 			}
 			next.ServeHTTP(w, r)
 		})
@@ -371,7 +371,7 @@ func (s *Server) serve(listener net.Listener) error {
 	r.Get("/metrics", func(w http.ResponseWriter, r *http.Request) {
 		// Breaker state is only held in the fetcher, so publish it on scrape.
 		s.breakers.snapshot()
-		metrics.Handler().ServeHTTP(w, r)
+		prom.Handler().ServeHTTP(w, r)
 	})
 
 	// Internal route used by external scanners to pull staged artifact
@@ -694,7 +694,7 @@ func (s *Server) newUpstreamClients(artifactTimeout time.Duration) (metadataClie
 	// answer, including the retry after a bearer challenge.
 	gate := registryclient.NewRateLimitGate(baseTransport)
 	gate.OnHold = func(event registryclient.HoldEvent) {
-		metrics.RecordUpstreamRateLimitHold(event.Host)
+		prom.RecordUpstreamRateLimitHold(event.Host)
 		if s.logger != nil {
 			source := "default"
 			if event.FromHeader {
@@ -849,11 +849,11 @@ func (s *Server) updateMetadataCacheStats() {
 		s.logger.Warn("failed to get metadata cache stats for metrics", "error", err)
 		return
 	}
-	out := make([]metrics.MetadataCacheStats, 0, len(stats))
+	out := make([]prom.MetadataCacheStats, 0, len(stats))
 	for _, e := range stats {
-		out = append(out, metrics.MetadataCacheStats{Ecosystem: e.Ecosystem, Entries: e.Entries, Size: e.Size})
+		out = append(out, prom.MetadataCacheStats{Ecosystem: e.Ecosystem, Entries: e.Entries, Size: e.Size})
 	}
-	metrics.UpdateMetadataCacheStats(out)
+	prom.UpdateMetadataCacheStats(out)
 }
 
 func (s *Server) updateCacheStats() {
@@ -862,22 +862,22 @@ func (s *Server) updateCacheStats() {
 		s.logger.Warn("failed to get cache stats for metrics", "error", err)
 		return
 	}
-	metrics.UpdateCacheStats(stats.TotalSize, stats.TotalArtifacts)
+	prom.UpdateCacheStats(stats.TotalSize, stats.TotalArtifacts)
 
 	ecosystems, err := s.ecoStats.Refresh(s.db)
 	if err != nil {
 		s.logger.Warn("failed to get ecosystem stats for metrics", "error", err)
 		return
 	}
-	metrics.UpdateEcosystemStats(ecosystemMetrics(ecosystems))
+	prom.UpdateEcosystemStats(ecosystemMetrics(ecosystems))
 }
 
 // ecosystemMetrics converts database rows into the metrics package's own
 // snapshot type, so that package keeps no dependency on the database schema.
-func ecosystemMetrics(stats []database.EcosystemStats) []metrics.EcosystemStats {
-	out := make([]metrics.EcosystemStats, 0, len(stats))
+func ecosystemMetrics(stats []database.EcosystemStats) []prom.EcosystemStats {
+	out := make([]prom.EcosystemStats, 0, len(stats))
 	for _, e := range stats {
-		out = append(out, metrics.EcosystemStats{
+		out = append(out, prom.EcosystemStats{
 			Ecosystem:       e.Ecosystem,
 			Packages:        e.Packages,
 			Versions:        e.Versions,

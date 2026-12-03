@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	"github.com/git-pkgs/proxy/internal/accesslog"
-	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/proxy/internal/metrics/prom"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -100,8 +100,8 @@ func TestLoggerMiddleware(t *testing.T) {
 }
 
 func TestLoggerMiddlewareRecordsRequestMetrics(t *testing.T) {
-	before := testutil.ToFloat64(metrics.RequestsTotal.WithLabelValues("rubygems", "404"))
-	durationMetric := metrics.RequestDuration.WithLabelValues("rubygems", "404")
+	before := testutil.ToFloat64(prom.RequestsTotal.WithLabelValues("rubygems", "404"))
+	durationMetric := prom.RequestDuration.WithLabelValues("rubygems", "404")
 	beforeDurationCount := histogramSampleCount(t, durationMetric)
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -114,7 +114,7 @@ func TestLoggerMiddlewareRecordsRequestMetrics(t *testing.T) {
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
-	after := testutil.ToFloat64(metrics.RequestsTotal.WithLabelValues("rubygems", "404"))
+	after := testutil.ToFloat64(prom.RequestsTotal.WithLabelValues("rubygems", "404"))
 	if got := after - before; got != 1 {
 		t.Errorf("request counter delta = %.0f, want 1", got)
 	}
@@ -128,7 +128,7 @@ func TestLoggerMiddlewareRecordsRequestMetrics(t *testing.T) {
 // with http.ErrAbortHandler. The request still has to reach the metrics and the
 // access log, or a truncated download is recorded nowhere at all.
 func TestLoggerMiddlewareRecordsAbortedRequest(t *testing.T) {
-	before := testutil.ToFloat64(metrics.RequestsTotal.WithLabelValues("npm", "200"))
+	before := testutil.ToFloat64(prom.RequestsTotal.WithLabelValues("npm", "200"))
 
 	path := filepath.Join(t.TempDir(), "access.jsonl")
 	activityLog, err := accesslog.Open(path)
@@ -154,7 +154,7 @@ func TestLoggerMiddlewareRecordsAbortedRequest(t *testing.T) {
 		handler.ServeHTTP(rec, req)
 	}()
 
-	if got := testutil.ToFloat64(metrics.RequestsTotal.WithLabelValues("npm", "200")) - before; got != 1 {
+	if got := testutil.ToFloat64(prom.RequestsTotal.WithLabelValues("npm", "200")) - before; got != 1 {
 		t.Errorf("request counter delta = %.0f, want 1", got)
 	}
 
@@ -192,8 +192,8 @@ func histogramSampleCount(t *testing.T, observer prometheus.Observer) uint64 {
 func TestLoggerMiddlewareSkipsUncountedPaths(t *testing.T) {
 	for _, path := range []string{"/metrics", "/ui", "/ui/analytics", "/ui/static/vendor/tailwind.js"} {
 		t.Run(path, func(t *testing.T) {
-			beforeRequests := testutil.ToFloat64(metrics.RequestsTotal.WithLabelValues("other", "200"))
-			beforeBytes := testutil.ToFloat64(metrics.ResponseBytes.WithLabelValues("other"))
+			beforeRequests := testutil.ToFloat64(prom.RequestsTotal.WithLabelValues("other", "200"))
+			beforeBytes := testutil.ToFloat64(prom.ResponseBytes.WithLabelValues("other"))
 
 			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 			s := &Server{logger: logger}
@@ -205,11 +205,11 @@ func TestLoggerMiddlewareSkipsUncountedPaths(t *testing.T) {
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, req)
 
-			afterRequests := testutil.ToFloat64(metrics.RequestsTotal.WithLabelValues("other", "200"))
+			afterRequests := testutil.ToFloat64(prom.RequestsTotal.WithLabelValues("other", "200"))
 			if got := afterRequests - beforeRequests; got != 0 {
 				t.Errorf("request counter delta = %.0f, want 0", got)
 			}
-			afterBytes := testutil.ToFloat64(metrics.ResponseBytes.WithLabelValues("other"))
+			afterBytes := testutil.ToFloat64(prom.ResponseBytes.WithLabelValues("other"))
 			if got := afterBytes - beforeBytes; got != 0 {
 				t.Errorf("response bytes delta = %.0f, want 0", got)
 			}

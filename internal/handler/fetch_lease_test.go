@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/git-pkgs/proxy/internal/database"
-	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/proxy/internal/metrics/prom"
 	"github.com/git-pkgs/registries/fetch"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
@@ -113,7 +113,7 @@ func goFetchLeftPad(ctx context.Context, p *Proxy) chan fetchResult {
 func waitForLeaseWaits(t *testing.T, kind string, from float64) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
-	for testutil.ToFloat64(metrics.FetchLeaseWaits.WithLabelValues(kind)) <= from {
+	for testutil.ToFloat64(prom.FetchLeaseWaits.WithLabelValues(kind)) <= from {
 		if time.Now().After(deadline) {
 			t.Fatal("timed out waiting for the second instance to wait on the lease")
 		}
@@ -151,11 +151,11 @@ func TestFetchLeaseCoalescesArtifactAcrossInstances(t *testing.T) {
 	fb.open()
 	a.Fetcher, b.Fetcher = fa, fb
 
-	waits := testutil.ToFloat64(metrics.FetchLeaseWaits.WithLabelValues(metrics.CacheKindArtifact))
+	waits := testutil.ToFloat64(prom.FetchLeaseWaits.WithLabelValues(prom.CacheKindArtifact))
 	resA := goFetchLeftPad(context.Background(), a)
 	<-fa.entered
 	resB := goFetchLeftPad(context.Background(), b)
-	waitForLeaseWaits(t, metrics.CacheKindArtifact, waits)
+	waitForLeaseWaits(t, prom.CacheKindArtifact, waits)
 	fa.open()
 
 	for name, ch := range map[string]chan fetchResult{"a": resA, "b": resB} {
@@ -180,11 +180,11 @@ func TestFetchLeaseFailedFetchLetsOtherInstanceFetch(t *testing.T) {
 	fb.open()
 	a.Fetcher, b.Fetcher = fa, fb
 
-	waits := testutil.ToFloat64(metrics.FetchLeaseWaits.WithLabelValues(metrics.CacheKindArtifact))
+	waits := testutil.ToFloat64(prom.FetchLeaseWaits.WithLabelValues(prom.CacheKindArtifact))
 	resA := goFetchLeftPad(context.Background(), a)
 	<-fa.entered
 	resB := goFetchLeftPad(context.Background(), b)
-	waitForLeaseWaits(t, metrics.CacheKindArtifact, waits)
+	waitForLeaseWaits(t, prom.CacheKindArtifact, waits)
 	started := time.Now()
 	fa.open()
 
@@ -213,7 +213,7 @@ func TestFetchLeaseExpiredIsTakenOver(t *testing.T) {
 	b.Fetcher = fb
 
 	key := artifactCoalesceKey("pkg:npm/left-pad@1.3.0", "left-pad-1.3.0.tgz", leaseTestURL, "", "")
-	if ok, err := db.AcquireFetchLease(fetchLeaseKey(metrics.CacheKindArtifact, key), "stopped-instance", 300*time.Millisecond); err != nil || !ok {
+	if ok, err := db.AcquireFetchLease(fetchLeaseKey(prom.CacheKindArtifact, key), "stopped-instance", 300*time.Millisecond); err != nil || !ok {
 		t.Fatalf("taking the lease for the stopped instance: %v, %v", ok, err)
 	}
 	started := time.Now()
@@ -238,11 +238,11 @@ func TestFetchLeaseCoalescesMetadataAcrossInstances(t *testing.T) {
 		p.MetadataTTL = time.Minute
 	}
 
-	waits := testutil.ToFloat64(metrics.FetchLeaseWaits.WithLabelValues(metrics.CacheKindMetadata))
+	waits := testutil.ToFloat64(prom.FetchLeaseWaits.WithLabelValues(prom.CacheKindMetadata))
 	resA := startMetadataCalls(a, context.Background(), 1, u.URL+"/left-pad", "application/json")[0]
 	<-u.entered
 	resB := startMetadataCalls(b, context.Background(), 1, u.URL+"/left-pad", "application/json")[0]
-	waitForLeaseWaits(t, metrics.CacheKindMetadata, waits)
+	waitForLeaseWaits(t, prom.CacheKindMetadata, waits)
 	release()
 
 	for name, ch := range map[string]chan metadataCall{"a": resA, "b": resB} {
@@ -292,13 +292,13 @@ func TestFetchLeaseWaitOutlivesDetachedCaller(t *testing.T) {
 	fb.open()
 	a.Fetcher, b.Fetcher = fa, fb
 
-	waits := testutil.ToFloat64(metrics.FetchLeaseWaits.WithLabelValues(metrics.CacheKindArtifact))
+	waits := testutil.ToFloat64(prom.FetchLeaseWaits.WithLabelValues(prom.CacheKindArtifact))
 	resA := goFetchLeftPad(context.Background(), a)
 	<-fa.entered
 	leadCtx, cancelLead := context.WithCancel(DetachUpstreamFetch(context.Background()))
 	defer cancelLead()
 	resLead := goFetchLeftPad(leadCtx, b)
-	waitForLeaseWaits(t, metrics.CacheKindArtifact, waits)
+	waitForLeaseWaits(t, prom.CacheKindArtifact, waits)
 	resJoined := goFetchLeftPad(context.Background(), b)
 	waitForArtifactWaiters(t, b, 1)
 	cancelLead()
@@ -328,13 +328,13 @@ func TestFetchLeaseFailedFetchWaitersFetchInParallel(t *testing.T) {
 	fc := newGateFetcher(t, content, nil)
 	a.Fetcher, b.Fetcher, c.Fetcher = fa, fb, fc
 
-	waits := testutil.ToFloat64(metrics.FetchLeaseWaits.WithLabelValues(metrics.CacheKindArtifact))
+	waits := testutil.ToFloat64(prom.FetchLeaseWaits.WithLabelValues(prom.CacheKindArtifact))
 	resA := goFetchLeftPad(context.Background(), a)
 	<-fa.entered
 	resB := goFetchLeftPad(context.Background(), b)
-	waitForLeaseWaits(t, metrics.CacheKindArtifact, waits)
+	waitForLeaseWaits(t, prom.CacheKindArtifact, waits)
 	resC := goFetchLeftPad(context.Background(), c)
-	waitForLeaseWaits(t, metrics.CacheKindArtifact, waits+1)
+	waitForLeaseWaits(t, prom.CacheKindArtifact, waits+1)
 	fa.open()
 	if r := <-resA; r.err == nil {
 		t.Fatal("instance a: want the upstream error")
@@ -400,11 +400,11 @@ func TestFetchLeaseFailedMetadataServesStale(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 
 	status.Store(http.StatusServiceUnavailable)
-	waits := testutil.ToFloat64(metrics.FetchLeaseWaits.WithLabelValues(metrics.CacheKindMetadata))
+	waits := testutil.ToFloat64(prom.FetchLeaseWaits.WithLabelValues(prom.CacheKindMetadata))
 	resA := fetchMeta(a)
 	<-entered
 	resB := fetchMeta(b)
-	waitForLeaseWaits(t, metrics.CacheKindMetadata, waits)
+	waitForLeaseWaits(t, prom.CacheKindMetadata, waits)
 	open()
 
 	for name, ch := range map[string]chan metadataCall{"a": resA, "b": resB} {
@@ -419,7 +419,7 @@ func TestFetchLeaseFailedMetadataServesStale(t *testing.T) {
 
 func TestFetchLeaseNotUsedOnSQLite(t *testing.T) {
 	proxy, _, _, _ := setupTestProxy(t)
-	release, outcome, err := proxy.awaitFetchLease(context.Background(), metrics.CacheKindArtifact, "k", func() bool {
+	release, outcome, err := proxy.awaitFetchLease(context.Background(), prom.CacheKindArtifact, "k", func() bool {
 		t.Error("ready polled on SQLite")
 		return false
 	})

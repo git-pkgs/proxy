@@ -87,6 +87,9 @@ jobs:
   # the SQL drivers (#501). Building them for wasip1 keeps it that way; it
   # doesn't show that they run there. The backends and drivers are wired in
   # by internal/server and internal/cli, which are left out.
+  #
+  # Prometheus builds for wasip1, so the build doesn't notice it. The second
+  # step looks at the dependencies instead.
   wasm:
     name: wasm build
     runs-on: ubuntu-latest
@@ -105,6 +108,17 @@ jobs:
           GOOS: wasip1
           GOARCH: wasm
         run: go build ./internal/metadata/... ./internal/config ./internal/denylist ./internal/packageurl ./internal/storage ./internal/database ./internal/handler ./internal/mirror
+
+      - name: Check that the handlers don't depend on Prometheus
+        env:
+          GOOS: wasip1
+          GOARCH: wasm
+        run: |
+          deps=$(go list -deps ./internal/handler ./internal/mirror)
+          if grep prometheus <<<"$deps"; then
+            echo "::error::internal/handler or internal/mirror depends on the Prometheus packages above. Record through internal/metrics instead."
+            exit 1
+          fi
 
   helm:
     name: Helm chart
