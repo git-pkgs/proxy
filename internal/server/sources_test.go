@@ -15,7 +15,12 @@ func TestClientName(t *testing.T) {
 	}{
 		// Real User-Agents captured from these tools.
 		{`pip/21.2.4 {"ci":null,"cpu":"arm64"}`, "pip"},
+		{"python-requests/2.32.3", "python"},
+		{"python-httpx/0.28.1", "python"},
+		{"python-httpx2/2.0.0", "python"},
+		{"python-urllib3/2.5.0", "python"},
 		{"GoCommand/1 (+https://go.dev/cmd/go)", "go"},
+		{"git/2.54.0", "git"},
 		{"curl/8.7.1", "curl"},
 		{"npm/10.2.3 node/v20.10.0 darwin arm64 workspaces/false", "npm"},
 		{"docker/24.0.7 go/go1.20.10 kernel/6.5.0 os/linux", "docker"},
