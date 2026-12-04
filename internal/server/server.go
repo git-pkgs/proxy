@@ -494,8 +494,10 @@ func (s *Server) serve(listener net.Listener) error {
 }
 
 // mountProtocolHandlers mounts every ecosystem handler at the server's base
-// URL, and returns the Git handler, or nil without a Git cache.
+// URL, and returns the Git handler, or nil without a Git cache. It adds a
+// middleware to r, so it must be called before r has routes.
 func (s *Server) mountProtocolHandlers(r chi.Router, proxy *handler.Proxy) *handler.GitHandler {
+	r.Use(decodeDoubleEscapedPath)
 	return s.mountProtocolHandlersAt(r, proxy, s.cfg.BaseURL)
 }
 
