@@ -57,6 +57,7 @@ func (s *Server) handleUpstreams(w http.ResponseWriter, r *http.Request) {
 		Ecosystems: upstreamEcosystems(s.cfg.BaseURL, &s.cfg.Upstream),
 	}
 	upstreamStatuses(data.Ecosystems, s.activity, s.breakers.snapshot(), s.rateLimits.Holds(), time.Now())
+	sortUpstreamsByActivity(data.Ecosystems)
 	data.Summary = statusSummary(data.Ecosystems)
 
 	// The 60-second snapshot the analytics page reads, so a page load costs
@@ -74,6 +75,23 @@ func (s *Server) handleUpstreams(w http.ResponseWriter, r *http.Request) {
 	if err := s.templates.Render(w, "upstreams", data); err != nil {
 		s.logger.Error("failed to render upstreams", "error", err)
 	}
+}
+
+// sortUpstreamsByActivity puts ecosystems and rows with recent requests first.
+func sortUpstreamsByActivity(ecosystems []UpstreamEcosystem) {
+	for _, eco := range ecosystems {
+		rows := eco.Upstreams
+		sort.SliceStable(rows, func(i, j int) bool {
+			return rows[i].Status.Requests > 0 && rows[j].Status.Requests == 0
+		})
+	}
+	// After sorting, the first row tells us whether the ecosystem had requests.
+	active := func(eco UpstreamEcosystem) bool {
+		return len(eco.Upstreams) > 0 && eco.Upstreams[0].Status.Requests > 0
+	}
+	sort.SliceStable(ecosystems, func(i, j int) bool {
+		return active(ecosystems[i]) && !active(ecosystems[j])
+	})
 }
 
 // upstreamSetting is one config key on the upstreams page: a single URL
