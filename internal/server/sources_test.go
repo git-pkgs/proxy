@@ -24,6 +24,7 @@ func TestClientName(t *testing.T) {
 		{"curl/8.7.1", "curl"},
 		{"npm/10.2.3 node/v20.10.0 darwin arm64 workspaces/false", "npm"},
 		{"docker/24.0.7 go/go1.20.10 kernel/6.5.0 os/linux", "docker"},
+		{"crane/v0.1.4 go-containerregistry/v0.1.4", "crane"},
 		{"Debian APT-HTTP/1.3 (2.6.1)", "apt"},
 		{"bundler/2.4.22 rubygems/3.4.22", "bundler"},
 		{"pacman/7.0.0 (Linux x86_64) libalpm/15.0.0", "pacman"},

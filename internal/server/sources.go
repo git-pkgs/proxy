@@ -60,6 +60,7 @@ var knownClients = map[string]string{
 	"docker":            "docker",
 	"containerd":        "containerd",
 	"skopeo":            "skopeo",
+	"crane":             "crane",
 	"buildkit":          "buildkit",
 	"helm":              "helm",
 	"apt":               "apt",
