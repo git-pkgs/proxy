@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -254,6 +255,15 @@ func startHostedServer(t *testing.T, hosted config.HostedConfig) string {
 // what the test needs in its configuration.
 func startServerWith(t *testing.T, change func(*config.Config)) string {
 	t.Helper()
+	base, _ := startStoppableServer(t, change)
+	return base
+}
+
+// startStoppableServer is startServerWith for a test that stops the proxy
+// itself, to start another one on the same database. The test's end stops
+// it otherwise.
+func startStoppableServer(t *testing.T, change func(*config.Config)) (string, func()) {
+	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("reserving proxy address: %v", err)
@@ -281,15 +291,19 @@ func startServerWith(t *testing.T, change func(*config.Config)) string {
 	}
 	startErr := make(chan error, 1)
 	go func() { startErr <- proxyServer.Start(listener) }()
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = proxyServer.Shutdown(ctx)
-		if err := <-startErr; !errors.Is(err, http.ErrServerClosed) {
-			t.Errorf("server stopped with %v", err)
-		}
-	})
-	return cfg.BaseURL
+	var once sync.Once
+	stop := func() {
+		once.Do(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = proxyServer.Shutdown(ctx)
+			if err := <-startErr; !errors.Is(err, http.ErrServerClosed) {
+				t.Errorf("server stopped with %v", err)
+			}
+		})
+	}
+	t.Cleanup(stop)
+	return cfg.BaseURL, stop
 }
 
 func putArchive(t *testing.T, url, token string) int {

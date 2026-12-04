@@ -173,6 +173,23 @@ CREATE TABLE IF NOT EXISTS upstream_holds (
 	until_ms INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS builds (
+	id TEXT NOT NULL PRIMARY KEY,
+	builder TEXT NOT NULL,
+	name TEXT NOT NULL,
+	version TEXT NOT NULL,
+	filename TEXT NOT NULL,
+	params TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL,
+	error TEXT NOT NULL DEFAULT '',
+	sha256 TEXT NOT NULL DEFAULT '',
+	size INTEGER NOT NULL DEFAULT 0,
+	requested_at_ms INTEGER NOT NULL,
+	expires_at_ms INTEGER NOT NULL,
+	finished_at_ms INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_builds_name ON builds(name, requested_at_ms);
+
 CREATE TABLE IF NOT EXISTS metadata_snapshots (
 	id INTEGER PRIMARY KEY,
 	ecosystem TEXT NOT NULL,
@@ -368,6 +385,23 @@ CREATE TABLE IF NOT EXISTS upstream_holds (
 	host TEXT NOT NULL PRIMARY KEY,
 	until_ms BIGINT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS builds (
+	id TEXT NOT NULL PRIMARY KEY,
+	builder TEXT NOT NULL,
+	name TEXT NOT NULL,
+	version TEXT NOT NULL,
+	filename TEXT NOT NULL,
+	params TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL,
+	error TEXT NOT NULL DEFAULT '',
+	sha256 TEXT NOT NULL DEFAULT '',
+	size BIGINT NOT NULL DEFAULT 0,
+	requested_at_ms BIGINT NOT NULL,
+	expires_at_ms BIGINT NOT NULL,
+	finished_at_ms BIGINT NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_builds_name ON builds(name, requested_at_ms);
 
 CREATE TABLE IF NOT EXISTS metadata_snapshots (
 	id SERIAL PRIMARY KEY,
@@ -583,6 +617,7 @@ var migrations = []migration{
 	{"024_add_image_manifests", migrateAddImageManifests},
 	{"025_partial_artifacts_last_used_index", migratePartialArtifactsLastUsedIndex},
 	{"026_add_image_tags", migrateAddImageTags},
+	{"027_add_builds", migrateAddBuilds},
 }
 
 // isTableNotFound returns true if the error indicates a missing table.
@@ -937,10 +972,7 @@ func migrateAddFetchLeases(db *DB) error {
 // migrateAddUpstreamHolds creates the table through which instances sharing
 // the database honour each other's upstream rate-limit holds.
 func migrateAddUpstreamHolds(db *DB) error {
-	millis := "INTEGER"
-	if db.dialect == DialectPostgres {
-		millis = "BIGINT"
-	}
+	millis := db.millisColumn()
 	query := fmt.Sprintf(`CREATE TABLE IF NOT EXISTS upstream_holds (
 		host TEXT NOT NULL PRIMARY KEY,
 		until_ms %s NOT NULL
@@ -1070,10 +1102,7 @@ func migrateAddMetadataDates(db *DB) error {
 // migrateAddImageManifests creates the table of what container image
 // manifests reference, which retention's keep_latest reads.
 func migrateAddImageManifests(db *DB) error {
-	millis := "INTEGER"
-	if db.dialect == DialectPostgres {
-		millis = "BIGINT"
-	}
+	millis := db.millisColumn()
 	query := fmt.Sprintf(`CREATE TABLE IF NOT EXISTS image_manifests (
 		package_purl TEXT NOT NULL,
 		digest TEXT NOT NULL,
@@ -1270,6 +1299,43 @@ func migratePartialArtifactsLastUsedIndex(db *DB) error {
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("replacing artifacts last-used index: %w", err)
+	}
+	return nil
+}
+
+// millisColumn is the column type that holds a time as Unix milliseconds.
+func (db *DB) millisColumn() string {
+	if db.dialect == DialectPostgres {
+		return "BIGINT"
+	}
+	return "INTEGER"
+}
+
+// migrateAddBuilds creates the table of builds requested through
+// /api/builds, so a build's status outlasts a restart.
+func migrateAddBuilds(db *DB) error {
+	millis := db.millisColumn()
+	for _, q := range []string{
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS builds (
+			id TEXT NOT NULL PRIMARY KEY,
+			builder TEXT NOT NULL,
+			name TEXT NOT NULL,
+			version TEXT NOT NULL,
+			filename TEXT NOT NULL,
+			params TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL,
+			error TEXT NOT NULL DEFAULT '',
+			sha256 TEXT NOT NULL DEFAULT '',
+			size %[1]s NOT NULL DEFAULT 0,
+			requested_at_ms %[1]s NOT NULL,
+			expires_at_ms %[1]s NOT NULL,
+			finished_at_ms %[1]s NOT NULL DEFAULT 0
+		)`, millis),
+		`CREATE INDEX IF NOT EXISTS idx_builds_name ON builds(name, requested_at_ms)`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			return fmt.Errorf("creating builds table: %w", err)
+		}
 	}
 	return nil
 }

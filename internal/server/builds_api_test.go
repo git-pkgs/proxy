@@ -5,14 +5,17 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/git-pkgs/proxy/internal/config"
+	"github.com/git-pkgs/proxy/internal/database"
 )
 
 const builtFile = "built bytes"
@@ -398,8 +401,20 @@ func TestUnknownBuildIsNotFound(t *testing.T) {
 // A correctly signed URL stops working when its expiry has passed, also for
 // a build that is still open.
 func TestSignedURLExpires(t *testing.T) {
-	h := NewBuildsAPIHandler(t.Context(), nil, nil, &config.BuildingConfig{SigningKey: "build-key"}, "http://proxy", 0, nil)
-	job, _ := h.open(BuildRequest{Name: "ffmpeg", Version: "1", Filename: "f.tar"})
+	db, err := database.Create(filepath.Join(t.TempDir(), "builds.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	cfg := &config.BuildingConfig{Enabled: true, SigningKey: "build-key", Builders: []config.BuilderConfig{{Name: "mac", URL: "http://mac/build"}}}
+	if err := cfg.Validate(true); err != nil {
+		t.Fatal(err)
+	}
+	h := NewBuildsAPIHandler(t.Context(), nil, db, nil, cfg, "http://proxy", 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	job, _, err := h.open(BuildRequest{Builder: "mac", Name: "ffmpeg", Version: "1", Filename: "f.tar"})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	for name, tc := range map[string]struct {
 		exp  int64
@@ -509,5 +524,100 @@ func TestPackagePageWithoutBuildingHasNoBuilds(t *testing.T) {
 	status, page := packagePage(t, base, "ffmpeg")
 	if status != http.StatusOK || strings.Contains(page, `id="builds"`) {
 		t.Errorf("package page = %d, with builds section: %v; want 200 without", status, strings.Contains(page, `id="builds"`))
+	}
+}
+
+// startBuildServerOn starts a proxy with building enabled on the database
+// and storage in dir, and returns a function that stops it.
+func startBuildServerOn(t *testing.T, dir string, builder *testBuilder, timeout string) (string, func()) {
+	t.Helper()
+	return startStoppableServer(t, func(cfg *config.Config) {
+		cfg.Database.Path = filepath.Join(dir, "proxy.db")
+		cfg.Storage.URL = "file://" + filepath.Join(dir, "artifacts")
+		cfg.Hosted = config.HostedConfig{Enabled: true, Token: testHostedToken}
+		cfg.Building = config.BuildingConfig{
+			Enabled: true, SigningKey: "build-key", Timeout: timeout,
+			Builders: []config.BuilderConfig{{Name: "mac", URL: builder.URL}},
+		}
+	})
+}
+
+// onProxy points a URL the stopped proxy signed at the proxy started after
+// it, which listens on another port.
+func onProxy(signed, was, now string) string {
+	return now + strings.TrimPrefix(signed, was)
+}
+
+func TestOpenBuildOutlastsARestart(t *testing.T) {
+	builder := newTestBuilder(t)
+	dir := t.TempDir()
+	first, stop := startBuildServerOn(t, dir, builder, "1m")
+	job := requestBuild(t, first)
+	note := builder.note(t)
+	waitForBuildStatus(t, first, job.ID, buildStatusBuilding)
+	stop()
+
+	second, _ := startBuildServerOn(t, dir, builder, "1m")
+
+	restarted := buildJob(t, second, job.ID)
+	if restarted.Status != buildStatusBuilding || restarted.Params["platform"] != "linux/arm64" || !restarted.RequestedAt.Equal(job.RequestedAt.Truncate(time.Millisecond)) {
+		t.Errorf("build after the restart = %+v, want it as it was: building, with its params and time", restarted)
+	}
+	if _, page := packagePage(t, second, "ffmpeg"); !strings.Contains(page, `data-build-status="building"`) {
+		t.Error("package page after the restart does not show the open build")
+	}
+
+	// The builder finishes while the first proxy is gone and uploads to
+	// the one that replaced it.
+	if status, body := send(t, http.MethodPut, onProxy(note.UploadURL, first, second), "", builtFile); status != http.StatusCreated {
+		t.Fatalf("upload after the restart = %d %s, want 201", status, body)
+	}
+	if done := buildJob(t, second, job.ID); done.Status != buildStatusDone || done.Size != int64(len(builtFile)) {
+		t.Errorf("build = %+v, want done", done)
+	}
+	if builder.asked() != 1 {
+		t.Errorf("the builder was asked %d times, want once: a restart must not ask again", builder.asked())
+	}
+}
+
+func TestFailedBuildOutlastsARestart(t *testing.T) {
+	builder := newTestBuilder(t)
+	dir := t.TempDir()
+	first, stop := startBuildServerOn(t, dir, builder, "1m")
+	job := requestBuild(t, first)
+	note := builder.note(t)
+	send(t, http.MethodPost, note.FailureURL, "", `{"error":"configure failed"}`)
+	stop()
+
+	second, _ := startBuildServerOn(t, dir, builder, "1m")
+
+	if failed := buildJob(t, second, job.ID); failed.Status != buildStatusFailed || failed.Error != "configure failed" || failed.FinishedAt.IsZero() {
+		t.Errorf("build after the restart = %+v, want failed with its reason", failed)
+	}
+	if _, page := packagePage(t, second, "ffmpeg"); !strings.Contains(page, "configure failed") {
+		t.Error("package page after the restart does not show the failed build")
+	}
+}
+
+// The proxy that asked for the build fails it when its time is up. When
+// that proxy has stopped, the next one to look at the build does.
+func TestBuildWhoseProxyStoppedFailsWhenItsTimeIsUp(t *testing.T) {
+	builder := newTestBuilder(t)
+	dir := t.TempDir()
+	first, stop := startBuildServerOn(t, dir, builder, "1s")
+	job := requestBuild(t, first)
+	note := builder.note(t)
+	waitForBuildStatus(t, first, job.ID, buildStatusBuilding)
+	stop()
+	time.Sleep(time.Until(note.ExpiresAt) + 50*time.Millisecond)
+
+	second, _ := startBuildServerOn(t, dir, builder, "1s")
+
+	if failed := buildJob(t, second, job.ID); failed.Status != buildStatusFailed || !strings.Contains(failed.Error, "no upload within") {
+		t.Errorf("build = %+v, want failed by the timeout", failed)
+	}
+	// The file can be asked for again.
+	if again := requestBuild(t, second); again.ID == job.ID {
+		t.Error("the new request reported the failed build")
 	}
 }

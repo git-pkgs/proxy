@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/git-pkgs/proxy/internal/config"
+	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/handler"
 	"github.com/go-chi/chi/v5"
 )
@@ -36,13 +37,14 @@ const (
 	buildEcosystem      = "generic"
 	buildNotifyTimeout  = 30 * time.Second
 	buildRequestMaxBody = 1 << 20
-	buildJobsKept       = 200
 	buildIDBytes        = 12
+	// buildsKeptFor is how long a finished build stays in the database.
+	buildsKeptFor = 30 * 24 * time.Hour
 
-	buildStatusRequested = "requested" // the builder has not accepted it yet
-	buildStatusBuilding  = "building"  // accepted, waiting for the upload
-	buildStatusDone      = "done"
-	buildStatusFailed    = "failed"
+	buildStatusRequested = database.BuildRequested
+	buildStatusBuilding  = database.BuildBuilding
+	buildStatusDone      = database.BuildDone
+	buildStatusFailed    = database.BuildFailed
 
 	buildActionUpload = "upload"
 	buildActionFail   = "fail"
@@ -67,6 +69,9 @@ type BuildJob struct {
 	Size        int64     `json:"size,omitempty"`
 	RequestedAt time.Time `json:"requested_at"`
 	FinishedAt  time.Time `json:"finished_at,omitzero"`
+
+	// expiresAt is when the builder's time to upload ends.
+	expiresAt time.Time
 }
 
 // BuilderNotification is what the proxy POSTs to a builder.
@@ -87,6 +92,7 @@ type BuilderNotification struct {
 // BuildsAPIHandler serves /api/builds and the routes a builder answers on.
 type BuildsAPIHandler struct {
 	proxy          *handler.Proxy
+	db             *database.DB
 	hosted         *HostedAPIHandler
 	builders       map[string]config.BuilderConfig
 	signingKey     []byte
@@ -97,14 +103,16 @@ type BuildsAPIHandler struct {
 	logger         *slog.Logger
 	ctx            context.Context
 
-	mu    sync.Mutex
-	jobs  map[string]*BuildJob
-	order []string
+	// opening makes looking for an open build and recording a new one a
+	// single step in this instance.
+	opening sync.Mutex
 }
 
-// NewBuildsAPIHandler creates the /api/builds handler. ctx ends the waits of
-// builds that are still open when the server stops.
-func NewBuildsAPIHandler(ctx context.Context, proxy *handler.Proxy, hosted *HostedAPIHandler, cfg *config.BuildingConfig, baseURL string, maxUploadBytes int64, logger *slog.Logger) *BuildsAPIHandler {
+// NewBuildsAPIHandler creates the /api/builds handler. Builds are kept in
+// db, so their status outlasts a restart: a build stays open there until its
+// file arrives or its time is up. ctx ends requests to builders that are
+// under way when the server stops.
+func NewBuildsAPIHandler(ctx context.Context, proxy *handler.Proxy, db *database.DB, hosted *HostedAPIHandler, cfg *config.BuildingConfig, baseURL string, maxUploadBytes int64, logger *slog.Logger) *BuildsAPIHandler {
 	builders := make(map[string]config.BuilderConfig, len(cfg.Builders))
 	for _, b := range cfg.Builders {
 		builders[b.Name] = b
@@ -115,6 +123,7 @@ func NewBuildsAPIHandler(ctx context.Context, proxy *handler.Proxy, hosted *Host
 	}
 	return &BuildsAPIHandler{
 		proxy:          proxy,
+		db:             db,
 		hosted:         hosted,
 		builders:       builders,
 		signingKey:     []byte(cfg.SigningKeyExpanded()),
@@ -124,7 +133,6 @@ func NewBuildsAPIHandler(ctx context.Context, proxy *handler.Proxy, hosted *Host
 		client:         &http.Client{Timeout: buildNotifyTimeout},
 		logger:         logger,
 		ctx:            ctx,
-		jobs:           make(map[string]*BuildJob),
 	}
 }
 
@@ -150,7 +158,7 @@ func (s *Server) mountHostedAPI(ctx context.Context, r chi.Router, proxy *handle
 	if !s.cfg.Building.Enabled {
 		return
 	}
-	s.builds = NewBuildsAPIHandler(ctx, proxy, hosted, &s.cfg.Building, s.cfg.BaseURL, s.cfg.Hosted.MaxUploadBytes(), s.logger)
+	s.builds = NewBuildsAPIHandler(ctx, proxy, s.db, hosted, &s.cfg.Building, s.cfg.BaseURL, s.cfg.Hosted.MaxUploadBytes(), s.logger)
 	registerBuildRoutes(r, s.builds, s.cfg.Hosted.TokenExpanded())
 }
 
@@ -176,14 +184,19 @@ func (h *BuildsAPIHandler) HandleCreate(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	job, created := h.open(req)
+	job, created, err := h.open(req)
+	if err != nil {
+		h.logger.Error("failed to record build", "error", err)
+		internalError(w, "failed to record the build")
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	if !created {
 		// The same file is already being built: report that build.
 		writeJSON(w, job)
 		return
 	}
-	go h.run(job.ID, builder)
+	go h.run(job, builder)
 	w.WriteHeader(http.StatusAccepted)
 	writeJSON(w, job)
 }
@@ -223,13 +236,11 @@ func (h *BuildsAPIHandler) HandleUpload(w http.ResponseWriter, r *http.Request) 
 	pushed, err := h.proxy.PushLocalArtifact(r.Context(), buildEcosystem, target, body, r.Header.Get("Content-Type"), wantSHA256)
 	if err != nil {
 		// A refused upload ends the build: the builder got its one try.
-		h.finish(job.ID, func(j *BuildJob) { j.Status, j.Error = buildStatusFailed, "upload refused: "+err.Error() })
+		h.fail(job.ID, "upload refused: "+err.Error())
 		h.hosted.pushError(w, err)
 		return
 	}
-	h.finish(job.ID, func(j *BuildJob) {
-		j.Status, j.SHA256, j.Size = buildStatusDone, pushed.SHA256, pushed.Size
-	})
+	h.finish(job.ID, buildStatusDone, "", pushed.SHA256, pushed.Size)
 	h.logger.Info("stored built file", "build", job.ID, "builder", job.Builder,
 		"name", target.Name, "version", target.Version, "filename", target.Filename, "sha256", pushed.SHA256)
 
@@ -251,7 +262,7 @@ func (h *BuildsAPIHandler) HandleFailed(w http.ResponseWriter, r *http.Request) 
 	if report.Error == "" {
 		report.Error = "the builder reported a failure without a reason"
 	}
-	h.finish(job.ID, func(j *BuildJob) { j.Status, j.Error = buildStatusFailed, report.Error })
+	h.fail(job.ID, report.Error)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -288,11 +299,10 @@ func (h *BuildsAPIHandler) signedURL(route, action, id string, exp int64) string
 	return fmt.Sprintf("%s%s?id=%s&exp=%d&sig=%s", h.uploadBaseURL, route, url.QueryEscape(id), exp, h.sign(action, id, exp))
 }
 
-// run hands the build to the builder and fails it when nothing was uploaded
-// in time.
-func (h *BuildsAPIHandler) run(id string, builder config.BuilderConfig) {
-	job, _ := h.snapshot(id)
-	expires := time.Now().Add(h.timeout)
+// run hands the build to the builder. Nothing waits for the upload here:
+// a build whose time is up is failed by whoever looks at it next (expire).
+func (h *BuildsAPIHandler) run(job BuildJob, builder config.BuilderConfig) {
+	id, expires := job.ID, job.expiresAt
 	note := BuilderNotification{
 		ID: id, Ecosystem: buildEcosystem,
 		Name: job.Name, Version: job.Version, Filename: job.Filename, Params: job.Params,
@@ -302,23 +312,11 @@ func (h *BuildsAPIHandler) run(id string, builder config.BuilderConfig) {
 	}
 	if err := h.notify(builder, note); err != nil {
 		h.logger.Warn("builder did not take the build", "build", id, "builder", builder.Name, "error", err)
-		h.finish(id, func(j *BuildJob) {
-			j.Status, j.Error = buildStatusFailed, "builder did not take the build: "+err.Error()
-		})
+		h.fail(id, "builder did not take the build: "+err.Error())
 		return
 	}
-	h.update(id, func(j *BuildJob) {
-		if j.Status == buildStatusRequested {
-			j.Status = buildStatusBuilding
-		}
-	})
-
-	timer := time.NewTimer(time.Until(expires))
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-		h.finish(id, func(j *BuildJob) { j.Status, j.Error = buildStatusFailed, "no upload within "+h.timeout.String() })
-	case <-h.ctx.Done():
+	if err := h.db.MarkBuildBuilding(id); err != nil {
+		h.logger.Error("failed to record that the build started", "build", id, "error", err)
 	}
 }
 
@@ -348,55 +346,98 @@ func (h *BuildsAPIHandler) notify(builder config.BuilderConfig, note BuilderNoti
 }
 
 // open returns the open build for the request's file, or starts one.
-func (h *BuildsAPIHandler) open(req BuildRequest) (BuildJob, bool) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	for _, id := range h.order {
-		j := h.jobs[id]
-		if (j.Status == buildStatusRequested || j.Status == buildStatusBuilding) &&
-			j.Name == req.Name && j.Version == req.Version && j.Filename == req.Filename {
-			return *j, false
+func (h *BuildsAPIHandler) open(req BuildRequest) (BuildJob, bool, error) {
+	h.opening.Lock()
+	defer h.opening.Unlock()
+	now := time.Now()
+	h.expire(now)
+	existing, err := h.db.OpenBuild(req.Name, req.Version, req.Filename)
+	if err != nil {
+		return BuildJob{}, false, err
+	}
+	if existing != nil {
+		return buildJobOf(*existing), false, nil
+	}
+	// A failed delete only leaves old rows for the next request.
+	if err := h.db.DeleteBuildsFinishedBefore(now.Add(-buildsKeptFor)); err != nil {
+		h.logger.Warn("failed to delete old builds", "error", err)
+	}
+	params := ""
+	if len(req.Params) > 0 {
+		encoded, err := json.Marshal(req.Params)
+		if err != nil {
+			return BuildJob{}, false, err
 		}
+		params = string(encoded)
 	}
 	raw := make([]byte, buildIDBytes)
 	_, _ = rand.Read(raw)
-	job := &BuildJob{ID: hex.EncodeToString(raw), BuildRequest: req, Status: buildStatusRequested, RequestedAt: time.Now().UTC()}
-	h.jobs[job.ID] = job
-	h.order = append(h.order, job.ID)
-	if len(h.order) > buildJobsKept {
-		delete(h.jobs, h.order[0])
-		h.order = h.order[1:]
+	row := database.Build{
+		ID: hex.EncodeToString(raw), Builder: req.Builder,
+		Name: req.Name, Version: req.Version, Filename: req.Filename, Params: params,
+		Status: buildStatusRequested, RequestedAtMS: now.UnixMilli(), ExpiresAtMS: now.Add(h.timeout).UnixMilli(),
 	}
-	return *job, true
+	if err := h.db.InsertBuild(row); err != nil {
+		return BuildJob{}, false, err
+	}
+	return buildJobOf(row), true, nil
+}
+
+// expire fails the open builds whose time is up. It runs before every read
+// instead of on a timer, so it doesn't matter whether the instance that
+// asked for a build is still running.
+func (h *BuildsAPIHandler) expire(now time.Time) {
+	if err := h.db.FailExpiredBuilds(now, h.timeoutError()); err != nil {
+		h.logger.Warn("failed to fail expired builds", "error", err)
+	}
+}
+
+func (h *BuildsAPIHandler) timeoutError() string {
+	return "no upload within " + h.timeout.String()
 }
 
 func (h *BuildsAPIHandler) snapshot(id string) (BuildJob, bool) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	job, ok := h.jobs[id]
-	if !ok {
+	h.expire(time.Now())
+	row, err := h.db.GetBuild(id)
+	if err != nil {
+		h.logger.Error("failed to read build", "build", id, "error", err)
 		return BuildJob{}, false
 	}
-	return *job, true
-}
-
-func (h *BuildsAPIHandler) update(id string, change func(*BuildJob)) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if job, ok := h.jobs[id]; ok {
-		change(job)
+	if row == nil {
+		return BuildJob{}, false
 	}
+	return buildJobOf(*row), true
 }
 
 // finish ends a build that is still open; a build ends once.
-func (h *BuildsAPIHandler) finish(id string, change func(*BuildJob)) {
-	h.update(id, func(j *BuildJob) {
-		if j.Status == buildStatusDone || j.Status == buildStatusFailed {
-			return
-		}
-		change(j)
-		j.FinishedAt = time.Now().UTC()
-	})
+func (h *BuildsAPIHandler) finish(id, status, errText, sha256 string, size int64) {
+	if _, err := h.db.FinishBuild(id, status, errText, sha256, size, time.Now()); err != nil {
+		h.logger.Error("failed to record the end of a build", "build", id, "status", status, "error", err)
+	}
+}
+
+func (h *BuildsAPIHandler) fail(id, errText string) {
+	h.finish(id, buildStatusFailed, errText, "", 0)
+}
+
+// buildJobOf is a stored build as the API and the package page show it.
+func buildJobOf(row database.Build) BuildJob {
+	job := BuildJob{
+		ID: row.ID,
+		BuildRequest: BuildRequest{
+			Builder: row.Builder, Name: row.Name, Version: row.Version, Filename: row.Filename,
+		},
+		Status: row.Status, Error: row.Error, SHA256: row.SHA256, Size: row.Size,
+		RequestedAt: time.UnixMilli(row.RequestedAtMS).UTC(),
+		expiresAt:   time.UnixMilli(row.ExpiresAtMS),
+	}
+	if row.Params != "" {
+		_ = json.Unmarshal([]byte(row.Params), &job.Params)
+	}
+	if row.FinishedAtMS != 0 {
+		job.FinishedAt = time.UnixMilli(row.FinishedAtMS).UTC()
+	}
+	return job
 }
 
 // PackageBuilds returns what the package page shows of a hosted package's
@@ -407,23 +448,15 @@ func (h *BuildsAPIHandler) PackageBuilds(ecosystem, name string) []BuildJob {
 	if h == nil || ecosystem != buildEcosystem {
 		return nil
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	var out []BuildJob
-	seen := make(map[[2]string]bool)
-	for i := len(h.order) - 1; i >= 0; i-- {
-		j := h.jobs[h.order[i]]
-		if j.Name != name {
-			continue
-		}
-		file := [2]string{j.Version, j.Filename}
-		if seen[file] {
-			continue
-		}
-		seen[file] = true
-		if j.Status != buildStatusDone {
-			out = append(out, *j)
-		}
+	h.expire(time.Now())
+	rows, err := h.db.PackageBuilds(name)
+	if err != nil {
+		h.logger.Error("failed to read builds", "name", name, "error", err)
+		return nil
+	}
+	out := make([]BuildJob, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, buildJobOf(row))
 	}
 	return out
 }
