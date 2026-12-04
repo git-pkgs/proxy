@@ -2,45 +2,18 @@ package server
 
 import (
 	"context"
-	"net/url"
 	"strings"
 	"time"
 
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/codeartifact"
+	"github.com/git-pkgs/proxy/internal/config"
 )
-
-// codeArtifactEndpoint parses a CodeArtifact repository host,
-// {domain}-{owner}.d.codeartifact.{region}.amazonaws.com.
-func codeArtifactEndpoint(rawURL string) (domain, owner, region string, ok bool) {
-	parsed, err := url.Parse(rawURL)
-	if err != nil {
-		return "", "", "", false
-	}
-
-	labels := strings.Split(strings.ToLower(parsed.Hostname()), ".")
-	if len(labels) < 6 || labels[1] != "d" || labels[2] != "codeartifact" {
-		return "", "", "", false
-	}
-	if suffix := strings.Join(labels[4:], "."); suffix != "amazonaws.com" && suffix != "amazonaws.com.cn" {
-		return "", "", "", false
-	}
-
-	i := strings.LastIndexByte(labels[0], '-')
-	if i < 1 {
-		return "", "", "", false
-	}
-	domain, owner, region = labels[0][:i], labels[0][i+1:], labels[3]
-	if len(owner) != 12 || strings.Trim(owner, "0123456789") != "" || region == "" {
-		return "", "", "", false
-	}
-	return domain, owner, region, true
-}
 
 // codeArtifactHeader returns the CodeArtifact token for rawURL as Bearer.
 // Tokens are cached per domain, owner and region.
 func (e *ecrTokens) codeArtifactHeader(rawURL, region string) (name, value string) {
-	domain, owner, hostRegion, ok := codeArtifactEndpoint(rawURL)
+	domain, owner, hostRegion, ok := config.CodeArtifactEndpoint(rawURL)
 	if !ok {
 		return "", ""
 	}

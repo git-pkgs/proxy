@@ -2510,7 +2510,7 @@ func (u *UpstreamConfig) validateAuth() error {
 		switch strings.ToLower(auth.Type) {
 		case "bearer", "basic", "header", "ecr":
 		case "codeartifact":
-			if !codeArtifactHost(pattern) {
+			if _, _, _, ok := CodeArtifactEndpoint(pattern); !ok {
 				return fmt.Errorf("invalid upstream.auth %q: type codeartifact needs a {domain}-{owner}.d.codeartifact.{region}.amazonaws.com URL", authScopeName(pattern))
 			}
 		default:
@@ -2530,10 +2530,31 @@ func authScopeName(pattern string) string {
 	return (&url.URL{Scheme: parsed.Scheme, Host: parsed.Host, Path: parsed.Path, RawPath: parsed.RawPath}).String()
 }
 
-// codeArtifactHost reports whether a URL is on a CodeArtifact repository host.
-func codeArtifactHost(rawURL string) bool {
+// CodeArtifactEndpoint parses a CodeArtifact repository host,
+// {domain}-{owner}.d.codeartifact.{region}.amazonaws.com.
+func CodeArtifactEndpoint(rawURL string) (domain, owner, region string, ok bool) {
 	parsed, err := url.Parse(rawURL)
-	return err == nil && strings.Contains(strings.ToLower(parsed.Hostname()), ".d.codeartifact.")
+	if err != nil {
+		return "", "", "", false
+	}
+
+	labels := strings.Split(strings.ToLower(parsed.Hostname()), ".")
+	if len(labels) < 6 || labels[1] != "d" || labels[2] != "codeartifact" {
+		return "", "", "", false
+	}
+	if suffix := strings.Join(labels[4:], "."); suffix != "amazonaws.com" && suffix != "amazonaws.com.cn" {
+		return "", "", "", false
+	}
+
+	i := strings.LastIndexByte(labels[0], '-')
+	if i < 1 {
+		return "", "", "", false
+	}
+	domain, owner, region = labels[0][:i], labels[0][i+1:], labels[3]
+	if len(owner) != 12 || strings.Trim(owner, "0123456789") != "" || region == "" {
+		return "", "", "", false
+	}
+	return domain, owner, region, true
 }
 
 // ECR and CodeArtifact entries get their credentials from AWS.

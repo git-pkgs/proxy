@@ -22,9 +22,9 @@ func TestCodeArtifactEndpoint(t *testing.T) {
 		{"https://registry.npmjs.org/", "", "", "", false},
 	}
 	for _, tt := range tests {
-		domain, owner, region, ok := codeArtifactEndpoint(tt.url)
+		domain, owner, region, ok := config.CodeArtifactEndpoint(tt.url)
 		if domain != tt.domain || owner != tt.owner || region != tt.region || ok != tt.ok {
-			t.Errorf("codeArtifactEndpoint(%q) = %q, %q, %q, %v", tt.url, domain, owner, region, ok)
+			t.Errorf("CodeArtifactEndpoint(%q) = %q, %q, %q, %v", tt.url, domain, owner, region, ok)
 		}
 	}
 }
