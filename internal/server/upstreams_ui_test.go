@@ -201,6 +201,39 @@ func TestUpstreamsPageShowsStatus(t *testing.T) {
 	}
 }
 
+func TestUpstreamsPageShowsRecentActivityFirst(t *testing.T) {
+	files := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(files.Close)
+	cfg, _ := startGitTestServer(t, func(cfg *config.Config) {
+		cfg.Upstream.Generic = map[string]string{
+			"a-idle":   "https://a.example.org",
+			"b-idle":   "https://b.example.org",
+			"c-active": files.URL,
+		}
+	})
+
+	request(t, http.MethodGet, cfg.BaseURL+"/generic/c-active/tool.tar.gz", "", nil)
+	status, body := request(t, http.MethodGet, cfg.BaseURL+"/ui/upstreams", "", nil)
+	if status != http.StatusOK {
+		t.Fatalf("status %d\n%s", status, body)
+	}
+	previous := -1
+	for _, marker := range []string{
+		`id="ecosystem-generic"`,
+		"/generic/c-active/",
+		"/generic/a-idle/",
+		"/generic/b-idle/",
+		`id="ecosystem-npm"`,
+		`id="ecosystem-cargo"`,
+	} {
+		pos := strings.Index(body, marker)
+		if pos <= previous {
+			t.Fatalf("%q is missing or out of order", marker)
+		}
+		previous = pos
+	}
+}
+
 // section returns body from marker to the next ecosystem card.
 func section(t *testing.T, body, marker string) string {
 	t.Helper()
