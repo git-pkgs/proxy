@@ -13,6 +13,7 @@ import (
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/handler"
+	"github.com/git-pkgs/proxy/internal/maintenance"
 	"github.com/git-pkgs/proxy/internal/retention"
 	"github.com/git-pkgs/registries/fetch"
 )
@@ -120,14 +121,14 @@ func TestAlpineRetentionEvictsAndRefetches(t *testing.T) {
 
 	rules := retention.Rules{Ecosystems: map[string]time.Duration{"alpine": retentionDay}}
 	now := time.Now()
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
 	if !alpineArtifact(t, db, file).StoragePath.Valid {
 		t.Fatal("package used today was evicted")
 	}
 
 	old := now.Add(-2 * retentionDay)
 	alpineBackdate(t, db, file, old, old)
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
 	if alpineArtifact(t, db, file).StoragePath.Valid {
 		t.Fatal("package unused for two days kept under a one-day rule")
 	}
@@ -138,7 +139,7 @@ func TestAlpineRetentionEvictsAndRefetches(t *testing.T) {
 	}
 	art := alpineArtifact(t, db, file)
 	alpineBackdate(t, db, file, art.FetchedAt.Time, now.Add(-30*retentionDay))
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 	if !alpineArtifact(t, db, file).StoragePath.Valid {
 		t.Error("refetched package evicted again by the next sweep")
 	}
@@ -184,7 +185,7 @@ func TestAlpineRetentionPackageRules(t *testing.T) {
 		if err != nil {
 			t.Fatalf("RetentionRules(%s): %v", key, err)
 		}
-		sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+		maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 
 		for file, want := range files {
 			if got := alpineArtifact(t, db, file).StoragePath.Valid; got != want {

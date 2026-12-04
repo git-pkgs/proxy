@@ -13,6 +13,7 @@ import (
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/handler"
+	"github.com/git-pkgs/proxy/internal/maintenance"
 	"github.com/git-pkgs/proxy/internal/retention"
 	"github.com/git-pkgs/registries/fetch"
 )
@@ -125,14 +126,14 @@ func TestJuliaRetentionEvictsAndRefetches(t *testing.T) {
 
 	rules := retention.Rules{Ecosystems: map[string]time.Duration{"julia": retentionDay}}
 	now := time.Now()
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
 	if !juliaArtifact(t, db, juliaArtifactHsh).StoragePath.Valid {
 		t.Fatal("artifact used today was evicted")
 	}
 
 	old := now.Add(-2 * retentionDay)
 	juliaBackdate(t, db, juliaArtifactHsh, old, old)
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
 	if juliaArtifact(t, db, juliaArtifactHsh).StoragePath.Valid {
 		t.Fatal("artifact unused for two days kept under a one-day rule")
 	}
@@ -143,7 +144,7 @@ func TestJuliaRetentionEvictsAndRefetches(t *testing.T) {
 	}
 	art := juliaArtifact(t, db, juliaArtifactHsh)
 	juliaBackdate(t, db, juliaArtifactHsh, art.FetchedAt.Time, now.Add(-30*retentionDay))
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 	if !juliaArtifact(t, db, juliaArtifactHsh).StoragePath.Valid {
 		t.Error("refetched artifact evicted again by the next sweep")
 	}
@@ -171,7 +172,7 @@ func TestJuliaRetentionEcosystemRuleAndDefault(t *testing.T) {
 		juliaBackdate(t, db, juliaPackageHash, old, old)
 		juliaBackdate(t, db, juliaArtifactHsh, old, old)
 		juliaBackdate(t, db, juliaRegistryHsh, old, old)
-		sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+		maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 
 		if juliaArtifact(t, db, juliaPackageHash).StoragePath.Valid {
 			t.Errorf("with %+v: package tarball kept", rules)

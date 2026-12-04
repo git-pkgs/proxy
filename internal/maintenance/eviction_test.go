@@ -1,4 +1,4 @@
-package server
+package maintenance
 
 import (
 	"context"
@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/storage"
 	"github.com/git-pkgs/proxy/internal/storage/backend"
@@ -128,7 +127,7 @@ func TestEvictLRU_NoEvictionWhenUnderLimit(t *testing.T) {
 
 	seedArtifact(t, ctx, db, store, "pkg-a", 100, time.Now())
 
-	evictLRU(ctx, db, store, logger, 1024)
+	EvictLRU(ctx, db, store, logger, 1024, DefaultEvictionBatch)
 
 	count, err := db.GetCachedArtifactCount()
 	if err != nil {
@@ -150,7 +149,7 @@ func TestEvictLRU_EvictsOldestFirst(t *testing.T) {
 	seedArtifact(t, ctx, db, store, "new-pkg", 500, now)
 
 	// Total is 1500 bytes, limit to 1100 so only the oldest gets evicted
-	evictLRU(ctx, db, store, logger, 1100)
+	EvictLRU(ctx, db, store, logger, 1100, DefaultEvictionBatch)
 
 	// old-pkg should be evicted
 	art, err := db.GetArtifact("pkg:npm/old-pkg@1.0.0", "old-pkg-1.0.0.tgz")
@@ -198,7 +197,7 @@ func TestEvictLRU_EvictsMultipleToGetUnderLimit(t *testing.T) {
 	seedArtifact(t, ctx, db, store, "pkg-4", 400, now)
 
 	// Total is 1600 bytes, limit to 900 so pkg-1 and pkg-2 get evicted
-	evictLRU(ctx, db, store, logger, 900)
+	EvictLRU(ctx, db, store, logger, 900, DefaultEvictionBatch)
 
 	count, err := db.GetCachedArtifactCount()
 	if err != nil {
@@ -226,7 +225,7 @@ func TestEvictLRU_NothingToEvictWhenEmpty(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
 	// Should not panic or error with no artifacts
-	evictLRU(ctx, db, store, logger, 1024)
+	EvictLRU(ctx, db, store, logger, 1024, DefaultEvictionBatch)
 
 	count, err := db.GetCachedArtifactCount()
 	if err != nil {
@@ -250,7 +249,7 @@ func TestEvictLRU_StorageFileDeleted(t *testing.T) {
 		t.Fatal("expected artifact file to exist before eviction")
 	}
 
-	evictLRU(ctx, db, store, logger, 500)
+	EvictLRU(ctx, db, store, logger, 500, DefaultEvictionBatch)
 
 	exists, _ = store.Exists(ctx, storagePath)
 	if exists {
@@ -266,63 +265,6 @@ func TestEvictLRU_StorageFileDeleted(t *testing.T) {
 	}
 	if art.Size.Valid {
 		t.Error("expected size to be NULL after eviction")
-	}
-}
-
-func TestStartEvictionLoop_UnlimitedSkips(t *testing.T) {
-	tempDir := t.TempDir()
-	dbPath := filepath.Join(tempDir, "test.db")
-	storagePath := filepath.Join(tempDir, "artifacts")
-
-	db, err := database.Create(dbPath)
-	if err != nil {
-		t.Fatalf("failed to create database: %v", err)
-	}
-	defer func() { _ = db.Close() }()
-
-	store, err := backend.OpenBucket(context.Background(), "file://"+storagePath)
-	if err != nil {
-		t.Fatalf("failed to create storage: %v", err)
-	}
-
-	cfg := defaultTestConfig(storagePath, dbPath)
-
-	s := &Server{
-		cfg:     cfg,
-		db:      db,
-		storage: store,
-		logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-
-	// Should return immediately since max_size is empty (unlimited)
-	done := make(chan struct{})
-	go func() {
-		s.startEvictionLoop(ctx)
-		close(done)
-	}()
-
-	select {
-	case <-done:
-		// Good, returned immediately
-	case <-time.After(1 * time.Second):
-		t.Error("startEvictionLoop should return immediately when max_size is unlimited")
-		cancel()
-	}
-}
-
-func defaultTestConfig(storagePath, dbPath string) *config.Config {
-	return &config.Config{
-		Listen:  ":8080",
-		BaseURL: "http://localhost:8080",
-		Storage: config.StorageConfig{URL: "file://" + storagePath, MaxSize: ""},
-		Database: config.DatabaseConfig{
-			Driver: "sqlite",
-			Path:   dbPath,
-		},
-		Log: config.LogConfig{Level: "info", Format: "text"},
 	}
 }
 
@@ -347,12 +289,12 @@ func runEvictionWithDeadline(t *testing.T, ctx context.Context, db *database.DB,
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		evictLRU(ctx, db, store, logger, maxSize)
+		EvictLRU(ctx, db, store, logger, maxSize, DefaultEvictionBatch)
 	}()
 	select {
 	case <-done:
 	case <-time.After(10 * time.Second):
-		t.Fatal("evictLRU never returned: it is retrying records it cannot evict")
+		t.Fatal("EvictLRU never returned: it is retrying records it cannot evict")
 	}
 }
 
@@ -483,7 +425,7 @@ func TestEvictBatch_SkipsRecordThatMoved(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	seedArtifact(t, ctx, db, store, "moved", 1000, time.Now().Add(-time.Hour))
 
-	stale, err := db.GetLeastRecentlyUsedArtifacts(evictionBatch)
+	stale, err := db.GetLeastRecentlyUsedArtifacts(DefaultEvictionBatch)
 	if err != nil || len(stale) != 1 {
 		t.Fatalf("reading LRU rows: %v, %v", stale, err)
 	}
@@ -527,7 +469,7 @@ func TestEvictBatch_KeepsRecordWhenQueueingFails(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	seedArtifact(t, ctx, db, store, "unqueued", 1000, time.Now().Add(-time.Hour))
 
-	rows, err := db.GetLeastRecentlyUsedArtifacts(evictionBatch)
+	rows, err := db.GetLeastRecentlyUsedArtifacts(DefaultEvictionBatch)
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("reading LRU rows: %v, %v", rows, err)
 	}
@@ -558,7 +500,7 @@ func TestEvictBatch_DequeuesDeletedObjects(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	seedArtifact(t, ctx, db, store, "gone", 1000, time.Now().Add(-time.Hour))
 
-	rows, err := db.GetLeastRecentlyUsedArtifacts(evictionBatch)
+	rows, err := db.GetLeastRecentlyUsedArtifacts(DefaultEvictionBatch)
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("reading LRU rows: %v, %v", rows, err)
 	}

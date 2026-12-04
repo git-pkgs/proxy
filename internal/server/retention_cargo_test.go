@@ -14,6 +14,7 @@ import (
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/handler"
+	"github.com/git-pkgs/proxy/internal/maintenance"
 	"github.com/git-pkgs/proxy/internal/mirror"
 	"github.com/git-pkgs/proxy/internal/retention"
 	"github.com/git-pkgs/registries/fetch"
@@ -111,14 +112,14 @@ func TestCargoRetentionEvictsAndRefetches(t *testing.T) {
 
 	rules := retention.Rules{Ecosystems: map[string]time.Duration{"cargo": retentionDay}}
 	now := time.Now()
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
 	if !cargoArtifact(t, db, crate).StoragePath.Valid {
 		t.Fatal("crate used today was evicted")
 	}
 
 	old := now.Add(-2 * retentionDay)
 	cargoBackdate(t, db, crate, old, old)
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
 	if cargoArtifact(t, db, crate).StoragePath.Valid {
 		t.Fatal("crate unused for two days kept under a one-day rule")
 	}
@@ -129,7 +130,7 @@ func TestCargoRetentionEvictsAndRefetches(t *testing.T) {
 	}
 	art := cargoArtifact(t, db, crate)
 	cargoBackdate(t, db, crate, art.FetchedAt.Time, now.Add(-30*retentionDay))
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 	if !cargoArtifact(t, db, crate).StoragePath.Valid {
 		t.Error("refetched crate evicted again by the next sweep")
 	}
@@ -178,7 +179,7 @@ func TestCargoRetentionPackageRules(t *testing.T) {
 		if err != nil {
 			t.Fatalf("RetentionRules(%s): %v", tt.key, err)
 		}
-		sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+		maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 
 		if got := cargoArtifact(t, db, inflector).StoragePath.Valid; got != tt.keepInflector {
 			t.Errorf("with %s: Inflector cached = %v, want %v", tt.key, got, tt.keepInflector)
@@ -232,7 +233,7 @@ func TestCargoRetentionCoversMirroredCrates(t *testing.T) {
 		t.Fatalf("backdating %s: %v", crate, err)
 	}
 	rules := retention.Rules{Ecosystems: map[string]time.Duration{"cargo": retentionDay}}
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 	if cargoArtifact(t, db, crate).StoragePath.Valid {
 		t.Error("never-served mirrored crate kept past the cargo rule")
 	}

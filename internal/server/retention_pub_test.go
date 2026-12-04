@@ -14,6 +14,7 @@ import (
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/handler"
+	"github.com/git-pkgs/proxy/internal/maintenance"
 	"github.com/git-pkgs/proxy/internal/mirror"
 	"github.com/git-pkgs/proxy/internal/retention"
 	"github.com/git-pkgs/registries/fetch"
@@ -117,14 +118,14 @@ func TestPubRetentionEvictsAndRefetches(t *testing.T) {
 
 	rules := retention.Rules{Ecosystems: map[string]time.Duration{"pub": retentionDay}}
 	now := time.Now()
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
 	if !pubArtifact(t, db, archive).StoragePath.Valid {
 		t.Fatal("archive used today was evicted")
 	}
 
 	old := now.Add(-2 * retentionDay)
 	pubBackdate(t, db, archive, old, old)
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
 	if pubArtifact(t, db, archive).StoragePath.Valid {
 		t.Fatal("archive unused for two days kept under a one-day rule")
 	}
@@ -135,7 +136,7 @@ func TestPubRetentionEvictsAndRefetches(t *testing.T) {
 	}
 	art := pubArtifact(t, db, archive)
 	pubBackdate(t, db, archive, art.FetchedAt.Time, now.Add(-30*retentionDay))
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 	if !pubArtifact(t, db, archive).StoragePath.Valid {
 		t.Error("refetched archive evicted again by the next sweep")
 	}
@@ -174,7 +175,7 @@ func TestPubRetentionPackageRule(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RetentionRules: %v", err)
 	}
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 
 	if !pubArtifact(t, db, httpArchive).StoragePath.Valid {
 		t.Error("http evicted despite its never-evict rule")
@@ -227,7 +228,7 @@ func TestPubRetentionCoversMirroredPackages(t *testing.T) {
 		t.Fatalf("backdating %s: %v", archive, err)
 	}
 	rules := retention.Rules{Ecosystems: map[string]time.Duration{"pub": retentionDay}}
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 	if pubArtifact(t, db, archive).StoragePath.Valid {
 		t.Error("never-served mirrored archive kept past the pub rule")
 	}

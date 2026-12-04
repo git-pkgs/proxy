@@ -2,18 +2,10 @@ package server
 
 import (
 	"context"
-	"fmt"
-	"sort"
 	"time"
 
-	"github.com/git-pkgs/proxy/internal/storage"
+	"github.com/git-pkgs/proxy/internal/maintenance"
 )
-
-const gradleBuildCacheStoragePrefix = "_gradle/http-build-cache/"
-
-type gradleBuildCacheLister interface {
-	ListPrefix(ctx context.Context, prefix string) ([]storage.ObjectInfo, error)
-}
 
 func (s *Server) startGradleBuildCacheEviction(ctx context.Context) {
 	maxAge := s.cfg.ParseGradleBuildCacheMaxAge()
@@ -22,7 +14,7 @@ func (s *Server) startGradleBuildCacheEviction(ctx context.Context) {
 		return
 	}
 
-	lister, ok := s.storage.(gradleBuildCacheLister)
+	lister, ok := s.storage.(maintenance.GradleBuildCacheLister)
 	if !ok {
 		s.logger.Warn("gradle cache eviction is enabled, but storage backend cannot list objects")
 		return
@@ -35,7 +27,7 @@ func (s *Server) startGradleBuildCacheEviction(ctx context.Context) {
 		"interval", interval)
 
 	sweepOnce := func() {
-		deletedCount, freedBytes, err := sweepGradleBuildCache(ctx, s.storage, lister, maxAge, maxSize, time.Now())
+		deletedCount, freedBytes, err := maintenance.SweepGradleBuildCache(ctx, s.storage, lister, maxAge, maxSize, time.Now())
 		if err != nil {
 			s.logger.Warn("gradle cache eviction sweep failed", "error", err)
 			return
@@ -62,89 +54,5 @@ func (s *Server) startGradleBuildCacheEviction(ctx context.Context) {
 				sweep()
 			}
 		}
-	})
-}
-
-func sweepGradleBuildCache(
-	ctx context.Context,
-	store storage.Storage,
-	lister gradleBuildCacheLister,
-	maxAge time.Duration,
-	maxSize int64,
-	now time.Time,
-) (int, int64, error) {
-	entries, err := lister.ListPrefix(ctx, gradleBuildCacheStoragePrefix)
-	if err != nil {
-		return 0, 0, fmt.Errorf("listing gradle cache entries: %w", err)
-	}
-
-	if len(entries) == 0 {
-		return 0, 0, nil
-	}
-
-	sortOldestFirst(entries)
-
-	deletedCount := 0
-	freedBytes := int64(0)
-	var firstDeleteErr error
-
-	deleteEntry := func(entry storage.ObjectInfo) bool {
-		if err := store.Delete(ctx, entry.Path); err != nil {
-			if firstDeleteErr == nil {
-				firstDeleteErr = err
-			}
-			return false
-		}
-		deletedCount++
-		freedBytes += entry.Size
-		return true
-	}
-
-	remaining := entries
-	if maxAge > 0 {
-		cutoff := now.Add(-maxAge)
-		kept := make([]storage.ObjectInfo, 0, len(entries))
-
-		for _, entry := range entries {
-			if !entry.ModTime.IsZero() && entry.ModTime.Before(cutoff) {
-				if deleteEntry(entry) {
-					continue
-				}
-			}
-			kept = append(kept, entry)
-		}
-
-		remaining = kept
-	}
-
-	if maxSize > 0 {
-		totalSize := int64(0)
-		for _, entry := range remaining {
-			totalSize += entry.Size
-		}
-
-		for _, entry := range remaining {
-			if totalSize <= maxSize {
-				break
-			}
-			if deleteEntry(entry) {
-				totalSize -= entry.Size
-			}
-		}
-	}
-
-	if firstDeleteErr != nil {
-		return deletedCount, freedBytes, fmt.Errorf("deleting gradle cache entries: %w", firstDeleteErr)
-	}
-
-	return deletedCount, freedBytes, nil
-}
-
-func sortOldestFirst(entries []storage.ObjectInfo) {
-	sort.Slice(entries, func(i, j int) bool {
-		if entries[i].ModTime.Equal(entries[j].ModTime) {
-			return entries[i].Path < entries[j].Path
-		}
-		return entries[i].ModTime.Before(entries[j].ModTime)
 	})
 }

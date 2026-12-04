@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"time"
+
+	"github.com/git-pkgs/proxy/internal/maintenance"
 )
 
 // apkSnapshotPruneInterval is how often snapshots kept past
@@ -36,13 +38,6 @@ func (s *Server) startAPKSnapshotPruning(ctx context.Context) {
 
 func (s *Server) pruneAPKSnapshots(ctx context.Context, keep time.Duration, now time.Time) {
 	s.runExclusive(ctx, "apk-snapshot-prune", func() {
-		n, err := s.db.PruneMetadataSnapshots("alpine", now.Add(-keep))
-		if err != nil {
-			s.logger.Warn("apk snapshots: prune failed", "error", err)
-			return
-		}
-		if n > 0 {
-			s.logger.Info("apk snapshots: pruned", "deleted", n)
-		}
+		maintenance.PruneAPKSnapshots(s.db, s.logger, keep, now)
 	})
 }

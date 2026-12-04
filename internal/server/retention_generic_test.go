@@ -12,6 +12,7 @@ import (
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/handler"
+	"github.com/git-pkgs/proxy/internal/maintenance"
 	"github.com/git-pkgs/proxy/internal/retention"
 	"github.com/git-pkgs/registries/fetch"
 )
@@ -90,7 +91,7 @@ func TestGenericRetentionRequiresExplicitRule(t *testing.T) {
 			if err != nil {
 				t.Fatalf("RetentionRules() error = %v", err)
 			}
-			sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
+			maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
 			if art := genericReleaseArtifact(t, db); art.StoragePath.Valid != tt.wantCached {
 				t.Errorf("release cached = %v, want %v", art.StoragePath.Valid, tt.wantCached)
 			}
@@ -127,14 +128,14 @@ func TestGenericRetentionEvictsAndRefetchesReleaseAsset(t *testing.T) {
 	old := now.Add(-30 * retentionDay)
 	backdate(t, db, "fetched_at", versionPURL, old)
 	backdate(t, db, "last_accessed_at", versionPURL, now)
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
 	art = genericReleaseArtifact(t, db)
 	if !art.StoragePath.Valid {
 		t.Fatalf("recently accessed release was evicted: %+v", art)
 	}
 
 	backdate(t, db, "last_accessed_at", versionPURL, old)
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
 	art = genericReleaseArtifact(t, db)
 	if art.StoragePath.Valid {
 		t.Fatalf("unused release was not evicted: %+v", art)
@@ -148,7 +149,7 @@ func TestGenericRetentionEvictsAndRefetchesReleaseAsset(t *testing.T) {
 	if !art.StoragePath.Valid {
 		t.Fatalf("refetched release artifact = %+v; want cached artifact", art)
 	}
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 	art = genericReleaseArtifact(t, db)
 	if !art.StoragePath.Valid {
 		t.Errorf("refetched release was evicted using its old access time: %+v", art)

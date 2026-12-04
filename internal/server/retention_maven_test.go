@@ -13,6 +13,7 @@ import (
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/handler"
+	"github.com/git-pkgs/proxy/internal/maintenance"
 	"github.com/git-pkgs/proxy/internal/retention"
 	"github.com/git-pkgs/registries/fetch"
 )
@@ -126,7 +127,7 @@ func TestMavenRetentionEvictsAndRefetches(t *testing.T) {
 
 	rules := retention.Rules{Ecosystems: map[string]time.Duration{"maven": retentionDay}}
 	now := time.Now()
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
 	if !mavenArtifact(t, db, jar).StoragePath.Valid {
 		t.Fatal("jar used today was evicted")
 	}
@@ -134,7 +135,7 @@ func TestMavenRetentionEvictsAndRefetches(t *testing.T) {
 	// Only the pom goes unused for two days.
 	old := now.Add(-2 * retentionDay)
 	mavenBackdate(t, db, pom, old, old)
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
 	if mavenArtifact(t, db, pom).StoragePath.Valid {
 		t.Fatal("pom unused for two days kept under a one-day rule")
 	}
@@ -148,7 +149,7 @@ func TestMavenRetentionEvictsAndRefetches(t *testing.T) {
 	}
 	art := mavenArtifact(t, db, pom)
 	mavenBackdate(t, db, pom, art.FetchedAt.Time, now.Add(-30*retentionDay))
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 	if !mavenArtifact(t, db, pom).StoragePath.Valid {
 		t.Error("refetched pom evicted again by the next sweep")
 	}
@@ -197,7 +198,7 @@ func TestMavenRetentionPackageRuleAndPluginPortal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RetentionRules: %v", err)
 	}
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 
 	if !mavenArtifact(t, db, "guava-32.1.3-jre.jar").StoragePath.Valid {
 		t.Error("guava evicted despite its never-evict rule")

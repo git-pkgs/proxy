@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"time"
+
+	"github.com/git-pkgs/proxy/internal/maintenance"
 )
 
 // projectPruneInterval is how often projects older than projects.max_age
@@ -18,13 +20,7 @@ func (s *Server) startProjectPruning(ctx context.Context) {
 	}
 	prune := func() {
 		s.runExclusive(ctx, "project-pruning", func() {
-			pruned, err := s.db.PruneProjects(time.Now().Add(-maxAge))
-			if err != nil {
-				s.logger.Warn("pruning projects failed", "error", err)
-			}
-			if pruned > 0 {
-				s.logger.Info("pruned projects", "count", pruned, "max_age", maxAge)
-			}
+			maintenance.PruneProjects(s.db, s.logger, maxAge, time.Now())
 		})
 	}
 	s.background.Go(func() {
