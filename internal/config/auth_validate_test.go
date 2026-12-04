@@ -15,7 +15,7 @@ func TestValidateRejectsUnknownUpstreamAuthType(t *testing.T) {
 		if err == nil {
 			t.Fatalf("type %q: Validate() error = nil, want an unknown type error", typ)
 		}
-		for _, want := range []string{"upstream.auth", "https://registry.example.com/private", `"` + typ + `"`, "bearer, basic, header or ecr"} {
+		for _, want := range []string{"upstream.auth", "https://registry.example.com/private", `"` + typ + `"`, "bearer, basic, header, ecr or codeartifact"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("type %q: Validate() error = %q, want it to contain %q", typ, err, want)
 			}
@@ -31,6 +31,22 @@ func TestValidateAcceptsEveryUpstreamAuthType(t *testing.T) {
 		}
 		if err := cfg.Validate(); err != nil {
 			t.Errorf("type %q: Validate() error = %v", typ, err)
+		}
+	}
+}
+
+func TestValidateCodeArtifactAuthNeedsRepositoryHost(t *testing.T) {
+	for url, ok := range map[string]bool{
+		"https://acme-123456789012.d.codeartifact.eu-north-1.amazonaws.com/npm/repo/": true,
+		"https://registry.example.com":                                               false,
+		"https://acme-1234.d.codeartifact.eu-north-1.amazonaws.com/npm/repo/":        false,
+		"http://acme-123456789012.d.codeartifact.eu-north-1.amazonaws.com/npm/repo/": false,
+		"https://acme-123456789012.d.codeartifact.eu-north-1.example.com/npm/repo/":  false,
+	} {
+		cfg := Default()
+		cfg.Upstream.Auth = map[string]AuthConfig{url: {Type: "CodeArtifact"}}
+		if err := cfg.Validate(); (err == nil) != ok {
+			t.Errorf("%s: Validate() error = %v, want ok = %v", url, err, ok)
 		}
 	}
 }

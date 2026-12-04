@@ -971,6 +971,9 @@ func (s *Server) authForURL(url string) (headerName, headerValue string) {
 	if auth == nil {
 		return "", ""
 	}
+	if strings.EqualFold(auth.Type, "codeartifact") {
+		return s.ecr.codeArtifactHeader(url, auth.Region)
+	}
 	if strings.EqualFold(auth.Type, "ecr") {
 		if ecrPublic(url) {
 			return s.ecr.publicHeader(url)
