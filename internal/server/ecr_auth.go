@@ -37,7 +37,8 @@ type ecrTokens struct {
 	// in tests.
 	getToken func(ctx context.Context, region string) (string, time.Time, error)
 
-	public *ecrTokens // ECR Public, cached apart from the regions
+	public       *ecrTokens // ECR Public, cached apart from the regions
+	codeArtifact *ecrTokens // CodeArtifact, keyed by domain/owner/region
 }
 
 type ecrToken struct {
@@ -55,6 +56,11 @@ func newECRTokens(logger *slog.Logger) *ecrTokens {
 			logger:   logger.With("registry", "public.ecr.aws"),
 			cache:    make(map[string]ecrToken),
 			getToken: fetchECRPublicToken,
+		},
+		codeArtifact: &ecrTokens{
+			logger:   logger.With("service", "codeartifact"),
+			cache:    make(map[string]ecrToken),
+			getToken: fetchCodeArtifactToken,
 		},
 	}
 }

@@ -1256,7 +1256,7 @@ This field has no environment variable, as with the other named upstream maps.
 
 Configure authentication for private upstream registries. The same authentication-aware client is used for metadata and artifact downloads, and credentials can reference environment variables using `${VAR_NAME}` syntax.
 
-The `type` is `bearer`, `basic`, `header` or `ecr`; any other value fails the configuration check. An entry that ends up with nothing to send, such as a token whose `${VAR_NAME}` is unset, is still the match for its scope, so requests under it go out without credentials. The proxy logs a warning naming each such entry at startup, except an `ecr` entry: it gets its token from AWS when a request needs one, and a failed fetch is logged as an error then.
+The `type` is `bearer`, `basic`, `header`, `ecr` or `codeartifact`; any other value fails the configuration check. An entry that ends up with nothing to send, such as a token whose `${VAR_NAME}` is unset, is still the match for its scope, so requests under it go out without credentials. The proxy logs a warning naming each such entry at startup, except an `ecr` or `codeartifact` entry: it gets its token from AWS when a request needs one, and a failed fetch is logged as an error then.
 
 A redirect only gets an entry's credentials when the request it started from was given the same ones. A redirect from another upstream into a scope, or from one scope into another with different ones, goes out without them, so it can't reach past the routes `generic_paths` and a git upstream's `repos` allow. A redirect to a URL no entry covers is followed as before.
 
@@ -1347,6 +1347,23 @@ upstream:
     "https://public.ecr.aws":
       type: ecr
 ```
+
+### AWS CodeArtifact
+
+CodeArtifact authorization tokens expire after at most 12 hours. The `codeartifact` auth type calls `codeartifact:GetAuthorizationToken` on demand, caches the token per domain, owner and region, refreshes it shortly before expiry, and sends it as a Bearer token. Use it with a package route to serve a private scope from CodeArtifact to clients that have no AWS credentials:
+
+```yaml
+upstream:
+  npm_routes:
+    "@example/*": "https://example-123456789012.d.codeartifact.eu-west-1.amazonaws.com/npm/private/"
+  allow_private_hosts:
+    - "example-123456789012.d.codeartifact.eu-west-1.amazonaws.com"
+  auth:
+    "https://example-123456789012.d.codeartifact.eu-west-1.amazonaws.com":
+      type: codeartifact
+```
+
+The auth URL must be a repository endpoint host, `{domain}-{owner}.d.codeartifact.{region}.amazonaws.com`; the domain, owner and region are read from it, and `region` overrides the region. AWS credentials are resolved by the SDK's default chain, as for ECR. The IAM identity needs `codeartifact:GetAuthorizationToken` on the domain, `sts:GetServiceBearerToken` with the condition `sts:AWSServiceName` = `codeartifact.amazonaws.com`, and `codeartifact:ReadFromRepository` on the repository.
 
 ### URL Matching
 
