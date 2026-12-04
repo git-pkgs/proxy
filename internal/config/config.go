@@ -2511,7 +2511,7 @@ func (u *UpstreamConfig) validateAuth() error {
 		case "bearer", "basic", "header", "ecr":
 		case "codeartifact":
 			if _, _, _, ok := CodeArtifactEndpoint(pattern); !ok {
-				return fmt.Errorf("invalid upstream.auth %q: type codeartifact needs a {domain}-{owner}.d.codeartifact.{region}.amazonaws.com URL", authScopeName(pattern))
+				return fmt.Errorf("invalid upstream.auth %q: type codeartifact needs an https://{domain}-{owner}.d.codeartifact.{region}.amazonaws.com URL", authScopeName(pattern))
 			}
 		default:
 			return fmt.Errorf("invalid upstream.auth %q: unknown type %q, must be bearer, basic, header, ecr or codeartifact", authScopeName(pattern), auth.Type)
@@ -2531,10 +2531,11 @@ func authScopeName(pattern string) string {
 }
 
 // CodeArtifactEndpoint parses a CodeArtifact repository host,
-// {domain}-{owner}.d.codeartifact.{region}.amazonaws.com.
+// https://{domain}-{owner}.d.codeartifact.{region}.amazonaws.com. Plain http
+// is rejected so the token is never sent in cleartext.
 func CodeArtifactEndpoint(rawURL string) (domain, owner, region string, ok bool) {
 	parsed, err := url.Parse(rawURL)
-	if err != nil {
+	if err != nil || !strings.EqualFold(parsed.Scheme, "https") {
 		return "", "", "", false
 	}
 

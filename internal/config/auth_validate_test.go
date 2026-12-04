@@ -38,9 +38,10 @@ func TestValidateAcceptsEveryUpstreamAuthType(t *testing.T) {
 func TestValidateCodeArtifactAuthNeedsRepositoryHost(t *testing.T) {
 	for url, ok := range map[string]bool{
 		"https://acme-123456789012.d.codeartifact.eu-north-1.amazonaws.com/npm/repo/": true,
-		"https://registry.example.com":                                              false,
-		"https://acme-1234.d.codeartifact.eu-north-1.amazonaws.com/npm/repo/":       false,
-		"https://acme-123456789012.d.codeartifact.eu-north-1.example.com/npm/repo/": false,
+		"https://registry.example.com":                                               false,
+		"https://acme-1234.d.codeartifact.eu-north-1.amazonaws.com/npm/repo/":        false,
+		"http://acme-123456789012.d.codeartifact.eu-north-1.amazonaws.com/npm/repo/": false,
+		"https://acme-123456789012.d.codeartifact.eu-north-1.example.com/npm/repo/":  false,
 	} {
 		cfg := Default()
 		cfg.Upstream.Auth = map[string]AuthConfig{url: {Type: "CodeArtifact"}}

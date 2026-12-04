@@ -20,6 +20,7 @@ func TestCodeArtifactEndpoint(t *testing.T) {
 		{"https://acme-123456789012.d.codeartifact.eu-north-1.example.com/npm/repo/", "", "", "", false},
 		{"https://123456789012.d.codeartifact.eu-north-1.amazonaws.com/", "", "", "", false},
 		{"https://registry.npmjs.org/", "", "", "", false},
+		{"http://acme-123456789012.d.codeartifact.eu-north-1.amazonaws.com/npm/repo/", "", "", "", false},
 	}
 	for _, tt := range tests {
 		domain, owner, region, ok := config.CodeArtifactEndpoint(tt.url)
