@@ -100,6 +100,39 @@
 </div>
 {{end}}
 
+{{if .Builds}}
+<div id="builds" class="bg-white dark:bg-gray-900 rounded-xl shadow-sm border border-gray-200 dark:border-gray-800 mb-8">
+    <div class="px-6 py-4 border-b border-gray-200 dark:border-gray-800">
+        <h2 class="text-lg font-semibold">Builds</h2>
+        <p class="text-sm text-gray-500 dark:text-gray-400">Files an external builder was asked for. A built file is listed under Versions.{{if .BuildsOpen}} This page reloads while a build is open.{{end}}</p>
+    </div>
+    <div class="divide-y divide-gray-200 dark:divide-gray-800">
+        {{range .Builds}}
+        <div class="px-6 py-3 build-row" data-build-status="{{.Status}}">
+            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
+                <div class="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
+                    <span class="font-mono text-sm break-all min-w-0">{{.Filename}}</span>
+                    {{if eq .Status "failed"}}
+                    <span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-300">failed</span>
+                    {{else if eq .Status "building"}}
+                    <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-xs font-medium bg-amber-100 text-amber-700 dark:bg-amber-900 dark:text-amber-300"><span class="h-1.5 w-1.5 rounded-full bg-amber-500 animate-pulse"></span>building</span>
+                    {{else}}
+                    <span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-400">{{.Status}}</span>
+                    {{end}}
+                </div>
+                <span class="text-sm text-gray-500 dark:text-gray-400 shrink-0">{{.Builder}} · requested {{.RequestedAt.UTC.Format "2006-01-02 15:04"}} UTC</span>
+            </div>
+            <div class="font-mono text-xs text-gray-500 dark:text-gray-400 break-all">version {{.Version}}</div>
+            {{if .Error}}<pre class="mt-2 text-xs text-red-700 dark:text-red-300 whitespace-pre-wrap break-words">{{.Error}}</pre>{{end}}
+        </div>
+        {{end}}
+    </div>
+</div>
+{{if .BuildsOpen}}
+<script>setTimeout(function () { window.location.reload(); }, 5000);</script>
+{{end}}
+{{end}}
+
 {{if .Versions}}
 <div class="bg-white dark:bg-gray-900 rounded-xl shadow-sm border border-gray-200 dark:border-gray-800">
     <div class="px-6 py-4 border-b border-gray-200 dark:border-gray-800 flex items-center justify-between">

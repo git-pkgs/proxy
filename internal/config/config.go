@@ -242,6 +242,9 @@ type Config struct {
 	// Hosted configures pushing packages to the proxy (/api/hosted).
 	Hosted HostedConfig `json:"hosted" yaml:"hosted"`
 
+	// Building configures builds by external builders (/api/builds).
+	Building BuildingConfig `json:"building" yaml:"building"`
+
 	// Projects configures the project inventory (/api/projects).
 	Projects ProjectsConfig `json:"projects" yaml:"projects"`
 
@@ -1967,6 +1970,9 @@ func (c *Config) validateComponents() error {
 	}
 
 	if err := c.Hosted.Validate(); err != nil {
+		return err
+	}
+	if err := c.Building.Validate(c.Hosted.Enabled); err != nil {
 		return err
 	}
 	if _, reserved := c.Upstream.Generic[HostedGenericRepository]; reserved && c.Hosted.Enabled {

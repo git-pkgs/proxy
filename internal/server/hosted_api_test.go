@@ -247,6 +247,13 @@ func TestHostedListUnsupportedEcosystem(t *testing.T) {
 
 func startHostedServer(t *testing.T, hosted config.HostedConfig) string {
 	t.Helper()
+	return startServerWith(t, func(cfg *config.Config) { cfg.Hosted = hosted })
+}
+
+// startServerWith starts a proxy on a loopback port after change has set
+// what the test needs in its configuration.
+func startServerWith(t *testing.T, change func(*config.Config)) string {
+	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("reserving proxy address: %v", err)
@@ -259,7 +266,7 @@ func startHostedServer(t *testing.T, hosted config.HostedConfig) string {
 	cfg.BaseURL = "http://" + cfg.Listen
 	cfg.Database.Path = filepath.Join(tempDir, "proxy.db")
 	cfg.Storage.URL = "file://" + filepath.Join(tempDir, "artifacts")
-	cfg.Hosted = hosted
+	change(cfg)
 	upstream := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(upstream.Close)
 	cfg.Upstream.NPM = upstream.URL

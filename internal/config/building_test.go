@@ -1,0 +1,63 @@
+package config
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+func validBuilding() BuildingConfig {
+	return BuildingConfig{
+		Enabled: true, SigningKey: "key",
+		Builders: []BuilderConfig{{Name: "mac", URL: "http://mac.lan:8091/build"}},
+	}
+}
+
+func TestBuildingValidate(t *testing.T) {
+	b := validBuilding()
+	if err := b.Validate(true); err != nil {
+		t.Fatalf("valid building config refused: %v", err)
+	}
+	if got := b.TimeoutDuration(); got != 30*time.Minute {
+		t.Errorf("default timeout = %v, want 30m", got)
+	}
+
+	off := BuildingConfig{}
+	if err := off.Validate(false); err != nil {
+		t.Errorf("building left off refused: %v", err)
+	}
+}
+
+func TestBuildingValidateRejections(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(*BuildingConfig)
+		hosted bool
+		want   string
+	}{
+		"hosted off":      {func(*BuildingConfig) {}, false, "hosted.enabled"},
+		"no signing key":  {func(b *BuildingConfig) { b.SigningKey = "" }, true, "signing_key"},
+		"no builders":     {func(b *BuildingConfig) { b.Builders = nil }, true, "builders"},
+		"unnamed builder": {func(b *BuildingConfig) { b.Builders[0].Name = "" }, true, "no name"},
+		"name twice":      {func(b *BuildingConfig) { b.Builders = append(b.Builders, b.Builders[0]) }, true, "twice"},
+		"url scheme":      {func(b *BuildingConfig) { b.Builders[0].URL = "ftp://mac/build" }, true, "http or https"},
+		"url host":        {func(b *BuildingConfig) { b.Builders[0].URL = "http:///build" }, true, "http or https"},
+		"timeout":         {func(b *BuildingConfig) { b.Timeout = "soon" }, true, "building.timeout"},
+		"timeout zero":    {func(b *BuildingConfig) { b.Timeout = "0s" }, true, "building.timeout"},
+	} {
+		b := validBuilding()
+		tc.change(&b)
+		err := b.Validate(tc.hosted)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: Validate = %v, want an error naming %q", name, err, tc.want)
+		}
+	}
+}
+
+func TestBuilderHeadersAreExpanded(t *testing.T) {
+	t.Setenv("BUILDER_KEY", "s3cret")
+	b := BuilderConfig{Headers: map[string]string{"Authorization": "Bearer ${BUILDER_KEY}"}}
+
+	if got := b.HeadersExpanded()["Authorization"]; got != "Bearer s3cret" {
+		t.Errorf("header = %q, want the variable expanded", got)
+	}
+}

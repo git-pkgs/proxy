@@ -116,6 +116,8 @@ const (
 
 // Server is the main proxy server.
 type Server struct {
+	// builds is nil unless building.enabled is set.
+	builds      *BuildsAPIHandler
 	cfg         *config.Config
 	db          *database.DB
 	storage     storage.Storage
@@ -442,11 +444,7 @@ func (s *Server) serve(listener net.Listener) error {
 	s.startMirrorSchedules(bgCtx, proxy)
 	s.startChangeFeeds(bgCtx, proxy.HTTPClient, proxy.MetadataTTL)
 
-	// Hosted package endpoints (opt-in via hosted.enabled or PROXY_HOSTED_ENABLED)
-	if s.cfg.Hosted.Enabled {
-		hostedAPI := NewHostedAPIHandler(proxy, s.cfg.Hosted.MaxUploadBytes(), s.logger)
-		registerHostedRoutes(r, hostedAPI, s.cfg.Hosted.TokenExpanded())
-	}
+	s.mountHostedAPI(bgCtx, r, proxy)
 
 	// Project inventory endpoints (opt-in via projects.enabled or PROXY_PROJECTS_ENABLED)
 	s.mountProjectAPI(bgCtx, r)
@@ -1339,6 +1337,12 @@ func (s *Server) showPackage(w http.ResponseWriter, r *http.Request, ecosystem, 
 		http.Error(w, "package not found", http.StatusNotFound)
 		return
 	}
+	builds := s.builds.PackageBuilds(ecosystem, name)
+	if pkg == nil && len(builds) > 0 {
+		// The first build of a package: nothing is stored yet, but the page
+		// can already show the build.
+		pkg = &database.Package{Ecosystem: ecosystem, Name: name, PURL: packageurl.MakeString(ecosystem, name, "")}
+	}
 	if pkg == nil {
 		http.Error(w, "package not found", http.StatusNotFound)
 		return
@@ -1372,6 +1376,8 @@ func (s *Server) showPackage(w http.ResponseWriter, r *http.Request, ecosystem, 
 		Vulnerabilities: vulns,
 		LicenseCategory: categorizeLicense(pkg.License),
 		Cooldown:        s.cooldown.forPackage(pkg.Ecosystem, pkg.Name),
+		Builds:          builds,
+		BuildsOpen:      anyOpen(builds),
 	}
 	data.UsedBy = s.packageUsedBy(pkg, versions)
 	if pkg.Ecosystem == "oci" {

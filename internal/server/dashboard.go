@@ -81,6 +81,10 @@ type PackageShowData struct {
 	Cooldown *PackageCooldown
 	// Tags lists a container image's tags, the most recently seen first.
 	Tags []database.ImageTag
+	// Builds lists the builds of a hosted package that are open or failed,
+	// the newest first. BuildsOpen is set while one is open.
+	Builds     []BuildJob
+	BuildsOpen bool
 }
 
 // VersionShowData contains data for rendering the version show page.
