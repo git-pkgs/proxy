@@ -147,6 +147,20 @@ func (s *Server) mountHostedAPI(ctx context.Context, r chi.Router, proxy *handle
 }
 
 // HandleCreate handles POST /api/builds.
+// @Summary Ask a builder for a hosted file
+// @Description Hands the build to the named builder and returns at once. The builder uploads the file to a URL signed for this build, and the file is then served as a generic hosted file at /generic/hosted/{name}/{version}/{filename}. Asking again for a file that is being built returns that build with 200.
+// @Tags builds
+// @Accept json
+// @Produce json
+// @Security BearerAuth
+// @Param request body BuildRequest true "The file to build and the builder to ask"
+// @Success 200 {object} BuildJob
+// @Success 202 {object} BuildJob
+// @Failure 400 {object} ErrorResponse
+// @Failure 401 {object} ErrorResponse
+// @Failure 409 {object} ErrorResponse
+// @Failure 500 {object} ErrorResponse
+// @Router /api/builds [post]
 func (h *BuildsAPIHandler) HandleCreate(w http.ResponseWriter, r *http.Request) {
 	var req BuildRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, buildRequestMaxBody)).Decode(&req); err != nil {
@@ -186,6 +200,14 @@ func (h *BuildsAPIHandler) HandleCreate(w http.ResponseWriter, r *http.Request) 
 }
 
 // HandleGet handles GET /api/builds/{id}.
+// @Summary Get a build's status
+// @Description Returns the build: requested, building, done or failed. A done build carries the file's sha256 and size, a failed one the reason.
+// @Tags builds
+// @Produce json
+// @Param id path string true "Build ID"
+// @Success 200 {object} BuildJob
+// @Failure 404 {object} ErrorResponse
+// @Router /api/builds/{id} [get]
 func (h *BuildsAPIHandler) HandleGet(w http.ResponseWriter, r *http.Request) {
 	job, ok := h.snapshot(chi.URLParam(r, "id"))
 	if !ok {
@@ -359,9 +381,10 @@ func (h *BuildsAPIHandler) open(req BuildRequest) (BuildJob, bool, error) {
 	return buildJobOf(row), true, nil
 }
 
-// expire fails the open builds whose time is up. It runs before every read
-// instead of on a timer, so it doesn't matter whether the instance that
-// asked for a build is still running.
+// expire fails the open builds whose time is up. No timer does this, so it
+// doesn't matter whether the instance that asked for a build is still
+// running: a new request records it, and until then a read shows such a
+// build as failed without writing (see view).
 func (h *BuildsAPIHandler) expire(now time.Time) {
 	if err := h.db.FailExpiredBuilds(now, h.timeoutError()); err != nil {
 		h.logger.Warn("failed to fail expired builds", "error", err)
@@ -373,7 +396,6 @@ func (h *BuildsAPIHandler) timeoutError() string {
 }
 
 func (h *BuildsAPIHandler) snapshot(id string) (BuildJob, bool) {
-	h.expire(time.Now())
 	row, err := h.db.GetBuild(id)
 	if err != nil {
 		h.logger.Error("failed to read build", "build", id, "error", err)
@@ -382,7 +404,16 @@ func (h *BuildsAPIHandler) snapshot(id string) (BuildJob, bool) {
 	if row == nil {
 		return BuildJob{}, false
 	}
-	return buildJobOf(*row), true
+	return h.view(*row, time.Now()), true
+}
+
+// view is a stored build as a reader sees it at now: an open build whose
+// time is up has failed, whether or not that is recorded yet.
+func (h *BuildsAPIHandler) view(row database.Build, now time.Time) BuildJob {
+	if row.Open() && row.ExpiresAtMS <= now.UnixMilli() {
+		row.Status, row.Error, row.FinishedAtMS = buildStatusFailed, h.timeoutError(), row.ExpiresAtMS
+	}
+	return buildJobOf(row)
 }
 
 // finish ends a build that is still open; a build ends once.
@@ -424,15 +455,15 @@ func (h *BuildsAPIHandler) PackageBuilds(ecosystem, name string) []BuildJob {
 	if h == nil || ecosystem != buildEcosystem {
 		return nil
 	}
-	h.expire(time.Now())
 	rows, err := h.db.PackageBuilds(name)
 	if err != nil {
 		h.logger.Error("failed to read builds", "name", name, "error", err)
 		return nil
 	}
+	now := time.Now()
 	out := make([]BuildJob, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, buildJobOf(row))
+		out = append(out, h.view(row, now))
 	}
 	return out
 }

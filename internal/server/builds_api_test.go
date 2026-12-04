@@ -401,7 +401,10 @@ func TestUnknownBuildIsNotFound(t *testing.T) {
 
 // A correctly signed URL stops working when its expiry has passed, also for
 // a build that is still open.
-func TestSignedURLExpires(t *testing.T) {
+// newBuildsHandler is a handler on a database of its own, without a proxy:
+// for what needs no HTTP.
+func newBuildsHandler(t *testing.T) (*BuildsAPIHandler, *database.DB) {
+	t.Helper()
 	db, err := database.Create(filepath.Join(t.TempDir(), "builds.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -411,7 +414,54 @@ func TestSignedURLExpires(t *testing.T) {
 	if err := cfg.Validate(true); err != nil {
 		t.Fatal(err)
 	}
-	h := NewBuildsAPIHandler(t.Context(), nil, db, nil, cfg, builder.NewSet(), "http://proxy", 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	return NewBuildsAPIHandler(t.Context(), nil, db, nil, cfg, builder.NewSet(), "http://proxy", 0, slog.New(slog.NewTextHandler(io.Discard, nil))), db
+}
+
+// A read shows an open build past its time as failed without recording it,
+// and leaves a build that ended in time as it ended.
+func TestReadShowsOnlyAnOpenBuildPastItsTimeAsFailed(t *testing.T) {
+	h, db := newBuildsHandler(t)
+	past := time.Now().Add(-time.Hour)
+	row := func(id, version, status string) database.Build {
+		return database.Build{
+			ID: id, Builder: "mac", Name: "ffmpeg", Version: version, Filename: "f.tar", Status: status,
+			RequestedAtMS: past.Add(-time.Hour).UnixMilli(), ExpiresAtMS: past.UnixMilli(),
+		}
+	}
+	for _, b := range []database.Build{row("open", "1", buildStatusBuilding), row("done", "2", buildStatusDone), row("failed", "3", buildStatusFailed)} {
+		if b.Status == buildStatusFailed {
+			b.Error = "configure failed"
+		}
+		if err := db.InsertBuild(b); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	open, _ := h.snapshot("open")
+	if open.Status != buildStatusFailed || !strings.Contains(open.Error, "no upload within") || !open.FinishedAt.Equal(time.UnixMilli(past.UnixMilli())) {
+		t.Errorf("open build past its time = %+v, want failed by the timeout at its expiry", open)
+	}
+	if stored, _ := db.GetBuild("open"); stored == nil || stored.Status != buildStatusBuilding {
+		t.Errorf("stored build = %+v, want a read to leave it as it is", stored)
+	}
+	if done, _ := h.snapshot("done"); done.Status != buildStatusDone || done.Error != "" {
+		t.Errorf("done build = %+v, want it done", done)
+	}
+	if failed, _ := h.snapshot("failed"); failed.Error != "configure failed" {
+		t.Errorf("failed build = %+v, want its own reason", failed)
+	}
+
+	page := map[string]BuildJob{}
+	for _, job := range h.PackageBuilds(buildEcosystem, "ffmpeg") {
+		page[job.ID] = job
+	}
+	if len(page) != 2 || page["open"].Status != buildStatusFailed || page["failed"].Error != "configure failed" {
+		t.Errorf("package page builds = %+v, want the timed-out and the failed build, both failed", page)
+	}
+}
+
+func TestSignedURLExpires(t *testing.T) {
+	h, _ := newBuildsHandler(t)
 	job, _, err := h.open(BuildRequest{Builder: "mac", Name: "ffmpeg", Version: "1", Filename: "f.tar"})
 	if err != nil {
 		t.Fatal(err)

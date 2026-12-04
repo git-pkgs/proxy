@@ -76,3 +76,19 @@ func TestBuildingValidateTakesABodyTemplate(t *testing.T) {
 		t.Errorf("form body template with its content type refused: %v", err)
 	}
 }
+
+func TestLoadFromEnvBuilding(t *testing.T) {
+	cfg := Default()
+	t.Setenv("PROXY_BUILDING_ENABLED", "true")
+	t.Setenv("PROXY_BUILDING_SIGNING_KEY", "env-key")
+	t.Setenv("PROXY_BUILDING_UPLOAD_BASE_URL", "http://proxy.internal:8080")
+	t.Setenv("PROXY_BUILDING_TIMEOUT", "45m")
+
+	cfg.LoadFromEnv()
+
+	want := BuildingConfig{Enabled: true, SigningKey: "env-key", UploadBaseURL: "http://proxy.internal:8080", Timeout: "45m"}
+	got := cfg.Building
+	if got.Enabled != want.Enabled || got.SigningKey != want.SigningKey || got.UploadBaseURL != want.UploadBaseURL || got.Timeout != want.Timeout {
+		t.Errorf("Building = %+v, want %+v", got, want)
+	}
+}

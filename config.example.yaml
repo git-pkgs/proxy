@@ -478,6 +478,20 @@ gradle:
 #   npm_scopes: ["@acme"]
 #   composer_vendors: ["acme"]
 
+# Building hosted files (disabled by default, needs hosted.enabled). The proxy
+# builds nothing: POST /api/builds hands the build to a builder, which uploads
+# the file to a URL signed for that build. See docs/configuration.md for the
+# builder contract and for body templates (GitHub Actions, GitLab CI).
+# building:
+#   enabled: true
+#   signing_key: "${PROXY_BUILDING_SIGNING_KEY}"
+#   timeout: "30m"
+#   builders:
+#     - name: "internal"
+#       url: "http://builder.internal:8091/build"
+#       headers:
+#         X-Builder-Key: "${BUILDER_KEY}"
+
 # Project inventory (disabled by default). Repositories upload an SBOM to
 # PUT /api/projects/{project}/sbom, and the UI shows which project uses
 # which package versions. Project names are visible on the unauthenticated UI.

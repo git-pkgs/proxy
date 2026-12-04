@@ -2010,17 +2010,17 @@ building:
         X-Builder-Key: "${BUILD_RUNNER_KEY}"
 ```
 
-| Config | Description |
-|--------|-------------|
-| `building.enabled` | Register the `/api/builds` endpoints (default `false`) |
-| `building.signing_key` | Signs the upload and failure URLs handed to a builder. Required when enabled, supports `${VAR}` |
-| `building.upload_base_url` | Base of those URLs, when builders reach the proxy at another address than `base_url` |
-| `building.timeout` | How long a builder has to upload (default `30m`) |
-| `building.builders[].name` | The name a build request picks the builder by |
-| `building.builders[].url` | Where the proxy POSTs a build |
-| `building.builders[].headers` | Headers sent with it, for authenticating to the builder; values support `${VAR}` |
-| `building.builders[].body` | Template for the request body, see [Body templates](#body-templates). Empty sends the JSON below |
-| `building.builders[].content_type` | The request's `Content-Type` (default `application/json`) |
+| Config | Environment | Description |
+|--------|-------------|-------------|
+| `building.enabled` | `PROXY_BUILDING_ENABLED` | Register the `/api/builds` endpoints (default `false`) |
+| `building.signing_key` | `PROXY_BUILDING_SIGNING_KEY` | Signs the upload and failure URLs handed to a builder. Required when enabled, supports `${VAR}` |
+| `building.upload_base_url` | `PROXY_BUILDING_UPLOAD_BASE_URL` | Base of those URLs, when builders reach the proxy at another address than `base_url` |
+| `building.timeout` | `PROXY_BUILDING_TIMEOUT` | How long a builder has to upload (default `30m`) |
+| `building.builders[].name` | | The name a build request picks the builder by |
+| `building.builders[].url` | | Where the proxy POSTs a build |
+| `building.builders[].headers` | | Headers sent with it, for authenticating to the builder; values support `${VAR}` |
+| `building.builders[].body` | | Template for the request body, see [Body templates](#body-templates). Empty sends the JSON below |
+| `building.builders[].content_type` | | The request's `Content-Type` (default `application/json`) |
 
 ### Requesting a build
 
