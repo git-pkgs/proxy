@@ -27,9 +27,13 @@ var doubleEscapedTargets = []string{
 	"/apk/alpine/v3.22/main/x86_64/busybox-1.37.%2530-r12.apk",
 	"/npm/lodash/-/lodash-4.17.2%2531.tgz",
 	"/cargo/crates/serde/1.0.%2530/download",
-	"/helm/charts/nginx-1.0.%2530.tgz",
+	"/helm/charts/charts/abababababababababababababababababababababababababababababababab/nginx-1.0.%2530.tgz",
 	"/v2/library/alpine/manifests/3.1%2539",
 	"/gem/gems/rails-7.0.%252E.gem",
+	// As a repository manager in front of the proxy sends them.
+	"/rpm/x86_64/RPMS.classic/gcc-c%252B%252B-10-alt1.x86_64.rpm",
+	"/debian/pool/main/g/gcc/libstdc%252B%252B6_14.2.0-1_amd64.deb",
+	"/npm/%2540types%252Fnode",
 }
 
 // A path escaped three times is still escaped after the proxy decoded it
@@ -66,6 +70,10 @@ func TestProtocolHandlersServeDoubleEscapedPathAsEscapedOnce(t *testing.T) {
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, twice, nil))
 		got := transport.take()
+		if len(want) == 0 {
+			t.Errorf("%s: the path escaped once did not reach the upstream", once)
+			continue
+		}
 		if w.Code != wantResponse.Code || !slices.Equal(got, want) {
 			t.Errorf("%s: status %d, upstream requests %v\nwant status %d and %v, as for %s",
 				twice, w.Code, got, wantResponse.Code, want, once)

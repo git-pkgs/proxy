@@ -49,6 +49,7 @@ func newProtocolRouter(t *testing.T, client *http.Client, generic map[string]str
 	cfg := config.Default()
 	cfg.BaseURL = "http://proxy.example"
 	cfg.Upstream.Generic = generic
+	cfg.Upstream.Helm = map[string]string{"charts": "https://charts.example"}
 	s := &Server{cfg: cfg}
 	r := chi.NewRouter()
 	s.mountProtocolHandlers(r, proxy)
