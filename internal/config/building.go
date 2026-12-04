@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"net/url"
 	"time"
+
+	buildercheck "github.com/git-pkgs/proxy/internal/builder"
 )
 
 const defaultBuildingTimeout = "30m"
@@ -46,6 +48,15 @@ type BuilderConfig struct {
 	// Headers are sent with every build request, for authenticating to the
 	// builder. Values support ${VAR_NAME} expansion.
 	Headers map[string]string `json:"headers" yaml:"headers"`
+
+	// Body is a template for the request body, for a builder whose API
+	// wants another shape than the proxy's own JSON, such as a CI system's
+	// "run this workflow with these inputs". Empty sends the build request
+	// as JSON. See builder.ParseBody for what a template can use.
+	Body string `json:"body" yaml:"body"`
+
+	// ContentType is the request's Content-Type. Default: application/json.
+	ContentType string `json:"content_type" yaml:"content_type"`
 }
 
 // SigningKeyExpanded returns SigningKey with ${VAR_NAME} references expanded.
@@ -102,6 +113,11 @@ func (b *BuildingConfig) Validate(hostedEnabled bool) error {
 		u, err := url.Parse(builder.URL)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			return fmt.Errorf("invalid building.builders url %q for %q: must be an http or https URL", builder.URL, builder.Name)
+		}
+		if builder.Body != "" {
+			if err := buildercheck.CheckBody(builder.Body, builder.ContentType); err != nil {
+				return fmt.Errorf("invalid building.builders body for %q: %w", builder.Name, err)
+			}
 		}
 	}
 	return nil

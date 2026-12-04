@@ -2,7 +2,6 @@ package server
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -20,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/git-pkgs/proxy/internal/builder"
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/handler"
@@ -74,32 +74,16 @@ type BuildJob struct {
 	expiresAt time.Time
 }
 
-// BuilderNotification is what the proxy POSTs to a builder.
-type BuilderNotification struct {
-	ID        string            `json:"id"`
-	Ecosystem string            `json:"ecosystem"`
-	Name      string            `json:"name"`
-	Version   string            `json:"version"`
-	Filename  string            `json:"filename"`
-	Params    map[string]string `json:"params,omitempty"`
-	// UploadURL takes one PUT with the built file until ExpiresAt.
-	UploadURL string `json:"upload_url"`
-	// FailureURL takes a POST of {"error": "..."} when the build failed.
-	FailureURL string    `json:"failure_url"`
-	ExpiresAt  time.Time `json:"expires_at"`
-}
-
 // BuildsAPIHandler serves /api/builds and the routes a builder answers on.
 type BuildsAPIHandler struct {
 	proxy          *handler.Proxy
 	db             *database.DB
 	hosted         *HostedAPIHandler
-	builders       map[string]config.BuilderConfig
+	builders       builder.Set
 	signingKey     []byte
 	uploadBaseURL  string
 	timeout        time.Duration
 	maxUploadBytes int64
-	client         *http.Client
 	logger         *slog.Logger
 	ctx            context.Context
 
@@ -112,11 +96,7 @@ type BuildsAPIHandler struct {
 // db, so their status outlasts a restart: a build stays open there until its
 // file arrives or its time is up. ctx ends requests to builders that are
 // under way when the server stops.
-func NewBuildsAPIHandler(ctx context.Context, proxy *handler.Proxy, db *database.DB, hosted *HostedAPIHandler, cfg *config.BuildingConfig, baseURL string, maxUploadBytes int64, logger *slog.Logger) *BuildsAPIHandler {
-	builders := make(map[string]config.BuilderConfig, len(cfg.Builders))
-	for _, b := range cfg.Builders {
-		builders[b.Name] = b
-	}
+func NewBuildsAPIHandler(ctx context.Context, proxy *handler.Proxy, db *database.DB, hosted *HostedAPIHandler, cfg *config.BuildingConfig, builders builder.Set, baseURL string, maxUploadBytes int64, logger *slog.Logger) *BuildsAPIHandler {
 	uploadBase := cfg.UploadBaseURL
 	if uploadBase == "" {
 		uploadBase = baseURL
@@ -130,7 +110,6 @@ func NewBuildsAPIHandler(ctx context.Context, proxy *handler.Proxy, db *database
 		uploadBaseURL:  strings.TrimSuffix(uploadBase, "/"),
 		timeout:        cfg.TimeoutDuration(),
 		maxUploadBytes: maxUploadBytes,
-		client:         &http.Client{Timeout: buildNotifyTimeout},
 		logger:         logger,
 		ctx:            ctx,
 	}
@@ -158,7 +137,12 @@ func (s *Server) mountHostedAPI(ctx context.Context, r chi.Router, proxy *handle
 	if !s.cfg.Building.Enabled {
 		return
 	}
-	s.builds = NewBuildsAPIHandler(ctx, proxy, s.db, hosted, &s.cfg.Building, s.cfg.BaseURL, s.cfg.Hosted.MaxUploadBytes(), s.logger)
+	builders, err := newBuilders(&s.cfg.Building)
+	if err != nil {
+		s.logger.Error("building is off: a builder could not be set up", "error", err)
+		return
+	}
+	s.builds = NewBuildsAPIHandler(ctx, proxy, s.db, hosted, &s.cfg.Building, builders, s.cfg.BaseURL, s.cfg.Hosted.MaxUploadBytes(), s.logger)
 	registerBuildRoutes(r, s.builds, s.cfg.Hosted.TokenExpanded())
 }
 
@@ -169,17 +153,17 @@ func (h *BuildsAPIHandler) HandleCreate(w http.ResponseWriter, r *http.Request) 
 		badRequest(w, "body must be a JSON build request")
 		return
 	}
-	builder, ok := h.builders[req.Builder]
+	target, ok := h.builders[req.Builder]
 	if !ok {
 		badRequest(w, fmt.Sprintf("unknown builder %q", req.Builder))
 		return
 	}
-	target, err := handler.HostedTargetFor(buildEcosystem, req.Name, req.Version, req.Filename)
+	file, err := handler.HostedTargetFor(buildEcosystem, req.Name, req.Version, req.Filename)
 	if err != nil {
 		badRequest(w, err.Error())
 		return
 	}
-	if err := h.proxy.CheckPush(buildEcosystem, target); err != nil {
+	if err := h.proxy.CheckPush(buildEcosystem, file); err != nil {
 		h.hosted.pushError(w, err)
 		return
 	}
@@ -196,7 +180,7 @@ func (h *BuildsAPIHandler) HandleCreate(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, job)
 		return
 	}
-	go h.run(job, builder)
+	go h.run(job, target)
 	w.WriteHeader(http.StatusAccepted)
 	writeJSON(w, job)
 }
@@ -301,17 +285,17 @@ func (h *BuildsAPIHandler) signedURL(route, action, id string, exp int64) string
 
 // run hands the build to the builder. Nothing waits for the upload here:
 // a build whose time is up is failed by whoever looks at it next (expire).
-func (h *BuildsAPIHandler) run(job BuildJob, builder config.BuilderConfig) {
+func (h *BuildsAPIHandler) run(job BuildJob, target builder.Builder) {
 	id, expires := job.ID, job.expiresAt
-	note := BuilderNotification{
+	req := builder.Request{
 		ID: id, Ecosystem: buildEcosystem,
 		Name: job.Name, Version: job.Version, Filename: job.Filename, Params: job.Params,
 		UploadURL:  h.signedURL("/_internal/build-upload", buildActionUpload, id, expires.Unix()),
 		FailureURL: h.signedURL("/_internal/build-failed", buildActionFail, id, expires.Unix()),
 		ExpiresAt:  expires.UTC(),
 	}
-	if err := h.notify(builder, note); err != nil {
-		h.logger.Warn("builder did not take the build", "build", id, "builder", builder.Name, "error", err)
+	if err := target.Build(h.ctx, req); err != nil {
+		h.logger.Warn("builder did not take the build", "build", id, "builder", target.Name(), "error", err)
 		h.fail(id, "builder did not take the build: "+err.Error())
 		return
 	}
@@ -320,29 +304,21 @@ func (h *BuildsAPIHandler) run(job BuildJob, builder config.BuilderConfig) {
 	}
 }
 
-func (h *BuildsAPIHandler) notify(builder config.BuilderConfig, note BuilderNotification) error {
-	body, err := json.Marshal(note)
-	if err != nil {
-		return err
+// newBuilders makes the configured builders. The configuration was
+// validated, so an error here is one in the proxy.
+func newBuilders(cfg *config.BuildingConfig) (builder.Set, error) {
+	client := &http.Client{Timeout: buildNotifyTimeout}
+	builders := make([]builder.Builder, 0, len(cfg.Builders))
+	for _, b := range cfg.Builders {
+		made, err := builder.NewHTTPBuilder(b.Name, b.URL, builder.HTTPOptions{
+			Headers: b.HeadersExpanded(), Body: b.Body, ContentType: b.ContentType, Client: client,
+		})
+		if err != nil {
+			return nil, err
+		}
+		builders = append(builders, made)
 	}
-	req, err := http.NewRequestWithContext(h.ctx, http.MethodPost, builder.URL, bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	for k, v := range builder.HeadersExpanded() {
-		req.Header.Set(k, v)
-	}
-	resp, err := h.client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		text, _ := io.ReadAll(io.LimitReader(resp.Body, 512)) //nolint:mnd // enough of an error body to read
-		return fmt.Errorf("builder answered %d: %s", resp.StatusCode, strings.TrimSpace(string(text)))
-	}
-	return nil
+	return builder.NewSet(builders...), nil
 }
 
 // open returns the open build for the request's file, or starts one.

@@ -1992,6 +1992,114 @@ Generic files never come from an upstream: anything not pushed answers 404. Whil
 
 Pushed archives are stored like cached ones but marked as local. The cache size limit and storage retention never remove them; only a delete does. Scanning, when enabled, checks pushed archives like fetched ones.
 
+## Building hosted files
+
+The proxy builds nothing itself. It can ask an external builder for a file and store what the builder uploads as a [generic hosted file](#generic-files). A build service of your own or a CI system does the work; the proxy keeps the status and the result.
+
+It is disabled by default and needs `hosted.enabled`:
+
+```yaml
+building:
+  enabled: true
+  signing_key: "${PROXY_BUILDING_SIGNING_KEY}"
+  timeout: "30m"
+  builders:
+    - name: mac
+      url: "http://mac.internal:8091/build"
+      headers:
+        X-Builder-Key: "${BUILD_RUNNER_KEY}"
+```
+
+| Config | Description |
+|--------|-------------|
+| `building.enabled` | Register the `/api/builds` endpoints (default `false`) |
+| `building.signing_key` | Signs the upload and failure URLs handed to a builder. Required when enabled, supports `${VAR}` |
+| `building.upload_base_url` | Base of those URLs, when builders reach the proxy at another address than `base_url` |
+| `building.timeout` | How long a builder has to upload (default `30m`) |
+| `building.builders[].name` | The name a build request picks the builder by |
+| `building.builders[].url` | Where the proxy POSTs a build |
+| `building.builders[].headers` | Headers sent with it, for authenticating to the builder; values support `${VAR}` |
+| `building.builders[].body` | Template for the request body, see [Body templates](#body-templates). Empty sends the JSON below |
+| `building.builders[].content_type` | The request's `Content-Type` (default `application/json`) |
+
+### Requesting a build
+
+```bash
+curl -X POST https://proxy.internal/api/builds \
+  -H "Authorization: Bearer $PROXY_HOSTED_TOKEN" \
+  -d '{"builder":"mac","name":"ffmpeg","version":"7.1","filename":"ffmpeg-7.1-linux-arm64.tar.xz","params":{"platform":"linux/arm64"}}'
+```
+
+The answer is `202` with the build, `200` with the open build when the file is already being built, and `409` when the file is already hosted. `GET /api/builds/{id}` returns its status: `requested`, `building`, `done` or `failed`. The package page lists builds that are open or failed. Builds are kept in the database, so the status outlasts a restart.
+
+### The builder contract
+
+The proxy POSTs this to the builder's URL:
+
+```json
+{
+  "id": "5f2c9d1e7a40b3c8d2e6f001",
+  "ecosystem": "generic",
+  "name": "ffmpeg",
+  "version": "7.1",
+  "filename": "ffmpeg-7.1-linux-arm64.tar.xz",
+  "params": {"platform": "linux/arm64"},
+  "upload_url": "https://proxy.internal/_internal/build-upload?id=...&exp=...&sig=...",
+  "failure_url": "https://proxy.internal/_internal/build-failed?id=...&exp=...&sig=...",
+  "expires_at": "2026-12-04T07:30:00Z"
+}
+```
+
+A builder:
+
+1. Answers with any `2xx` status as soon as it has taken the build. It does not keep the request open while building. Any other status fails the build.
+2. `PUT`s the built file to `upload_url` before `expires_at`. Appending `&sha256=<hex>` makes the proxy refuse a file with another digest. The request's `Content-Type` is stored with the file.
+3. `POST`s `{"error": "..."}` to `failure_url` when the build failed.
+
+The two URLs are signed for this one build and expire with it, so a builder needs no token of the proxy's. Whoever holds `upload_url` can upload that one file until then: treat it as a secret in a builder's logs. The upload goes through the same checks as a hosted push, including scanning.
+
+### Body templates
+
+A builder whose API wants another shape, such as a CI system's "run this workflow with these inputs", gets it from `body`, a Go [text/template](https://pkg.go.dev/text/template) over the request: `.ID`, `.Ecosystem`, `.Name`, `.Version`, `.Filename`, `.Params`, `.UploadURL`, `.FailureURL`, `.ExpiresAt`. Besides the built-in functions there are:
+
+| Function | Result |
+|----------|--------|
+| `json` | The value as a JSON literal, quotes included: `{{json .Version}}` |
+| `env` | An environment variable: `{{json (env "CI_TOKEN")}}` |
+| `rfc3339` | A time as text: `{{json (rfc3339 .ExpiresAt)}}` |
+
+Values are not escaped unless the template says so: use `json` in a JSON body and the built-in `urlquery` in a form body. A JSON body that leaves a value unescaped is refused at startup. A parameter the request doesn't have renders as the empty string.
+
+A GitHub Actions workflow with a `workflow_dispatch` trigger and these inputs:
+
+```yaml
+builders:
+  - name: github
+    url: "https://api.github.com/repos/OWNER/REPO/actions/workflows/build.yml/dispatches"
+    headers:
+      Authorization: "Bearer ${GITHUB_TOKEN}"
+      Accept: "application/vnd.github+json"
+    body: |
+      {"ref": "main", "inputs": {
+        "version": {{json .Version}},
+        "filename": {{json .Filename}},
+        "upload_url": {{json .UploadURL}},
+        "failure_url": {{json .FailureURL}}
+      }}
+```
+
+A GitLab pipeline through a trigger token:
+
+```yaml
+builders:
+  - name: gitlab
+    url: "https://gitlab.example.com/api/v4/projects/42/trigger/pipeline"
+    content_type: "application/x-www-form-urlencoded"
+    body: "token={{urlquery (env \"GITLAB_TRIGGER_TOKEN\")}}&ref=main&variables[VERSION]={{urlquery .Version}}&variables[FILENAME]={{urlquery .Filename}}&variables[UPLOAD_URL]={{urlquery .UploadURL}}&variables[FAILURE_URL]={{urlquery .FailureURL}}"
+```
+
+In both, the job ends with `curl --fail -X PUT --upload-file "$FILENAME" "$UPLOAD_URL"`, and its runner must be able to reach the proxy.
+
 ## Project inventory
 
 The project inventory answers "which repository uses which version of a package?". Each repository uploads an SBOM of its default branch, and the proxy records the package versions it lists. The UI then shows:

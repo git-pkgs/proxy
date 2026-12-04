@@ -43,6 +43,7 @@ func TestBuildingValidateRejections(t *testing.T) {
 		"url host":        {func(b *BuildingConfig) { b.Builders[0].URL = "http:///build" }, true, "http or https"},
 		"timeout":         {func(b *BuildingConfig) { b.Timeout = "soon" }, true, "building.timeout"},
 		"timeout zero":    {func(b *BuildingConfig) { b.Timeout = "0s" }, true, "building.timeout"},
+		"body template":   {func(b *BuildingConfig) { b.Builders[0].Body = `{"v":"{{.Version}}"}` }, true, `body for "mac"`},
 	} {
 		b := validBuilding()
 		tc.change(&b)
@@ -59,5 +60,19 @@ func TestBuilderHeadersAreExpanded(t *testing.T) {
 
 	if got := b.HeadersExpanded()["Authorization"]; got != "Bearer s3cret" {
 		t.Errorf("header = %q, want the variable expanded", got)
+	}
+}
+
+func TestBuildingValidateTakesABodyTemplate(t *testing.T) {
+	b := validBuilding()
+	b.Builders[0].Body = `{"ref":"main","inputs":{"version":{{json .Version}}}}`
+	if err := b.Validate(true); err != nil {
+		t.Errorf("JSON body template refused: %v", err)
+	}
+
+	b.Builders[0].Body = `version={{urlquery .Version}}`
+	b.Builders[0].ContentType = "application/x-www-form-urlencoded"
+	if err := b.Validate(true); err != nil {
+		t.Errorf("form body template with its content type refused: %v", err)
 	}
 }

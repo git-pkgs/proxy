@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/git-pkgs/proxy/internal/builder"
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/database"
 )
@@ -25,7 +26,7 @@ const builtFile = "built bytes"
 type testBuilder struct {
 	*httptest.Server
 	mu     sync.Mutex
-	notes  []BuilderNotification
+	notes  []builder.Request
 	header http.Header
 	status int
 }
@@ -34,7 +35,7 @@ func newTestBuilder(t *testing.T) *testBuilder {
 	t.Helper()
 	b := &testBuilder{status: http.StatusAccepted}
 	b.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var note BuilderNotification
+		var note builder.Request
 		_ = json.NewDecoder(r.Body).Decode(&note)
 		b.mu.Lock()
 		b.notes = append(b.notes, note)
@@ -48,7 +49,7 @@ func newTestBuilder(t *testing.T) *testBuilder {
 }
 
 // note waits for the proxy's request to the builder.
-func (b *testBuilder) note(t *testing.T) BuilderNotification {
+func (b *testBuilder) note(t *testing.T) builder.Request {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
@@ -61,7 +62,7 @@ func (b *testBuilder) note(t *testing.T) BuilderNotification {
 		time.Sleep(5 * time.Millisecond)
 	}
 	t.Fatal("the builder was not asked")
-	return BuilderNotification{}
+	return builder.Request{}
 }
 
 func (b *testBuilder) asked() int {
@@ -410,7 +411,7 @@ func TestSignedURLExpires(t *testing.T) {
 	if err := cfg.Validate(true); err != nil {
 		t.Fatal(err)
 	}
-	h := NewBuildsAPIHandler(t.Context(), nil, db, nil, cfg, "http://proxy", 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	h := NewBuildsAPIHandler(t.Context(), nil, db, nil, cfg, builder.NewSet(), "http://proxy", 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	job, _, err := h.open(BuildRequest{Builder: "mac", Name: "ffmpeg", Version: "1", Filename: "f.tar"})
 	if err != nil {
 		t.Fatal(err)
@@ -619,5 +620,60 @@ func TestBuildWhoseProxyStoppedFailsWhenItsTimeIsUp(t *testing.T) {
 	// The file can be asked for again.
 	if again := requestBuild(t, second); again.ID == job.ID {
 		t.Error("the new request reported the failed build")
+	}
+}
+
+// A builder with a body template gets the build in that shape; here the one
+// GitHub's workflow dispatch takes.
+func TestBuilderWithABodyTemplateGetsTheBuildInItsShape(t *testing.T) {
+	var mu sync.Mutex
+	var got struct {
+		Ref    string            `json:"ref"`
+		Inputs map[string]string `json:"inputs"`
+	}
+	var auth, contentType string
+	ci := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		auth, contentType = r.Header.Get("Authorization"), r.Header.Get("Content-Type")
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(ci.Close)
+	t.Setenv("CI_TEST_TOKEN", "ci-token")
+	base := startServerWith(t, func(cfg *config.Config) {
+		cfg.Hosted = config.HostedConfig{Enabled: true, Token: testHostedToken}
+		cfg.Building = config.BuildingConfig{
+			Enabled: true, SigningKey: "build-key",
+			Builders: []config.BuilderConfig{{
+				Name: "mac", URL: ci.URL,
+				Headers:     map[string]string{"Authorization": "Bearer ${CI_TEST_TOKEN}"},
+				ContentType: "application/json; charset=utf-8",
+				Body:        `{"ref":"main","inputs":{"version":{{json .Version}},"filename":{{json .Filename}},"platform":{{json .Params.platform}},"upload_url":{{json .UploadURL}}}}`,
+			}},
+		}
+	})
+
+	job := requestBuild(t, base)
+	waitForBuildStatus(t, base, job.ID, buildStatusBuilding)
+
+	mu.Lock()
+	inputs, ref, sent, sentType := got.Inputs, got.Ref, auth, contentType
+	mu.Unlock()
+	if sentType != "application/json; charset=utf-8" {
+		t.Errorf("CI got Content-Type %q, want the configured one", sentType)
+	}
+	if ref != "main" || inputs["version"] != "abc123" || inputs["filename"] != "ffmpeg-linux-arm64.tar.xz" || inputs["platform"] != "linux/arm64" {
+		t.Errorf("CI got ref %q and inputs %v, want the build in the template's shape", ref, inputs)
+	}
+	if sent != "Bearer ci-token" {
+		t.Errorf("CI got Authorization %q, want the configured token", sent)
+	}
+	// What the CI job would do with its input.
+	if status, body := send(t, http.MethodPut, inputs["upload_url"], "", builtFile); status != http.StatusCreated {
+		t.Fatalf("upload to the templated URL = %d %s, want 201", status, body)
+	}
+	if done := buildJob(t, base, job.ID); done.Status != buildStatusDone {
+		t.Errorf("build = %+v, want done", done)
 	}
 }
