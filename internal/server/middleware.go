@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -168,13 +169,61 @@ func rejectQueryInPath(next http.Handler) http.Handler {
 	})
 }
 
+// decodeDoubleEscapedPath serves a package path that was percent-escaped
+// twice as the path escaped once. A repository manager in front of the proxy
+// may escape the client's path again, so gcc-c%2B%2B-10.rpm arrives as
+// gcc-c%252B%252B-10.rpm. The request goes on as if it had come escaped once:
+// the handlers check the name the upstream is asked for. It runs before
+// routing, on the package routes rejectDoubleEscapedPath guards, and leaves
+// alone what it can't decode to a path without escapes, which is refused there.
+func decodeDoubleEscapedPath(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if once, ok := escapedOnce(r.URL.Path); ok {
+			u := *r.URL
+			u.Path, u.RawPath = once.Path, once.RawPath
+			r2 := new(http.Request)
+			*r2 = *r
+			r2.URL = &u
+			r = r2
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// escapedOnce parses a decoded package path that still holds percent-escapes
+// as the escaped path it is, when decoding it leaves none.
+func escapedOnce(path string) (*url.URL, bool) {
+	if !hasPercentEscape(path) || strings.ContainsAny(path, "?#") {
+		return nil, false
+	}
+	route := path
+	if rest, ok := strings.CutPrefix(route, "/cooldown/"); ok {
+		_, rest, _ = strings.Cut(rest, "/")
+		route = "/" + rest
+	}
+	switch requestEcosystem(route) {
+	case "other", "generic", "git":
+		return nil, false
+	}
+	if strings.HasPrefix(route, "/composer/files/") {
+		return nil, false
+	}
+	once, err := url.ParseRequestURI(path)
+	if err != nil || hasPercentEscape(once.Path) {
+		return nil, false
+	}
+	return once, true
+}
+
 // rejectDoubleEscapedPath refuses requests whose decoded path still holds a
-// percent-escape, which the client sent escaped twice (%2530). Handlers
-// parse and check the decoded path, where rails-7.0.%30.gem is version
-// 7.0.%30, and append the same string to the upstream URL; the upstream
-// decodes it once more and serves rails-7.0.0.gem, past the denylist and
-// cooldown that looked at another version. A '%' that doesn't start an escape
-// is left alone. Composer archives are exempt, as in rejectQueryInPath.
+// percent-escape. Handlers parse and check the decoded path, where
+// rails-7.0.%30.gem is version 7.0.%30, and append the same string to the
+// upstream URL; the upstream decodes it once more and serves rails-7.0.0.gem,
+// past the denylist and cooldown that looked at another version.
+// decodeDoubleEscapedPath has already decoded a path escaped twice (%2530),
+// so this refuses what it left alone, such as a path escaped three times. A
+// '%' that doesn't start an escape passes. Composer archives are exempt, as
+// in rejectQueryInPath.
 func rejectDoubleEscapedPath(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if hasPercentEscape(r.URL.Path) && !strings.HasPrefix(r.URL.Path, "/composer/files/") {
