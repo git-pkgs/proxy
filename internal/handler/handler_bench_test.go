@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/git-pkgs/proxy/internal/database"
-	"github.com/git-pkgs/proxy/internal/storage"
+	"github.com/git-pkgs/proxy/internal/storage/backend"
 	"github.com/git-pkgs/purl"
 	"github.com/git-pkgs/registries/fetch"
 )
@@ -211,7 +211,7 @@ func newBenchmarkNPMServer(b *testing.B) *benchmarkNPMServer {
 	}
 	b.Cleanup(func() { _ = db.Close() })
 
-	store, err := storage.OpenBucket(ctx, "file://"+filepath.Join(dir, "cache"))
+	store, err := backend.OpenBucket(ctx, "file://"+filepath.Join(dir, "cache"))
 	if err != nil {
 		b.Fatalf("open storage: %v", err)
 	}

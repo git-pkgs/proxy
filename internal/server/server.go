@@ -84,6 +84,7 @@ import (
 	"github.com/git-pkgs/proxy/internal/accesslog"
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/database"
+	_ "github.com/git-pkgs/proxy/internal/database/drivers"
 	"github.com/git-pkgs/proxy/internal/enrichment"
 	"github.com/git-pkgs/proxy/internal/gitcache"
 	"github.com/git-pkgs/proxy/internal/handler"
@@ -93,6 +94,7 @@ import (
 	"github.com/git-pkgs/proxy/internal/packageurl"
 	"github.com/git-pkgs/proxy/internal/scanner"
 	"github.com/git-pkgs/proxy/internal/storage"
+	"github.com/git-pkgs/proxy/internal/storage/backend"
 	registryclient "github.com/git-pkgs/registries/client"
 	"github.com/git-pkgs/registries/fetch"
 	"github.com/git-pkgs/registries/safehttp"
@@ -194,11 +196,11 @@ func New(cfg *config.Config, logger *slog.Logger, buildInfo BuildInfo) (*Server,
 		// Fall back to file:// with Path
 		storageURL = "file://" + cfg.Storage.Path //nolint:staticcheck // backwards compat
 	}
-	var storageOpts []storage.Option
+	var storageOpts []backend.Option
 	if cfg.Storage.DirectServe && cfg.Storage.DirectServeBaseURL != "" {
-		storageOpts = append(storageOpts, storage.WithSignEndpoint(cfg.Storage.DirectServeBaseURL))
+		storageOpts = append(storageOpts, backend.WithSignEndpoint(cfg.Storage.DirectServeBaseURL))
 	}
-	store, err := storage.OpenBucket(context.Background(), storageURL, storageOpts...)
+	store, err := backend.OpenBucket(context.Background(), storageURL, storageOpts...)
 	if err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("initializing storage: %w", err)

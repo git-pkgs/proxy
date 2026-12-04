@@ -1,4 +1,4 @@
-package storage
+package backend
 
 import (
 	"context"
@@ -21,6 +21,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/git-pkgs/proxy/internal/storage"
 )
 
 func TestOpenBucketGCSRoundTripWithEmulator(t *testing.T) {
@@ -59,7 +61,7 @@ func TestOpenBucketGCSRoundTripWithEmulator(t *testing.T) {
 	}
 
 	lister, ok := store.(interface {
-		ListPrefix(context.Context, string) ([]ObjectInfo, error)
+		ListPrefix(context.Context, string) ([]storage.ObjectInfo, error)
 	})
 	if !ok {
 		t.Fatal("GCS storage does not support prefix listing")
@@ -84,13 +86,13 @@ func TestOpenBucketGCSRoundTripWithEmulator(t *testing.T) {
 	}
 
 	reader, err := store.Open(ctx, "npm/pkg/file.tgz")
-	if reader != nil || !errors.Is(err, ErrNotFound) {
+	if reader != nil || !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("Open missing object = %v, %v; want nil, ErrNotFound", reader, err)
 	}
-	if _, err := store.Size(ctx, "npm/pkg/file.tgz"); !errors.Is(err, ErrNotFound) {
+	if _, err := store.Size(ctx, "npm/pkg/file.tgz"); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("Size missing object = %v, want ErrNotFound", err)
 	}
-	if _, err := store.SignedURL(ctx, "npm/pkg/file.tgz", time.Minute); !errors.Is(err, ErrSignedURLUnsupported) {
+	if _, err := store.SignedURL(ctx, "npm/pkg/file.tgz", time.Minute); !errors.Is(err, storage.ErrSignedURLUnsupported) {
 		t.Fatalf("SignedURL with emulator = %v, want ErrSignedURLUnsupported", err)
 	}
 }

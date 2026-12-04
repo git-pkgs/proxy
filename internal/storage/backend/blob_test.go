@@ -1,4 +1,4 @@
-package storage
+package backend
 
 import (
 	"bytes"
@@ -23,6 +23,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awssigv4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	"gocloud.dev/blob"
+
+	"github.com/git-pkgs/proxy/internal/storage"
 )
 
 func TestOpenBucket(t *testing.T) {
@@ -94,8 +96,8 @@ func TestBlobOpen(t *testing.T) {
 // objects open as *os.File (checked in TestBlobOpen) and remote ones as
 // *blob.Reader.
 var (
-	_ io.Seeker     = (*blob.Reader)(nil)
-	_ SeekableReads = (*Blob)(nil)
+	_ io.Seeker             = (*blob.Reader)(nil)
+	_ storage.SeekableReads = (*Blob)(nil)
 )
 
 func TestBlobOpenNotFound(t *testing.T) {
@@ -103,7 +105,7 @@ func TestBlobOpenNotFound(t *testing.T) {
 	ctx := context.Background()
 
 	_, err := b.Open(ctx, "does/not/exist.txt")
-	if !errors.Is(err, ErrNotFound) {
+	if !errors.Is(err, storage.ErrNotFound) {
 		t.Errorf("Open non-existent = %v, want ErrNotFound", err)
 	}
 }
@@ -218,7 +220,7 @@ func TestBlobSizeNotFound(t *testing.T) {
 	ctx := context.Background()
 
 	_, err := b.Size(ctx, "does/not/exist.txt")
-	if !errors.Is(err, ErrNotFound) {
+	if !errors.Is(err, storage.ErrNotFound) {
 		t.Errorf("Size non-existent = %v, want ErrNotFound", err)
 	}
 }
@@ -261,7 +263,7 @@ func TestBlobSignedURLUnsupported(t *testing.T) {
 	// fileblob has no URL signer configured, so this must surface as
 	// ErrSignedURLUnsupported rather than a generic error.
 	_, err := b.SignedURL(ctx, "test/file.txt", time.Minute)
-	if !errors.Is(err, ErrSignedURLUnsupported) {
+	if !errors.Is(err, storage.ErrSignedURLUnsupported) {
 		t.Errorf("SignedURL on fileblob = %v, want ErrSignedURLUnsupported", err)
 	}
 }

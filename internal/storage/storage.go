@@ -1,15 +1,9 @@
-// Package storage provides artifact storage backends for the proxy cache.
+// Package storage defines the interface to the artifact storage behind the
+// proxy cache and how artifact paths in it are built.
 //
-// Storage backends are accessed via gocloud.dev/blob URLs:
-//
-//   - file:///path/to/dir - Local filesystem storage
-//   - s3://bucket-name - Amazon S3
-//   - s3://bucket?endpoint=http://localhost:9000 - S3-compatible (MinIO)
-//   - gs://bucket-name - Google Cloud Storage (supports GKE Workload Identity
-//     via Application Default Credentials)
-//   - azblob://container-name - Azure Blob Storage
-//
-// Use OpenBucket to create a storage backend from a URL.
+// It has no backend of its own and imports no storage driver, so packages
+// that only read and write artifacts build without the cloud SDKs. The
+// backends are in internal/storage/backend.
 package storage
 
 import (
@@ -20,8 +14,6 @@ import (
 	"io"
 	"time"
 )
-
-const dirPermissions = 0755
 
 var (
 	ErrNotFound = errors.New("artifact not found")
@@ -103,9 +95,9 @@ func NewFetchID() string {
 	return hex.EncodeToString(b)
 }
 
-// isFetchDir reports whether a directory name has the shape of a fetch id.
+// IsFetchDir reports whether a directory name has the shape of a fetch id.
 // Only one fetch ever writes into such a directory.
-func isFetchDir(name string) bool {
+func IsFetchDir(name string) bool {
 	if len(name) != 2*fetchIDBytes {
 		return false
 	}

@@ -81,7 +81,7 @@ func (s *mockStorage) Open(_ context.Context, path string) (io.ReadCloser, error
 	return io.NopCloser(bytes.NewReader(data)), nil
 }
 
-// ReadsSeekable reports what Open returns, as storage.Blob does.
+// ReadsSeekable reports what Open returns, as backend.Blob does.
 func (s *mockStorage) ReadsSeekable() bool { return s.seekable }
 
 type mockSeekableReadCloser struct {

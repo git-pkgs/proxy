@@ -14,11 +14,13 @@ import (
 
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/database"
+	_ "github.com/git-pkgs/proxy/internal/database/drivers"
 	"github.com/git-pkgs/proxy/internal/handler"
 	"github.com/git-pkgs/proxy/internal/memlimit"
 	"github.com/git-pkgs/proxy/internal/mirror"
 	"github.com/git-pkgs/proxy/internal/server"
 	"github.com/git-pkgs/proxy/internal/storage"
+	"github.com/git-pkgs/proxy/internal/storage/backend"
 )
 
 const (
@@ -393,7 +395,7 @@ func runMirror(cmd *cobra.Command, opts *mirrorOptions, purls []string) {
 	if sURL == "" {
 		sURL = "file://" + cfg.Storage.Path //nolint:staticcheck // backwards compat
 	}
-	store, err := storage.OpenBucket(context.Background(), sURL)
+	store, err := backend.OpenBucket(context.Background(), sURL)
 	if err != nil {
 		_ = db.Close()
 		fmt.Fprintf(os.Stderr, "error opening storage: %v\n", err)

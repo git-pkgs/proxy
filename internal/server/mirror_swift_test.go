@@ -18,7 +18,7 @@ import (
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/handler"
 	"github.com/git-pkgs/proxy/internal/mirror"
-	"github.com/git-pkgs/proxy/internal/storage"
+	"github.com/git-pkgs/proxy/internal/storage/backend"
 )
 
 // swiftUpstream serves the Swift registry API for acme.widget with releases
@@ -109,7 +109,7 @@ func mirrorSwift(t *testing.T, upstream *swiftUpstream, purls ...string) (*mirro
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	store, err := storage.OpenBucket(context.Background(), "file://"+t.TempDir())
+	store, err := backend.OpenBucket(context.Background(), "file://"+t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

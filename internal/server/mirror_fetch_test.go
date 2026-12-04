@@ -14,7 +14,7 @@ import (
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/handler"
 	"github.com/git-pkgs/proxy/internal/mirror"
-	"github.com/git-pkgs/proxy/internal/storage"
+	"github.com/git-pkgs/proxy/internal/storage/backend"
 )
 
 // newTarballUpstream serves body for path, compared case-insensitively since
@@ -53,7 +53,7 @@ func mirrorWithVersions(t *testing.T, cfg *config.Config, versions mirror.Versio
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	store, err := storage.OpenBucket(context.Background(), "file://"+t.TempDir())
+	store, err := backend.OpenBucket(context.Background(), "file://"+t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

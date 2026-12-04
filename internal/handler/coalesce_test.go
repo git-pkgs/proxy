@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/git-pkgs/proxy/internal/database"
-	"github.com/git-pkgs/proxy/internal/storage"
+	"github.com/git-pkgs/proxy/internal/storage/backend"
 	"github.com/git-pkgs/registries/fetch"
 )
 
@@ -133,7 +133,7 @@ func TestStreamAcquireFromURL_ConcurrentMissesFileStorage(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
-	store, err := storage.OpenBucket(ctx, "file://"+filepath.Join(dir, "cache"))
+	store, err := backend.OpenBucket(ctx, "file://"+filepath.Join(dir, "cache"))
 	if err != nil {
 		t.Fatalf("open storage: %v", err)
 	}

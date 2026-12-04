@@ -19,7 +19,7 @@ import (
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/handler"
-	"github.com/git-pkgs/proxy/internal/storage"
+	"github.com/git-pkgs/proxy/internal/storage/backend"
 	"github.com/git-pkgs/registries/fetch"
 	"github.com/go-chi/chi/v5"
 )
@@ -61,9 +61,9 @@ func newHostedTestServer(t *testing.T) hostedTestServer {
 		t.Fatalf("database.Create: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	store, err := storage.OpenBucket(context.Background(), "file://"+filepath.Join(dir, "artifacts"))
+	store, err := backend.OpenBucket(context.Background(), "file://"+filepath.Join(dir, "artifacts"))
 	if err != nil {
-		t.Fatalf("storage.OpenBucket: %v", err)
+		t.Fatalf("backend.OpenBucket: %v", err)
 	}
 
 	calls := 0
