@@ -1,11 +1,13 @@
 package httpclient
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -193,5 +195,53 @@ func TestTransportRedirectWithoutCredentialsStillGetsAToken(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("status = %d, want 200 with an anonymous token", resp.StatusCode)
+	}
+}
+
+// A token from a cloud provider can be refreshed between the lookups that
+// compare a redirect hop's credentials with those of the request it started
+// from. With an identity function they still count as the same credentials.
+func TestTransportKeepsCredentialsThroughARedirectWhenTheTokenRotates(t *testing.T) {
+	s := newRedirectServers(t)
+	var calls atomic.Int32
+	auth := func(rawURL string) (string, string) {
+		if !strings.HasPrefix(rawURL, s.scoped.URL+"/") {
+			return "", ""
+		}
+		return "Authorization", fmt.Sprintf("Bearer token-%d", calls.Add(1))
+	}
+	identity := func(rawURL string) string {
+		if strings.HasPrefix(rawURL, s.scoped.URL+"/") {
+			return "scoped"
+		}
+		return ""
+	}
+
+	for _, tc := range []struct {
+		name, url string
+		want      bool
+	}{
+		{"within the scope", s.scoped.URL + "/to/file", true},
+		{"into the scope", s.origin.URL + "/to/file", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s.mu.Lock()
+			s.got = nil
+			s.mu.Unlock()
+			transport := NewTransport(http.DefaultTransport, auth).WithCredentialIdentity(identity)
+			resp, err := (&http.Client{Transport: transport}).Get(tc.url)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = resp.Body.Close()
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if len(s.got) != 1 {
+				t.Fatalf("scoped server got %d requests, want 1", len(s.got))
+			}
+			if got := strings.HasPrefix(s.got[0], "Bearer token-"); got != tc.want {
+				t.Errorf("redirect target Authorization = %q, want credentials: %v", s.got[0], tc.want)
+			}
+		})
 	}
 }
