@@ -2,7 +2,7 @@
 
 A caching proxy for package registries. This chart runs it as a Deployment
 with a Service, and optionally an Ingress or HTTPRoute, a ServiceMonitor, a
-ServiceAccount and a PodDisruptionBudget.
+ServiceAccount, a PodDisruptionBudget and a NetworkPolicy.
 
 ```bash
 helm install proxy oci://ghcr.io/git-pkgs/charts/proxy \
@@ -35,6 +35,32 @@ extraEnv:
         name: proxy-database
         key: url
 ```
+
+Secrets in `config.data` would be stored in the ConfigMap in plain text, so
+the chart refuses to render a `token`, `password`, `header_value` or
+`signing_key` that isn't a `${VAR}` reference, or a `database.url` with a
+password. The proxy expands `${VAR}` in those keys, so the value can come from
+a Secret:
+
+```yaml
+config:
+  data:
+    upstream:
+      auth:
+        "https://npm.pkg.github.com":
+          type: bearer
+          token: "${GITHUB_TOKEN}"
+
+extraEnv:
+  - name: GITHUB_TOKEN
+    valueFrom:
+      secretKeyRef:
+        name: proxy-upstream
+        key: github-token
+```
+
+`config.allowSecretsInConfigMap: true` turns the check off. Other keys that
+can hold credentials, such as scanner `headers`, aren't checked.
 
 Set `config.existingConfigMap` to use a ConfigMap of your own instead.
 
@@ -72,6 +98,33 @@ Use `ingress` or `httpRoute` (Gateway API), not both. Artifacts and hosted
 uploads can be large, and most controllers cap the request body and time out
 long responses by default; `values.yaml` shows the annotations for
 ingress-nginx, and `httpRoute.timeouts` sets the route's.
+
+## Limiting who reaches the proxy
+
+`/ui`, `/api/cache`, `/api/mirror` and `/_internal/scan-fetch` have no
+authentication of their own. `networkPolicy.enabled` adds a NetworkPolicy that
+admits only the peers in `networkPolicy.from` to the proxy's port, and the pod
+of `helm test`:
+
+```yaml
+networkPolicy:
+  enabled: true
+  from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ingress-nginx
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ci
+```
+
+List the ingress controller or gateway, the clients that pull packages, and
+Prometheus if it scrapes `/metrics`. `networkPolicy.egress` restricts outgoing
+traffic as well; once set, everything it doesn't list is denied, DNS included.
+
+A NetworkPolicy sees addresses and ports, not paths, and the cluster's network
+plugin has to enforce it. To keep `/ui` or the APIs from clients that may pull
+packages, restrict those paths at the ingress or gateway too.
 
 ## Checking an install
 

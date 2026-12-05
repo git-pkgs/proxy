@@ -58,6 +58,11 @@ serviceAccount:
 
 # The generated configuration is ignored when existingConfigMap is set.
 config:
+  # The chart refuses to render config.data with a token, password,
+  # header_value or signing_key set without a ${VAR} reference, or a
+  # database.url with a password: a ConfigMap is readable by anyone allowed to
+  # read ConfigMaps in the namespace. Set this to render them anyway.
+  allowSecretsInConfigMap: false
   existingConfigMap: ""
   existingConfigMapKey: config.yaml
   data:
@@ -179,6 +184,39 @@ httpRoute:
   # a gateway's default.
   timeouts: {}
   #  request: 600s
+
+# A NetworkPolicy limiting who reaches the proxy, for clusters whose network
+# plugin enforces them. /ui, /api/cache, /api/mirror and /_internal/scan-fetch
+# have no authentication of their own, so only trusted clients should reach
+# the proxy. A NetworkPolicy works on addresses and ports, not paths: to keep
+# a path from some clients, restrict it at the ingress or gateway as well.
+networkPolicy:
+  enabled: false
+  # Peers allowed to reach the proxy's port: the ingress controller or
+  # gateway, the build pods, and the Prometheus scraping /metrics. Required
+  # when enabled. The pod of helm test is always allowed.
+  from: []
+  #  - namespaceSelector:
+  #      matchLabels:
+  #        kubernetes.io/metadata.name: ingress-nginx
+  #  - podSelector:
+  #      matchLabels:
+  #        app: ci-runner
+  # Egress rules. Empty leaves egress open; once set, everything else is
+  # denied, so allow DNS, the upstream registries, the database and object
+  # storage.
+  egress: []
+  #  - ports:
+  #      - protocol: UDP
+  #        port: 53
+  #      - protocol: TCP
+  #        port: 53
+  #  - to:
+  #      - ipBlock:
+  #          cidr: 0.0.0.0/0
+  #    ports:
+  #      - protocol: TCP
+  #        port: 443
 
 # Prometheus Operator ServiceMonitor for the /metrics endpoint. Requires the
 # monitoring.coreos.com/v1 CRDs to be installed in the cluster.

@@ -140,6 +140,9 @@
     "config": {
       "type": "object",
       "properties": {
+        "allowSecretsInConfigMap": {
+          "type": "boolean"
+        },
         "existingConfigMap": {
           "type": "string"
         },
@@ -357,6 +360,27 @@
         },
         "timeouts": {
           "type": "object"
+        }
+      },
+      "additionalProperties": false
+    },
+    "networkPolicy": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "from": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "egress": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
         }
       },
       "additionalProperties": false

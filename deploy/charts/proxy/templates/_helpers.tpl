@@ -93,6 +93,29 @@ true
 {{- end -}}
 {{- end }}
 
+{{/*
+proxy.secretPaths lists, space-separated, the paths in config.data whose key
+names a secret (token, password, header_value, signing_key) and whose value
+is set without a ${VAR} reference. Called with a dict of path and value.
+*/}}
+{{- define "proxy.secretPaths" -}}
+{{- $path := .path -}}
+{{- if kindIs "map" .value -}}
+{{- range $key, $value := .value -}}
+{{- $at := ternary (toString $key) (printf "%s.%s" $path (toString $key)) (eq $path "") -}}
+{{- if or (kindIs "map" $value) (kindIs "slice" $value) -}}
+{{- include "proxy.secretPaths" (dict "path" $at "value" $value) -}}
+{{- else if and (has (lower (toString $key)) (list "token" "password" "header_value" "signing_key")) (not (kindIs "invalid" $value)) (ne (toString $value) "") (not (contains "${" (toString $value))) -}}
+{{- printf "%s " $at -}}
+{{- end -}}
+{{- end -}}
+{{- else if kindIs "slice" .value -}}
+{{- range $index, $value := .value -}}
+{{- include "proxy.secretPaths" (dict "path" (printf "%s[%d]" $path $index) "value" $value) -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
 {{/* Fail on values that can't work, before anything is installed. */}}
 {{- define "proxy.validate" -}}
 {{- if and (gt (int .Values.replicaCount) 1) (include "proxy.sqliteForCertain" .) -}}
@@ -100,5 +123,16 @@ true
 {{- end -}}
 {{- if and .Values.ingress.enabled .Values.httpRoute.enabled -}}
 {{- fail "ingress.enabled and httpRoute.enabled are both set; pick one" -}}
+{{- end -}}
+{{- if and (not .Values.config.existingConfigMap) (not .Values.config.allowSecretsInConfigMap) -}}
+{{- $data := .Values.config.data | default dict -}}
+{{- $secrets := include "proxy.secretPaths" (dict "path" "" "value" $data) | trim | splitList " " | compact -}}
+{{- $database := get $data "database" | default dict -}}
+{{- if and (kindIs "map" $database) (regexMatch "://[^/@]*:[^/@]+@" (get $database "url" | default "" | toString)) -}}
+{{- $secrets = append $secrets "database.url" -}}
+{{- end -}}
+{{- if $secrets -}}
+{{- fail (printf "config.data would put secrets in the ConfigMap in plain text: %s. Write them as ${VAR} references and set the variables through extraEnv from a Secret (the database URL as PROXY_DATABASE_URL), or set config.allowSecretsInConfigMap=true." (join ", " $secrets)) -}}
+{{- end -}}
 {{- end -}}
 {{- end }}

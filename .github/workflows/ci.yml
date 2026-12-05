@@ -168,10 +168,16 @@ jobs:
             --set revisionHistoryLimit=3 \
             --set 'extraContainers[0].name=sidecar' \
             --set 'extraContainers[0].image=busybox:1.37' \
+            --set networkPolicy.enabled=true \
+            --set 'networkPolicy.from[0].namespaceSelector.matchLabels.kubernetes\.io/metadata\.name=ingress-nginx' \
+            --set 'networkPolicy.egress[0].ports[0].protocol=UDP' \
+            --set 'networkPolicy.egress[0].ports[0].port=53' \
+            --set-string 'config.data.upstream.auth.npm\.pkg\.github\.com.token=${GITHUB_TOKEN}' \
             >build-chart-full.yaml
           grep -F 'kind: PodDisruptionBudget' build-chart-full.yaml >/dev/null
           grep -F 'kind: HTTPRoute' build-chart-full.yaml >/dev/null
           grep -F 'serviceAccountName: "proxy"' build-chart-full.yaml >/dev/null
+          grep -F 'kind: NetworkPolicy' build-chart-full.yaml >/dev/null
 
       - name: Check the values the chart derives and refuses
         run: |
@@ -196,6 +202,16 @@ jobs:
             echo "a PodDisruptionBudget was rendered for one replica" >&2
             exit 1
           fi
+          # Secrets stay out of the ConfigMap unless allowed.
+          fails helm template proxy deploy/charts/proxy \
+            --set 'config.data.upstream.auth.npm.token=plain'
+          fails helm template proxy deploy/charts/proxy \
+            --set-string 'config.data.database.url=postgres://proxy:secret@db/proxy'
+          helm template proxy deploy/charts/proxy \
+            --set 'config.data.upstream.auth.npm.token=plain' \
+            --set config.allowSecretsInConfigMap=true >/dev/null
+          # A NetworkPolicy without peers would shut everyone out.
+          fails helm template proxy deploy/charts/proxy --set networkPolicy.enabled=true
           # The schema rejects a misspelled key.
           fails helm template proxy deploy/charts/proxy --set persistance.enabled=false
           fails helm template proxy deploy/charts/proxy --set httpRoute.enabled=true
