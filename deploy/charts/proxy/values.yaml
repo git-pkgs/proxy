@@ -60,8 +60,9 @@ serviceAccount:
 config:
   # The chart refuses to render config.data with a token, password,
   # header_value or signing_key set without a ${VAR} reference, or a
-  # database.url with a password: a ConfigMap is readable by anyone allowed to
-  # read ConfigMaps in the namespace. Set this to render them anyway.
+  # database.url with a password in any form (user:password@, ?password= or a
+  # password= keyword): a ConfigMap is readable by anyone allowed to read
+  # ConfigMaps in the namespace. Set this to render them anyway.
   allowSecretsInConfigMap: false
   existingConfigMap: ""
   existingConfigMapKey: config.yaml

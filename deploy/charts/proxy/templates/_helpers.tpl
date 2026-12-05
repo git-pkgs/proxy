@@ -128,7 +128,12 @@ is set without a ${VAR} reference. Called with a dict of path and value.
 {{- $data := .Values.config.data | default dict -}}
 {{- $secrets := include "proxy.secretPaths" (dict "path" "" "value" $data) | trim | splitList " " | compact -}}
 {{- $database := get $data "database" | default dict -}}
-{{- if and (kindIs "map" $database) (regexMatch "://[^/@]*:[^/@]+@" (get $database "url" | default "" | toString)) -}}
+{{- $url := "" -}}
+{{- if kindIs "map" $database -}}
+{{- $url = get $database "url" | default "" | toString -}}
+{{- end -}}
+{{- /* A password as userinfo, as a query parameter or as a keyword DSN pair. */ -}}
+{{- if or (regexMatch `://[^/@]*:[^/@]+@` $url) (regexMatch `(?i)[?&]password=[^&]` $url) (regexMatch `(?i)(^|\s)password\s*=\s*[^\s]` $url) -}}
 {{- $secrets = append $secrets "database.url" -}}
 {{- end -}}
 {{- if $secrets -}}

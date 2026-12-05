@@ -39,8 +39,9 @@ extraEnv:
 Secrets in `config.data` would be stored in the ConfigMap in plain text, so
 the chart refuses to render a `token`, `password`, `header_value` or
 `signing_key` that isn't a `${VAR}` reference, or a `database.url` with a
-password. The proxy expands `${VAR}` in those keys, so the value can come from
-a Secret:
+password, whether as `user:password@`, as `?password=` or as a `password=`
+keyword (set such a URL through `PROXY_DATABASE_URL` instead). The proxy
+expands `${VAR}` in the other keys, so the value can come from a Secret:
 
 ```yaml
 config:
@@ -121,6 +122,12 @@ networkPolicy:
 List the ingress controller or gateway, the clients that pull packages, and
 Prometheus if it scrapes `/metrics`. `networkPolicy.egress` restricts outgoing
 traffic as well; once set, everything it doesn't list is denied, DNS included.
+
+The chart's policy doesn't replace other NetworkPolicies that select the proxy
+pods: Kubernetes adds their allow rules together, so a policy that admits all
+traffic keeps `/ui`, `/api/cache`, `/api/mirror` and `/_internal/scan-fetch`
+open to everyone it admits. Look for such policies in the namespace and
+restrict them, for ingress and egress.
 
 A NetworkPolicy sees addresses and ports, not paths, and the cluster's network
 plugin has to enforce it. To keep `/ui` or the APIs from clients that may pull

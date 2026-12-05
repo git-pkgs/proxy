@@ -207,6 +207,14 @@ jobs:
             --set 'config.data.upstream.auth.npm.token=plain'
           fails helm template proxy deploy/charts/proxy \
             --set-string 'config.data.database.url=postgres://proxy:secret@db/proxy'
+          fails helm template proxy deploy/charts/proxy \
+            --set-string 'config.data.database.url=postgres://proxy@db/proxy?password=secret'
+          fails helm template proxy deploy/charts/proxy \
+            --set-string 'config.data.database.url=host=db user=proxy password=secret'
+          helm template proxy deploy/charts/proxy \
+            --set-string 'config.data.database.url=host=db user=proxy dbname=proxy' >/dev/null
+          helm template proxy deploy/charts/proxy \
+            --set-string 'config.data.database.url=postgres://proxy@db/proxy?sslmode=require' >/dev/null
           helm template proxy deploy/charts/proxy \
             --set 'config.data.upstream.auth.npm.token=plain' \
             --set config.allowSecretsInConfigMap=true >/dev/null
