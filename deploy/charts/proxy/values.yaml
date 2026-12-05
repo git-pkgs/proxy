@@ -3,7 +3,14 @@
 # persistence disabled) or a file:// URL on a ReadWriteMany volume
 # (persistence.accessModes: [ReadWriteMany]). With upstream.git, each
 # replica also needs its own git.cache_dir.
+#
+# The chart refuses to render more than one replica when the generated
+# configuration uses SQLite and nothing else can set the database (an existing
+# ConfigMap, a PROXY_DATABASE_* variable in extraEnv, or extraEnvFrom).
 replicaCount: 1
+
+# Old ReplicaSets kept for rollback. Empty uses the Kubernetes default.
+revisionHistoryLimit:
 
 nameOverride: ""
 fullnameOverride: ""
@@ -21,9 +28,31 @@ imagePullSecrets: []
 service:
   type: ClusterIP
   port: 8080
-  # Keep this aligned with config.data.listen (or the listen address in an
-  # existing ConfigMap).
-  containerPort: 8080
+  # Empty takes the port from config.data.listen. Set it when the listen
+  # address comes from an existing ConfigMap or PROXY_LISTEN and isn't 8080.
+  containerPort:
+  annotations: {}
+  # Only for type NodePort or LoadBalancer.
+  nodePort:
+  # Only for type LoadBalancer.
+  loadBalancerClass: ""
+  loadBalancerSourceRanges: []
+  externalTrafficPolicy: ""
+
+# A ServiceAccount of the proxy's own, for cloud credentials bound to one:
+# IAM roles for service accounts on EKS, or Workload Identity on GKE and AKS.
+# The ecr upstream auth type and S3 storage get their credentials this way.
+serviceAccount:
+  create: false
+  # With create, empty uses the release's full name. Without it, the name of
+  # an existing ServiceAccount; empty uses the namespace default.
+  name: ""
+  annotations: {}
+  #  eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/proxy
+  labels: {}
+  # The proxy doesn't call the Kubernetes API, so the token stays unmounted.
+  # The cloud identity webhooks mount their own.
+  automountToken: false
 
 # The generated configuration is ignored when existingConfigMap is set.
 config:
@@ -90,6 +119,8 @@ persistence:
   # Keep this aligned with config.data.storage.url and config.data.database.path
   # (or the equivalent paths in an existing ConfigMap).
   mountPath: /data
+  # Size limit of the emptyDir used when persistence is disabled.
+  emptyDirSizeLimit: ""
   existingClaim: ""
   annotations: {}
   accessModes:
@@ -100,6 +131,19 @@ persistence:
 deploymentStrategy:
   type: Recreate
 
+# Only rendered with more than one replica: with one, a budget either blocks
+# node drains or protects nothing.
+podDisruptionBudget:
+  enabled: false
+  # Set one of the two.
+  minAvailable:
+  maxUnavailable: 1
+
+# Artifacts and hosted uploads can be large and slow. Most ingress controllers
+# cap the request body and time out long responses by default; raise both, for
+# example with ingress-nginx:
+#   nginx.ingress.kubernetes.io/proxy-body-size: "0"
+#   nginx.ingress.kubernetes.io/proxy-read-timeout: "600"
 ingress:
   enabled: false
   className: ""
@@ -113,6 +157,26 @@ ingress:
   #  - secretName: proxy-tls
   #    hosts:
   #      - proxy.example.com
+
+# Gateway API HTTPRoute, as an alternative to ingress. Requires the
+# gateway.networking.k8s.io/v1 CRDs and a Gateway to attach to.
+httpRoute:
+  enabled: false
+  annotations: {}
+  labels: {}
+  parentRefs: []
+  #  - name: public
+  #    namespace: gateway-system
+  hostnames: []
+  #  - proxy.example.com
+  matches:
+    - path:
+        type: PathPrefix
+        value: /
+  # Request timeouts of the route's rule. Large downloads can need more than
+  # a gateway's default.
+  timeouts: {}
+  #  request: 600s
 
 # Prometheus Operator ServiceMonitor for the /metrics endpoint. Requires the
 # monitoring.coreos.com/v1 CRDs to be installed in the cluster.
@@ -185,6 +249,12 @@ livenessProbe:
   failureThreshold: 3
 
 terminationGracePeriodSeconds: 30
+
+priorityClassName: ""
+
+# Additional containers for the pod, for example a database proxy sidecar.
+# They can mount extraVolumes.
+extraContainers: []
 
 nodeSelector: {}
 tolerations: []

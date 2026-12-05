@@ -1,3 +1,4 @@
+{{- include "proxy.validate" . -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -11,6 +12,9 @@ metadata:
     {{- include "proxy.labels" . | nindent 4 }}
 spec:
   replicas: {{ .Values.replicaCount }}
+  {{- if not (kindIs "invalid" .Values.revisionHistoryLimit) }}
+  revisionHistoryLimit: {{ .Values.revisionHistoryLimit }}
+  {{- end }}
   strategy:
     {{- toYaml .Values.deploymentStrategy | nindent 4 }}
   selector:
@@ -29,7 +33,11 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
     spec:
-      automountServiceAccountToken: false
+      serviceAccountName: {{ include "proxy.serviceAccountName" . }}
+      automountServiceAccountToken: {{ .Values.serviceAccount.automountToken }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
@@ -61,7 +69,7 @@ spec:
           {{- end }}
           ports:
             - name: http
-              containerPort: {{ .Values.service.containerPort }}
+              containerPort: {{ include "proxy.containerPort" . }}
               protocol: TCP
           startupProbe:
             {{- toYaml .Values.startupProbe | nindent 12 }}
@@ -83,6 +91,9 @@ spec:
             {{- with .Values.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
+        {{- with .Values.extraContainers }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       volumes:
         - name: config
           configMap:
@@ -95,7 +106,12 @@ spec:
           persistentVolumeClaim:
             claimName: {{ include "proxy.claimName" . }}
           {{- else }}
-          emptyDir: {}
+          emptyDir:
+            {{- with .Values.persistence.emptyDirSizeLimit }}
+            sizeLimit: {{ . }}
+            {{- else }}
+            {}
+            {{- end }}
           {{- end }}
         - name: tmp
           emptyDir:

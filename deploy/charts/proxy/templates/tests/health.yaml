@@ -1,0 +1,40 @@
+# helm test: asks the proxy for /health through its Service, with the proxy's
+# own image, which has wget. The pod doesn't carry the selector labels, or the
+# Service would count it as a backend.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ printf "%s-test-health" (include "proxy.fullname" . | trunc 51 | trimSuffix "-") }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: {{ include "proxy.name" . }}-test
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+  annotations:
+    helm.sh/hook: test
+    # Removed once it succeeds, so an uninstall leaves no pod behind. A failed
+    # one stays for its logs until the next run.
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext:
+    {{- toYaml .Values.podSecurityContext | nindent 4 }}
+  {{- with .Values.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  containers:
+    - name: health
+      image: {{ include "proxy.image" . | quote }}
+      imagePullPolicy: {{ .Values.image.pullPolicy }}
+      securityContext:
+        {{- toYaml .Values.containerSecurityContext | nindent 8 }}
+      command:
+        - wget
+        - -q
+        - -T
+        - "15"
+        - -O
+        - /dev/null
+        - http://{{ include "proxy.fullname" . }}:{{ .Values.service.port }}/health
