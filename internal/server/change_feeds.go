@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/git-pkgs/proxy/internal/database"
-	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/proxy/internal/metrics/prom"
 	"github.com/git-pkgs/registries/changes"
 	"github.com/git-pkgs/registries/client"
 )
@@ -109,7 +109,7 @@ func readChangeFeed(ctx context.Context, db *database.DB, logger *slog.Logger, f
 	for _, name := range expired {
 		logger.Debug("change feed: cached metadata changed upstream", "ecosystem", ecosystem, "key", name)
 	}
-	metrics.RecordMetadataExpiredByChangeFeed(ecosystem, len(expired))
+	prom.RecordMetadataExpiredByChangeFeed(ecosystem, len(expired))
 	if err != nil {
 		return cursor, err
 	}

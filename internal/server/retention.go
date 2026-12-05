@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/git-pkgs/proxy/internal/database"
-	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/proxy/internal/metrics/prom"
 	"github.com/git-pkgs/proxy/internal/retention"
 	"github.com/git-pkgs/purl"
 )
@@ -143,7 +143,7 @@ func sweepRetention(ctx context.Context, db *database.DB, logger *slog.Logger,
 			if !clearIfExpired(db, logger, reg, rules, keep, now, c) {
 				continue
 			}
-			metrics.RecordArtifactEvicted("retention", c.Ecosystem)
+			prom.RecordArtifactEvicted("retention", c.Ecosystem)
 			cleared++
 			if c.Size.Valid {
 				freed += c.Size.Int64
@@ -298,5 +298,5 @@ func recordLRUEviction(db *database.DB, logger *slog.Logger, versionPURL string)
 	if err != nil {
 		logger.Debug("eviction: failed to look up ecosystem for metrics", "version_purl", versionPURL, "error", err)
 	}
-	metrics.RecordArtifactEvicted("lru", ecosystem)
+	prom.RecordArtifactEvicted("lru", ecosystem)
 }

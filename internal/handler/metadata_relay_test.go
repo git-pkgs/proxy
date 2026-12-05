@@ -12,7 +12,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
-	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/proxy/internal/metrics/prom"
 )
 
 // relayedMetadata is a document served through proxyCachedWithEncoding, with
@@ -200,10 +200,10 @@ func TestRelayedMetadataRecordsUpstreamURL(t *testing.T) {
 func TestRelayedMetadataCountsHitsOnce(t *testing.T) {
 	rm := newRelayedMetadata(t, bytes.Repeat([]byte("h"), 4096), 1024, "identity")
 	hits := func() float64 {
-		return testutil.ToFloat64(metrics.CacheHits.WithLabelValues("test", metrics.CacheKindMetadata))
+		return testutil.ToFloat64(prom.CacheHits.WithLabelValues("test", prom.CacheKindMetadata))
 	}
 	misses := func() float64 {
-		return testutil.ToFloat64(metrics.CacheMisses.WithLabelValues("test", metrics.CacheKindMetadata))
+		return testutil.ToFloat64(prom.CacheMisses.WithLabelValues("test", prom.CacheKindMetadata))
 	}
 	hits0, misses0 := hits(), misses()
 

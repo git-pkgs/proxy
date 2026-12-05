@@ -3,7 +3,7 @@ package server
 import (
 	"testing"
 
-	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/proxy/internal/metrics/prom"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -53,13 +53,13 @@ func TestRuntimeViewShapesRegistry(t *testing.T) {
 	requests.WithLabelValues("npm", "304").Add(5)
 	requests.WithLabelValues("npm", "500").Add(5)
 	scanErrors.WithLabelValues("npm", "clamav", "timeout").Add(3)
-	hits.WithLabelValues("npm", metrics.CacheKindArtifact).Add(80)
-	misses.WithLabelValues("npm", metrics.CacheKindArtifact).Add(20)
+	hits.WithLabelValues("npm", prom.CacheKindArtifact).Add(80)
+	misses.WithLabelValues("npm", prom.CacheKindArtifact).Add(20)
 	breaker.WithLabelValues("registry.npmjs.org").Set(0)
 	breaker.WithLabelValues("static.crates.io").Set(2)
 	storage.WithLabelValues("get").Observe(0.002)
 
-	snap, err := metrics.GatherFrom(reg)
+	snap, err := prom.GatherFrom(reg)
 	if err != nil {
 		t.Fatalf("GatherFrom: %v", err)
 	}
@@ -138,7 +138,7 @@ func TestRuntimeViewShowsEvictions(t *testing.T) {
 	evicted.WithLabelValues("retention", "npm").Add(4)
 	evicted.WithLabelValues("lru", "cargo")
 
-	snap, err := metrics.GatherFrom(reg)
+	snap, err := prom.GatherFrom(reg)
 	if err != nil {
 		t.Fatalf("GatherFrom: %v", err)
 	}
@@ -159,7 +159,7 @@ func TestRuntimeViewShowsMetadataEvictions(t *testing.T) {
 	reg.MustRegister(evicted)
 	evicted.WithLabelValues("golang").Add(3)
 
-	snap, err := metrics.GatherFrom(reg)
+	snap, err := prom.GatherFrom(reg)
 	if err != nil {
 		t.Fatalf("GatherFrom: %v", err)
 	}
@@ -177,7 +177,7 @@ func TestRuntimeViewShowsChangeFeedExpiries(t *testing.T) {
 	reg.MustRegister(expired)
 	expired.WithLabelValues("packagist").Add(2)
 
-	snap, err := metrics.GatherFrom(reg)
+	snap, err := prom.GatherFrom(reg)
 	if err != nil {
 		t.Fatalf("GatherFrom: %v", err)
 	}
@@ -200,7 +200,7 @@ func TestRuntimeViewDropsZeroCounters(t *testing.T) {
 	errs.WithLabelValues("get")
 	errs.WithLabelValues("put").Add(2)
 
-	snap, err := metrics.GatherFrom(reg)
+	snap, err := prom.GatherFrom(reg)
 	if err != nil {
 		t.Fatalf("GatherFrom: %v", err)
 	}
@@ -226,14 +226,14 @@ func TestRuntimeViewSplitsCacheKinds(t *testing.T) {
 		prometheus.CounterOpts{Name: "proxy_metadata_cache_served_bytes_total", Help: "t"}, []string{"ecosystem"})
 	reg.MustRegister(hits, misses, served)
 
-	hits.WithLabelValues("npm", metrics.CacheKindArtifact).Add(80)
-	misses.WithLabelValues("npm", metrics.CacheKindArtifact).Add(20)
-	hits.WithLabelValues("pypi", metrics.CacheKindMetadata).Add(20)
-	hits.WithLabelValues("npm", metrics.CacheKindMetadata).Add(10)
-	misses.WithLabelValues("pypi", metrics.CacheKindMetadata).Add(10)
+	hits.WithLabelValues("npm", prom.CacheKindArtifact).Add(80)
+	misses.WithLabelValues("npm", prom.CacheKindArtifact).Add(20)
+	hits.WithLabelValues("pypi", prom.CacheKindMetadata).Add(20)
+	hits.WithLabelValues("npm", prom.CacheKindMetadata).Add(10)
+	misses.WithLabelValues("pypi", prom.CacheKindMetadata).Add(10)
 	served.WithLabelValues("pypi").Add(2048)
 
-	snap, err := metrics.GatherFrom(reg)
+	snap, err := prom.GatherFrom(reg)
 	if err != nil {
 		t.Fatalf("GatherFrom: %v", err)
 	}
@@ -259,7 +259,7 @@ func TestRuntimeViewSplitsCacheKinds(t *testing.T) {
 // An empty registry must still render, reporting nothing rather than dividing
 // by zero or showing a hit rate of NaN.
 func TestRuntimeViewEmptyRegistry(t *testing.T) {
-	snap, err := metrics.GatherFrom(prometheus.NewRegistry())
+	snap, err := prom.GatherFrom(prometheus.NewRegistry())
 	if err != nil {
 		t.Fatalf("GatherFrom: %v", err)
 	}

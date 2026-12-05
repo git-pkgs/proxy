@@ -1,10 +1,12 @@
-package metrics
+package prom
 
 import (
 	"net/url"
 	"regexp"
 	"sync"
 	"time"
+
+	"github.com/git-pkgs/proxy/internal/metrics"
 )
 
 // recentFailuresPerSeries bounds how many failures are kept for each series of
@@ -13,18 +15,10 @@ import (
 const recentFailuresPerSeries = 20
 
 // FailureDetail is what a failure counter's call site knows beyond the
-// counter's labels: which artifact failed, where it came from or was going,
-// and why. Every field is optional.
-//
-// None of it becomes a metric label. Package names and URLs are unbounded, so
-// they are kept in a small in-memory store for /ui/analytics instead.
-type FailureDetail struct {
-	PURL     string
-	Filename string
-	URL      string
-	Path     string
-	Err      error
-}
+// counter's labels. None of it becomes a metric label. Package names and URLs
+// are unbounded, so they are kept in a small in-memory store for
+// /ui/analytics instead.
+type FailureDetail = metrics.FailureDetail
 
 // Failure is one recorded failure, with credentials already stripped from the
 // URL and the error text.

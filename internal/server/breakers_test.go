@@ -13,7 +13,7 @@ import (
 	"time"
 
 	upstreamhttp "github.com/git-pkgs/proxy/internal/httpclient"
-	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/proxy/internal/metrics/prom"
 	registryclient "github.com/git-pkgs/registries/client"
 	"github.com/git-pkgs/registries/fetch"
 	"github.com/prometheus/client_golang/prometheus"
@@ -113,8 +113,8 @@ func metricValue(t *testing.T, collector prometheus.Collector, want string) (val
 // httptest ports can be reused within a process and the metrics registry is
 // global. Absolute trip counts stay meaningful after it.
 func resetSeries(host string) {
-	metrics.CircuitBreakerState.DeleteLabelValues(host)
-	metrics.CircuitBreakerTrips.DeleteLabelValues(host)
+	prom.CircuitBreakerState.DeleteLabelValues(host)
+	prom.CircuitBreakerTrips.DeleteLabelValues(host)
 }
 
 func TestBreakerMonitor_OpenBreakerReportedAndCounted(t *testing.T) {
@@ -125,21 +125,21 @@ func TestBreakerMonitor_OpenBreakerReportedAndCounted(t *testing.T) {
 		t.Fatalf("state for %s = %q, want open", host, state)
 	}
 
-	gauge, found := metricValue(t, metrics.CircuitBreakerState, host)
+	gauge, found := metricValue(t, prom.CircuitBreakerState, host)
 	if !found {
 		t.Fatalf("no state gauge published for %s", host)
 	}
 	if gauge != breakerGaugeOpen {
 		t.Errorf("state gauge = %v, want %v", gauge, breakerGaugeOpen)
 	}
-	if trips, _ := metricValue(t, metrics.CircuitBreakerTrips, host); trips != 1 {
+	if trips, _ := metricValue(t, prom.CircuitBreakerTrips, host); trips != 1 {
 		t.Errorf("trips = %v, want 1", trips)
 	}
 
 	// A breaker that stays open is one trip, not one per scrape.
 	monitor.snapshot()
 	monitor.snapshot()
-	if trips, _ := metricValue(t, metrics.CircuitBreakerTrips, host); trips != 1 {
+	if trips, _ := metricValue(t, prom.CircuitBreakerTrips, host); trips != 1 {
 		t.Errorf("trips after further snapshots = %v, want 1", trips)
 	}
 }
@@ -169,10 +169,10 @@ func TestBreakerMonitor_HealthyRegistryPublishesNoSeries(t *testing.T) {
 		t.Fatalf("state for %s = %q, want closed", host, state)
 	}
 	// ...but carries no metric series.
-	if _, found := metricValue(t, metrics.CircuitBreakerState, host); found {
+	if _, found := metricValue(t, prom.CircuitBreakerState, host); found {
 		t.Errorf("state gauge published for %s, want none until it trips", host)
 	}
-	if _, found := metricValue(t, metrics.CircuitBreakerTrips, host); found {
+	if _, found := metricValue(t, prom.CircuitBreakerTrips, host); found {
 		t.Errorf("trip counter published for %s, want none until it trips", host)
 	}
 }
@@ -188,7 +188,7 @@ func TestBreakerMonitor_RecoveryReportedAfterTrip(t *testing.T) {
 	monitor := newBreakerMonitor(source, slog.New(slog.DiscardHandler))
 
 	monitor.snapshot()
-	if gauge, _ := metricValue(t, metrics.CircuitBreakerState, host); gauge != breakerGaugeOpen {
+	if gauge, _ := metricValue(t, prom.CircuitBreakerState, host); gauge != breakerGaugeOpen {
 		t.Fatalf("state gauge = %v, want %v", gauge, breakerGaugeOpen)
 	}
 
@@ -196,21 +196,21 @@ func TestBreakerMonitor_RecoveryReportedAfterTrip(t *testing.T) {
 	if state := monitor.snapshot()[host]; state != breakerStateClosed {
 		t.Fatalf("state for %s = %q, want closed", host, state)
 	}
-	gauge, found := metricValue(t, metrics.CircuitBreakerState, host)
+	gauge, found := metricValue(t, prom.CircuitBreakerState, host)
 	if !found {
 		t.Fatal("state gauge disappeared after recovery, want 0")
 	}
 	if gauge != breakerGaugeClosed {
 		t.Errorf("state gauge = %v, want %v", gauge, breakerGaugeClosed)
 	}
-	if trips, _ := metricValue(t, metrics.CircuitBreakerTrips, host); trips != 1 {
+	if trips, _ := metricValue(t, prom.CircuitBreakerTrips, host); trips != 1 {
 		t.Errorf("trips = %v, want 1", trips)
 	}
 
 	// Tripping again after recovery counts a second trip.
 	source.states[host] = breakerStateOpen
 	monitor.snapshot()
-	if trips, _ := metricValue(t, metrics.CircuitBreakerTrips, host); trips != 2 {
+	if trips, _ := metricValue(t, prom.CircuitBreakerTrips, host); trips != 2 {
 		t.Errorf("trips after re-trip = %v, want 2", trips)
 	}
 }
@@ -344,7 +344,7 @@ func TestBreakerMonitor_SnapshotSerializesStateReads(t *testing.T) {
 	}
 	// The same open breaker seen twice is one trip, which is what the paired
 	// read and update buys.
-	if trips, _ := metricValue(t, metrics.CircuitBreakerTrips, host); trips != 1 {
+	if trips, _ := metricValue(t, prom.CircuitBreakerTrips, host); trips != 1 {
 		t.Errorf("trips = %v, want 1", trips)
 	}
 }

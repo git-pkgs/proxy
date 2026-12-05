@@ -17,7 +17,7 @@ import (
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/gitcache"
-	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/proxy/internal/metrics/prom"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
@@ -252,13 +252,13 @@ func TestGitCacheGauges(t *testing.T) {
 	}
 	_ = db.Close()
 
-	metrics.UpdateGitCacheStats(0, 0)
+	prom.UpdateGitCacheStats(0, 0)
 	s := &Server{db: db, git: cache, logger: logger}
 	s.updateGauges()
-	if got := testutil.ToFloat64(metrics.GitCachedRepositories); got != 1 {
+	if got := testutil.ToFloat64(prom.GitCachedRepositories); got != 1 {
 		t.Errorf("proxy_git_cached_repositories = %v, want 1", got)
 	}
-	if got := testutil.ToFloat64(metrics.GitCacheSize); got <= 0 {
+	if got := testutil.ToFloat64(prom.GitCacheSize); got <= 0 {
 		t.Errorf("proxy_git_cache_size_bytes = %v, want the repository's size", got)
 	}
 }

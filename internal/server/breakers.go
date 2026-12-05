@@ -4,7 +4,7 @@ import (
 	"log/slog"
 	"sync"
 
-	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/proxy/internal/metrics/prom"
 )
 
 // Gauge values for proxy_circuit_breaker_state. The fetcher reports only open
@@ -108,7 +108,7 @@ func (m *breakerMonitor) snapshot() map[string]string {
 
 		switch {
 		case state == breakerStateOpen && previous != breakerStateOpen:
-			metrics.RecordCircuitBreakerTrip(registry)
+			prom.RecordCircuitBreakerTrip(registry)
 			m.logger.Error("circuit breaker open, artifact fetches for this registry "+
 				"fail without contacting it", "registry", registry)
 		case state == breakerStateClosed && previous == breakerStateOpen:
@@ -122,7 +122,7 @@ func (m *breakerMonitor) snapshot() map[string]string {
 		if state == breakerStateOpen {
 			gauge = breakerGaugeOpen
 		}
-		metrics.UpdateCircuitBreakerState(registry, gauge)
+		prom.UpdateCircuitBreakerState(registry, gauge)
 		m.seen[registry] = state
 	}
 

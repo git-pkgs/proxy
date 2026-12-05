@@ -4,7 +4,7 @@ import (
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/handler"
-	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/proxy/internal/metrics/prom"
 	"github.com/git-pkgs/proxy/internal/mirror"
 	"github.com/git-pkgs/purl"
 )
@@ -35,7 +35,7 @@ type EcosystemPolicy struct {
 
 // ecosystemCaches fills in each ecosystem's cache figures from the database
 // stats and the counters since start. Ecosystems with neither get none.
-func ecosystemCaches(ecosystems []UpstreamEcosystem, stats []database.EcosystemStats, snap *metrics.Snapshot) {
+func ecosystemCaches(ecosystems []UpstreamEcosystem, stats []database.EcosystemStats, snap *prom.Snapshot) {
 	byKey := make(map[string]database.EcosystemStats, len(stats))
 	for _, s := range stats {
 		byKey[purl.NormalizeEcosystem(s.Ecosystem)] = s
@@ -63,10 +63,10 @@ func ecosystemCaches(ecosystems []UpstreamEcosystem, stats []database.EcosystemS
 
 // artifactCacheCounts totals a cache counter's artifact series per
 // ecosystem.
-func artifactCacheCounts(snap *metrics.Snapshot, name string) map[string]float64 {
+func artifactCacheCounts(snap *prom.Snapshot, name string) map[string]float64 {
 	out := map[string]float64{}
 	for _, s := range snap.Samples(name) {
-		if s.Label("kind") == metrics.CacheKindArtifact {
+		if s.Label("kind") == prom.CacheKindArtifact {
 			out[purl.NormalizeEcosystem(s.Label("ecosystem"))] += s.Value
 		}
 	}

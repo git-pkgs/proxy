@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/proxy/internal/metrics/prom"
 	"github.com/git-pkgs/proxy/internal/storage"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
@@ -365,18 +365,18 @@ func TestHealthCache_FailureCounterIncrement(t *testing.T) {
 	fs.storeErr = errors.New("boom")
 	c := newTestCache(fs, 30*time.Second)
 
-	before := testutil.ToFloat64(metrics.HealthProbeFailures.WithLabelValues("write"))
+	before := testutil.ToFloat64(prom.HealthProbeFailures.WithLabelValues("write"))
 
 	// First call: fresh probe → counter +1
 	_ = c.Check()
-	afterFirst := testutil.ToFloat64(metrics.HealthProbeFailures.WithLabelValues("write"))
+	afterFirst := testutil.ToFloat64(prom.HealthProbeFailures.WithLabelValues("write"))
 	if afterFirst-before != 1 {
 		t.Errorf("counter delta after first call = %v, want 1", afterFirst-before)
 	}
 
 	// Second call: cache hit → counter NOT re-incremented
 	_ = c.Check()
-	afterSecond := testutil.ToFloat64(metrics.HealthProbeFailures.WithLabelValues("write"))
+	afterSecond := testutil.ToFloat64(prom.HealthProbeFailures.WithLabelValues("write"))
 	if afterSecond != afterFirst {
 		t.Errorf("counter changed on cache hit: %v → %v", afterFirst, afterSecond)
 	}

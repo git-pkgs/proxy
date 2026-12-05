@@ -22,7 +22,7 @@ import (
 	"github.com/git-pkgs/artifacts"
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/database"
-	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/proxy/internal/metrics/prom"
 	"github.com/git-pkgs/proxy/internal/storage"
 	"github.com/git-pkgs/purl"
 	"github.com/git-pkgs/registries/fetch"
@@ -537,7 +537,7 @@ func assertQueuedForDeletion(t *testing.T, db *database.DB, path string) {
 
 func TestStreamAcquire_CacheMiss_NoPackage(t *testing.T) {
 	proxy, _, _, fetcher := setupTestProxy(t)
-	missesBefore := testutil.ToFloat64(metrics.CacheMisses.WithLabelValues("npm", metrics.CacheKindArtifact))
+	missesBefore := testutil.ToFloat64(prom.CacheMisses.WithLabelValues("npm", prom.CacheKindArtifact))
 
 	// The resolver will fail because "nonexistent" isn't a real package,
 	// but we're testing that it tries to fetch (doesn't return from cache).
@@ -549,7 +549,7 @@ func TestStreamAcquire_CacheMiss_NoPackage(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for uncached package")
 	}
-	missesAfter := testutil.ToFloat64(metrics.CacheMisses.WithLabelValues("npm", metrics.CacheKindArtifact))
+	missesAfter := testutil.ToFloat64(prom.CacheMisses.WithLabelValues("npm", prom.CacheKindArtifact))
 	if diff := missesAfter - missesBefore; diff != 1 {
 		t.Errorf("cache misses delta = %.0f, want 1", diff)
 	}
@@ -936,7 +936,7 @@ func newRangeTestResult(payload string) *CacheResult {
 func TestStreamAcquireFromURL_CacheHit(t *testing.T) {
 	proxy, db, store, fetcher := setupTestProxy(t)
 	seedPackage(t, db, store, "pypi", "requests", "2.28.0", "requests-2.28.0.tar.gz", "pypi content")
-	missesBefore := testutil.ToFloat64(metrics.CacheMisses.WithLabelValues("pypi", metrics.CacheKindArtifact))
+	missesBefore := testutil.ToFloat64(prom.CacheMisses.WithLabelValues("pypi", prom.CacheKindArtifact))
 
 	result, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
 		Ecosystem: "pypi", Name: "requests", Version: "2.28.0", Filename: "requests-2.28.0.tar.gz",
@@ -953,7 +953,7 @@ func TestStreamAcquireFromURL_CacheHit(t *testing.T) {
 	if fetcher.fetchCalled {
 		t.Error("fetcher should not be called on cache hit")
 	}
-	missesAfter := testutil.ToFloat64(metrics.CacheMisses.WithLabelValues("pypi", metrics.CacheKindArtifact))
+	missesAfter := testutil.ToFloat64(prom.CacheMisses.WithLabelValues("pypi", prom.CacheKindArtifact))
 	if diff := missesAfter - missesBefore; diff != 0 {
 		t.Errorf("cache misses delta = %.0f, want 0", diff)
 	}
@@ -961,10 +961,10 @@ func TestStreamAcquireFromURL_CacheHit(t *testing.T) {
 
 func TestStreamAcquireFromURL_CacheMiss(t *testing.T) {
 	proxy, db, store, fetcher := setupTestProxy(t)
-	missesBefore := testutil.ToFloat64(metrics.CacheMisses.WithLabelValues("pypi", metrics.CacheKindArtifact))
-	fetchesBefore := histogramSampleCount(t, metrics.UpstreamFetchDuration.WithLabelValues("pypi"))
-	writesBefore := histogramSampleCount(t, metrics.StorageOperationDuration.WithLabelValues("write"))
-	readsBefore := histogramSampleCount(t, metrics.StorageOperationDuration.WithLabelValues("read"))
+	missesBefore := testutil.ToFloat64(prom.CacheMisses.WithLabelValues("pypi", prom.CacheKindArtifact))
+	fetchesBefore := histogramSampleCount(t, prom.UpstreamFetchDuration.WithLabelValues("pypi"))
+	writesBefore := histogramSampleCount(t, prom.StorageOperationDuration.WithLabelValues("write"))
+	readsBefore := histogramSampleCount(t, prom.StorageOperationDuration.WithLabelValues("read"))
 
 	fetcher.artifact = &fetch.Artifact{
 		Body:        io.NopCloser(strings.NewReader("fetched content")),
@@ -1012,17 +1012,17 @@ func TestStreamAcquireFromURL_CacheMiss(t *testing.T) {
 	if _, ok := store.files[storagePath]; !ok {
 		t.Error("artifact was not stored in storage")
 	}
-	missesAfter := testutil.ToFloat64(metrics.CacheMisses.WithLabelValues("pypi", metrics.CacheKindArtifact))
+	missesAfter := testutil.ToFloat64(prom.CacheMisses.WithLabelValues("pypi", prom.CacheKindArtifact))
 	if diff := missesAfter - missesBefore; diff != 1 {
 		t.Errorf("cache misses delta = %.0f, want 1", diff)
 	}
-	if diff := histogramSampleCount(t, metrics.UpstreamFetchDuration.WithLabelValues("pypi")) - fetchesBefore; diff != 1 {
+	if diff := histogramSampleCount(t, prom.UpstreamFetchDuration.WithLabelValues("pypi")) - fetchesBefore; diff != 1 {
 		t.Errorf("upstream fetch observations delta = %d, want 1", diff)
 	}
-	if diff := histogramSampleCount(t, metrics.StorageOperationDuration.WithLabelValues("write")) - writesBefore; diff != 1 {
+	if diff := histogramSampleCount(t, prom.StorageOperationDuration.WithLabelValues("write")) - writesBefore; diff != 1 {
 		t.Errorf("storage write observations delta = %d, want 1", diff)
 	}
-	if diff := histogramSampleCount(t, metrics.StorageOperationDuration.WithLabelValues("read")) - readsBefore; diff != 1 {
+	if diff := histogramSampleCount(t, prom.StorageOperationDuration.WithLabelValues("read")) - readsBefore; diff != 1 {
 		t.Errorf("storage read observations delta = %d, want 1", diff)
 	}
 }
@@ -1030,7 +1030,7 @@ func TestStreamAcquireFromURL_CacheMiss(t *testing.T) {
 func TestStreamAcquireFromURL_FetchError(t *testing.T) {
 	proxy, _, _, fetcher := setupTestProxy(t)
 	fetcher.fetchErr = errors.New("connection refused")
-	errorsBefore := testutil.ToFloat64(metrics.UpstreamErrors.WithLabelValues("pypi", "fetch_failed"))
+	errorsBefore := testutil.ToFloat64(prom.UpstreamErrors.WithLabelValues("pypi", "fetch_failed"))
 
 	_, err := proxy.StreamAcquire(context.Background(), ArtifactRequest{
 		Ecosystem: "pypi", Name: "fail", Version: "1.0.0", Filename: "fail-1.0.0.tar.gz",
@@ -1042,10 +1042,10 @@ func TestStreamAcquireFromURL_FetchError(t *testing.T) {
 	if !strings.Contains(err.Error(), "fetching from upstream") {
 		t.Errorf("expected upstream error, got: %v", err)
 	}
-	if diff := testutil.ToFloat64(metrics.UpstreamErrors.WithLabelValues("pypi", "fetch_failed")) - errorsBefore; diff != 1 {
+	if diff := testutil.ToFloat64(prom.UpstreamErrors.WithLabelValues("pypi", "fetch_failed")) - errorsBefore; diff != 1 {
 		t.Errorf("upstream errors delta = %.0f, want 1", diff)
 	}
-	recent := metrics.RecentFailures("proxy_upstream_errors_total", map[string]string{"ecosystem": "pypi", "error_type": "fetch_failed"})
+	recent := prom.RecentFailures("proxy_upstream_errors_total", map[string]string{"ecosystem": "pypi", "error_type": "fetch_failed"})
 	if len(recent) == 0 || recent[0].PURL != "pkg:pypi/fail@1.0.0" ||
 		recent[0].URL != "https://pypi.org/files/fail-1.0.0.tar.gz" || recent[0].Error != "connection refused" {
 		t.Errorf("upstream failures = %+v, want the newest failure to contain the failed package, its URL and the error", recent)
@@ -1055,7 +1055,7 @@ func TestStreamAcquireFromURL_FetchError(t *testing.T) {
 func TestStreamAcquireFromURL_StoreError(t *testing.T) {
 	proxy, _, store, fetcher := setupTestProxy(t)
 	store.storeErr = errors.New("disk full")
-	errorsBefore := testutil.ToFloat64(metrics.StorageErrors.WithLabelValues("write"))
+	errorsBefore := testutil.ToFloat64(prom.StorageErrors.WithLabelValues("write"))
 	fetcher.artifact = &fetch.Artifact{
 		Body:        io.NopCloser(strings.NewReader("data")),
 		ContentType: "application/gzip",
@@ -1071,10 +1071,10 @@ func TestStreamAcquireFromURL_StoreError(t *testing.T) {
 	if !strings.Contains(err.Error(), "storing artifact") {
 		t.Errorf("expected storage error, got: %v", err)
 	}
-	if diff := testutil.ToFloat64(metrics.StorageErrors.WithLabelValues("write")) - errorsBefore; diff != 1 {
+	if diff := testutil.ToFloat64(prom.StorageErrors.WithLabelValues("write")) - errorsBefore; diff != 1 {
 		t.Errorf("storage errors delta = %.0f, want 1", diff)
 	}
-	recent := metrics.RecentFailures("proxy_storage_errors_total", map[string]string{"operation": "write"})
+	recent := prom.RecentFailures("proxy_storage_errors_total", map[string]string{"operation": "write"})
 	if len(recent) == 0 || recent[0].PURL != "pkg:pypi/fail@1.0.0" || recent[0].Filename != "fail-1.0.0.tar.gz" ||
 		recent[0].Path == "" || recent[0].Error != "disk full" {
 		t.Errorf("storage failures = %+v, want the newest failure to contain the failed package, its storage path and the error", recent)
@@ -1337,10 +1337,10 @@ func TestProxyCached_NoValidators_OmitsHeaders(t *testing.T) {
 }
 
 func TestFetchOrCacheMetadata_TTL_ServesFreshFromCache(t *testing.T) {
-	hitsBefore := testutil.ToFloat64(metrics.CacheHits.WithLabelValues("test", metrics.CacheKindMetadata))
-	missesBefore := testutil.ToFloat64(metrics.CacheMisses.WithLabelValues("test", metrics.CacheKindMetadata))
-	artifactHitsBefore := testutil.ToFloat64(metrics.CacheHits.WithLabelValues("test", metrics.CacheKindArtifact))
-	servedBefore := testutil.ToFloat64(metrics.MetadataServedBytes.WithLabelValues("test"))
+	hitsBefore := testutil.ToFloat64(prom.CacheHits.WithLabelValues("test", prom.CacheKindMetadata))
+	missesBefore := testutil.ToFloat64(prom.CacheMisses.WithLabelValues("test", prom.CacheKindMetadata))
+	artifactHitsBefore := testutil.ToFloat64(prom.CacheHits.WithLabelValues("test", prom.CacheKindArtifact))
+	servedBefore := testutil.ToFloat64(prom.MetadataServedBytes.WithLabelValues("test"))
 	upstreamHits := 0
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		upstreamHits++
@@ -1367,10 +1367,10 @@ func TestFetchOrCacheMetadata_TTL_ServesFreshFromCache(t *testing.T) {
 	if upstreamHits != 1 {
 		t.Fatalf("expected 1 upstream hit, got %d", upstreamHits)
 	}
-	if diff := testutil.ToFloat64(metrics.CacheMisses.WithLabelValues("test", metrics.CacheKindMetadata)) - missesBefore; diff != 1 {
+	if diff := testutil.ToFloat64(prom.CacheMisses.WithLabelValues("test", prom.CacheKindMetadata)) - missesBefore; diff != 1 {
 		t.Errorf("cache misses delta after first request = %.0f, want 1", diff)
 	}
-	if diff := testutil.ToFloat64(metrics.CacheHits.WithLabelValues("test", metrics.CacheKindMetadata)) - hitsBefore; diff != 0 {
+	if diff := testutil.ToFloat64(prom.CacheHits.WithLabelValues("test", prom.CacheKindMetadata)) - hitsBefore; diff != 0 {
 		t.Errorf("cache hits delta after first request = %.0f, want 0", diff)
 	}
 
@@ -1385,22 +1385,22 @@ func TestFetchOrCacheMetadata_TTL_ServesFreshFromCache(t *testing.T) {
 	if upstreamHits != 1 {
 		t.Errorf("expected upstream to still be hit only once, got %d", upstreamHits)
 	}
-	if diff := testutil.ToFloat64(metrics.CacheHits.WithLabelValues("test", metrics.CacheKindMetadata)) - hitsBefore; diff != 1 {
+	if diff := testutil.ToFloat64(prom.CacheHits.WithLabelValues("test", prom.CacheKindMetadata)) - hitsBefore; diff != 1 {
 		t.Errorf("cache hits delta after second request = %.0f, want 1", diff)
 	}
-	if diff := testutil.ToFloat64(metrics.CacheMisses.WithLabelValues("test", metrics.CacheKindMetadata)) - missesBefore; diff != 1 {
+	if diff := testutil.ToFloat64(prom.CacheMisses.WithLabelValues("test", prom.CacheKindMetadata)) - missesBefore; diff != 1 {
 		t.Errorf("cache misses delta after second request = %.0f, want 1", diff)
 	}
-	if diff := testutil.ToFloat64(metrics.MetadataServedBytes.WithLabelValues("test")) - servedBefore; diff != float64(len(body)) {
+	if diff := testutil.ToFloat64(prom.MetadataServedBytes.WithLabelValues("test")) - servedBefore; diff != float64(len(body)) {
 		t.Errorf("metadata served bytes delta = %.0f, want %d (only the cached response)", diff, len(body))
 	}
-	if diff := testutil.ToFloat64(metrics.CacheHits.WithLabelValues("test", metrics.CacheKindArtifact)) - artifactHitsBefore; diff != 0 {
+	if diff := testutil.ToFloat64(prom.CacheHits.WithLabelValues("test", prom.CacheKindArtifact)) - artifactHitsBefore; diff != 0 {
 		t.Errorf("artifact cache hits delta = %.0f, want 0 for a metadata lookup", diff)
 	}
 }
 
 func TestFetchOrCacheMetadata_TTL_Zero_AlwaysRevalidates(t *testing.T) {
-	missesBefore := testutil.ToFloat64(metrics.CacheMisses.WithLabelValues("test", metrics.CacheKindMetadata))
+	missesBefore := testutil.ToFloat64(prom.CacheMisses.WithLabelValues("test", prom.CacheKindMetadata))
 	upstreamHits := 0
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		upstreamHits++
@@ -1429,7 +1429,7 @@ func TestFetchOrCacheMetadata_TTL_Zero_AlwaysRevalidates(t *testing.T) {
 	if upstreamHits != 2 {
 		t.Errorf("expected 2 upstream hits with TTL=0, got %d", upstreamHits)
 	}
-	missesAfter := testutil.ToFloat64(metrics.CacheMisses.WithLabelValues("test", metrics.CacheKindMetadata))
+	missesAfter := testutil.ToFloat64(prom.CacheMisses.WithLabelValues("test", prom.CacheKindMetadata))
 	if diff := missesAfter - missesBefore; diff != 2 {
 		t.Errorf("cache misses delta = %.0f, want 2", diff)
 	}
@@ -1447,16 +1447,16 @@ func TestFetchOrCacheMetadata_CacheDisabledDoesNotRecordMetrics(t *testing.T) {
 	proxy, _, _, _ := setupTestProxy(t)
 	proxy.HTTPClient = upstream.Client()
 
-	hitsBefore := testutil.ToFloat64(metrics.CacheHits.WithLabelValues(ecosystem, metrics.CacheKindMetadata))
-	missesBefore := testutil.ToFloat64(metrics.CacheMisses.WithLabelValues(ecosystem, metrics.CacheKindMetadata))
+	hitsBefore := testutil.ToFloat64(prom.CacheHits.WithLabelValues(ecosystem, prom.CacheKindMetadata))
+	missesBefore := testutil.ToFloat64(prom.CacheMisses.WithLabelValues(ecosystem, prom.CacheKindMetadata))
 
 	_, _, err := proxy.FetchOrCacheMetadata(context.Background(), ecosystem, "pkg", upstream.URL+"/pkg")
 	if err != nil {
 		t.Fatalf("fetch metadata: %v", err)
 	}
 
-	hitsAfter := testutil.ToFloat64(metrics.CacheHits.WithLabelValues(ecosystem, metrics.CacheKindMetadata))
-	missesAfter := testutil.ToFloat64(metrics.CacheMisses.WithLabelValues(ecosystem, metrics.CacheKindMetadata))
+	hitsAfter := testutil.ToFloat64(prom.CacheHits.WithLabelValues(ecosystem, prom.CacheKindMetadata))
+	missesAfter := testutil.ToFloat64(prom.CacheMisses.WithLabelValues(ecosystem, prom.CacheKindMetadata))
 	if diff := hitsAfter - hitsBefore; diff != 0 {
 		t.Errorf("cache hits delta = %.0f, want 0", diff)
 	}

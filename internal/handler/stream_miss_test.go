@@ -19,7 +19,7 @@ import (
 	"time"
 
 	"github.com/git-pkgs/proxy/internal/config"
-	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/proxy/internal/metrics/prom"
 	"github.com/git-pkgs/proxy/internal/scanner"
 	"github.com/git-pkgs/registries/fetch"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -271,7 +271,7 @@ func TestCacheMissStreamFinishesWhenStorageFails(t *testing.T) {
 	s.store.mu.Lock()
 	s.store.storeErr = errors.New("no space left on device")
 	s.store.mu.Unlock()
-	before := testutil.ToFloat64(metrics.ArtifactsServedUncached.WithLabelValues(gitEcosystem))
+	before := testutil.ToFloat64(prom.ArtifactsServedUncached.WithLabelValues(gitEcosystem))
 	s.releaseUpstream()
 
 	resp := s.get(t)
@@ -281,10 +281,10 @@ func TestCacheMissStreamFinishesWhenStorageFails(t *testing.T) {
 		t.Fatalf("status %d, %d bytes, %v; want the whole artifact", resp.StatusCode, len(body), err)
 	}
 	deadline := time.Now().Add(5 * time.Second)
-	for testutil.ToFloat64(metrics.ArtifactsServedUncached.WithLabelValues(gitEcosystem)) == before && time.Now().Before(deadline) {
+	for testutil.ToFloat64(prom.ArtifactsServedUncached.WithLabelValues(gitEcosystem)) == before && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if got := testutil.ToFloat64(metrics.ArtifactsServedUncached.WithLabelValues(gitEcosystem)) - before; got != 1 {
+	if got := testutil.ToFloat64(prom.ArtifactsServedUncached.WithLabelValues(gitEcosystem)) - before; got != 1 {
 		t.Errorf("served-uncached count went up by %v, want 1", got)
 	}
 	if !strings.Contains(s.logs.String(), "level=ERROR") || !strings.Contains(s.logs.String(), "not cached") {

@@ -5,11 +5,11 @@ import (
 
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/database"
-	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/proxy/internal/metrics/prom"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-func cacheSnapshot(t *testing.T, hits, misses map[[2]string]float64) *metrics.Snapshot {
+func cacheSnapshot(t *testing.T, hits, misses map[[2]string]float64) *prom.Snapshot {
 	t.Helper()
 	reg := prometheus.NewRegistry()
 	h := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "proxy_cache_hits_total"}, []string{"ecosystem", "kind"})
@@ -21,7 +21,7 @@ func cacheSnapshot(t *testing.T, hits, misses map[[2]string]float64) *metrics.Sn
 	for k, v := range misses {
 		m.WithLabelValues(k[0], k[1]).Add(v)
 	}
-	snap, err := metrics.GatherFrom(reg)
+	snap, err := prom.GatherFrom(reg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,8 +34,8 @@ func TestEcosystemCaches(t *testing.T) {
 		{Ecosystem: "golang", Packages: 3},
 	}
 	snap := cacheSnapshot(t,
-		map[[2]string]float64{{"npm", metrics.CacheKindArtifact}: 90, {"npm", metrics.CacheKindMetadata}: 1000},
-		map[[2]string]float64{{"npm", metrics.CacheKindArtifact}: 10, {"pypi", metrics.CacheKindArtifact}: 4})
+		map[[2]string]float64{{"npm", prom.CacheKindArtifact}: 90, {"npm", prom.CacheKindMetadata}: 1000},
+		map[[2]string]float64{{"npm", prom.CacheKindArtifact}: 10, {"pypi", prom.CacheKindArtifact}: 4})
 
 	ecosystems := []UpstreamEcosystem{{Key: "npm"}, {Key: "golang"}, {Key: "pypi"}, {Key: "git"}}
 	ecosystemCaches(ecosystems, stats, snap)

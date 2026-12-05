@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/git-pkgs/proxy/internal/config"
-	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/proxy/internal/metrics/prom"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
@@ -217,10 +217,10 @@ func TestGroup_Scan_FirstBlockCancelsOthers(t *testing.T) {
 		t.Error("slow scanner never observed context cancellation")
 	}
 
-	if got := testutil.ToFloat64(metrics.ScanErrors.WithLabelValues("npm", "slow", "cancelled")); got != 1 {
+	if got := testutil.ToFloat64(prom.ScanErrors.WithLabelValues("npm", "slow", "cancelled")); got != 1 {
 		t.Errorf("scan_errors{error_type=cancelled} = %v, want 1 — the slow scanner was aborted by a sibling's block, not by its own timeout", got)
 	}
-	if got := testutil.ToFloat64(metrics.ScanErrors.WithLabelValues("npm", "slow", "timeout")); got != 0 {
+	if got := testutil.ToFloat64(prom.ScanErrors.WithLabelValues("npm", "slow", "timeout")); got != 0 {
 		t.Errorf("scan_errors{error_type=timeout} = %v, want 0 — intra-group cancellation must not be mislabelled as a timeout", got)
 	}
 }
