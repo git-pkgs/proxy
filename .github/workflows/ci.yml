@@ -149,3 +149,99 @@ jobs:
             --set serviceMonitor.interval=30s \
             --set 'serviceMonitor.labels.release=prometheus' \
             >/dev/null
+          helm template proxy deploy/charts/proxy \
+            --set replicaCount=3 \
+            --set config.data.database.driver=postgres \
+            --set deploymentStrategy.type=RollingUpdate \
+            --set persistence.enabled=false \
+            --set persistence.emptyDirSizeLimit=1Gi \
+            --set podDisruptionBudget.enabled=true \
+            --set serviceAccount.create=true \
+            --set-string 'serviceAccount.annotations.eks\.amazonaws\.com/role-arn=arn:aws:iam::123456789012:role/proxy' \
+            --set httpRoute.enabled=true \
+            --set 'httpRoute.parentRefs[0].name=public' \
+            --set 'httpRoute.hostnames[0]=proxy.example.com' \
+            --set httpRoute.timeouts.request=600s \
+            --set service.type=LoadBalancer \
+            --set 'service.loadBalancerSourceRanges[0]=10.0.0.0/8' \
+            --set priorityClassName=high \
+            --set revisionHistoryLimit=3 \
+            --set 'extraContainers[0].name=sidecar' \
+            --set 'extraContainers[0].image=busybox:1.37' \
+            --set networkPolicy.enabled=true \
+            --set 'networkPolicy.from[0].namespaceSelector.matchLabels.kubernetes\.io/metadata\.name=ingress-nginx' \
+            --set 'networkPolicy.egress[0].ports[0].protocol=UDP' \
+            --set 'networkPolicy.egress[0].ports[0].port=53' \
+            --set-string 'config.data.upstream.auth.npm\.pkg\.github\.com.token=${GITHUB_TOKEN}' \
+            >build-chart-full.yaml
+          grep -F 'kind: PodDisruptionBudget' build-chart-full.yaml >/dev/null
+          grep -F 'kind: HTTPRoute' build-chart-full.yaml >/dev/null
+          grep -F 'serviceAccountName: "proxy"' build-chart-full.yaml >/dev/null
+          grep -F 'kind: NetworkPolicy' build-chart-full.yaml >/dev/null
+
+      - name: Check the values the chart derives and refuses
+        run: |
+          set -euo pipefail
+          fails() {
+            if "$@" >/dev/null 2>&1; then
+              echo "expected to fail: $*" >&2
+              return 1
+            fi
+          }
+          # The container port follows the listen address.
+          helm template proxy deploy/charts/proxy --set-string config.data.listen=:9090 |
+            grep -F 'containerPort: 9090' >/dev/null
+          # Replicas can't share SQLite, unless something else sets the database.
+          fails helm template proxy deploy/charts/proxy --set replicaCount=2
+          helm template proxy deploy/charts/proxy --set replicaCount=2 \
+            --set 'extraEnv[0].name=PROXY_DATABASE_DRIVER' \
+            --set 'extraEnv[0].value=postgres' >/dev/null
+          # A budget for one replica would block node drains.
+          if helm template proxy deploy/charts/proxy --set podDisruptionBudget.enabled=true |
+            grep -F 'kind: PodDisruptionBudget' >/dev/null; then
+            echo "a PodDisruptionBudget was rendered for one replica" >&2
+            exit 1
+          fi
+          # Secrets stay out of the ConfigMap unless allowed.
+          fails helm template proxy deploy/charts/proxy \
+            --set 'config.data.upstream.auth.npm.token=plain'
+          fails helm template proxy deploy/charts/proxy \
+            --set-string 'config.data.database.url=postgres://proxy:secret@db/proxy'
+          fails helm template proxy deploy/charts/proxy \
+            --set-string 'config.data.database.url=postgres://proxy@db/proxy?password=secret'
+          fails helm template proxy deploy/charts/proxy \
+            --set-string 'config.data.database.url=host=db user=proxy password=secret'
+          helm template proxy deploy/charts/proxy \
+            --set-string 'config.data.database.url=host=db user=proxy dbname=proxy' >/dev/null
+          helm template proxy deploy/charts/proxy \
+            --set-string 'config.data.database.url=postgres://proxy@db/proxy?sslmode=require' >/dev/null
+          helm template proxy deploy/charts/proxy \
+            --set 'config.data.upstream.auth.npm.token=plain' \
+            --set config.allowSecretsInConfigMap=true >/dev/null
+          # A NetworkPolicy without peers would shut everyone out.
+          fails helm template proxy deploy/charts/proxy --set networkPolicy.enabled=true
+          # The schema rejects a misspelled key.
+          fails helm template proxy deploy/charts/proxy --set persistance.enabled=false
+          fails helm template proxy deploy/charts/proxy --set httpRoute.enabled=true
+          fails helm template proxy deploy/charts/proxy \
+            --set httpRoute.enabled=true \
+            --set 'httpRoute.parentRefs[0].name=public' \
+            --set ingress.enabled=true \
+            --set 'ingress.hosts[0].host=proxy.example.com' \
+            --set 'ingress.hosts[0].paths[0].path=/' \
+            --set 'ingress.hosts[0].paths[0].pathType=Prefix'
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      # HTTPRoute and ServiceMonitor are CRDs without a schema here, so they
+      # are skipped.
+      - name: Validate manifests against the Kubernetes schemas
+        run: |
+          set -euo pipefail
+          go install github.com/yannh/kubeconform/cmd/kubeconform@v0.7.0
+          kubeconform="$(go env GOPATH)/bin/kubeconform"
+          helm template proxy deploy/charts/proxy |
+            "$kubeconform" -strict -summary -ignore-missing-schemas
+          "$kubeconform" -strict -summary -ignore-missing-schemas build-chart-full.yaml

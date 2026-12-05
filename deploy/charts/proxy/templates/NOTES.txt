@@ -9,7 +9,16 @@ To access the proxy locally:
 
 Then visit http://localhost:{{ .Values.service.port }}/.
 
+To check that it answers:
+
+  helm -n {{ .Release.Namespace }} test {{ .Release.Name }}
 {{- if not .Values.persistence.enabled }}
+
 WARNING: persistence is disabled. Cached artifacts and the default SQLite
 database will be lost when the pod is replaced.
+{{- end }}
+{{- if and (gt (int .Values.replicaCount) 1) (eq (toString .Values.deploymentStrategy.type) "Recreate") }}
+
+WARNING: deploymentStrategy is Recreate with {{ .Values.replicaCount }} replicas, so every
+upgrade stops all of them first. Set deploymentStrategy.type to RollingUpdate.
 {{- end }}
