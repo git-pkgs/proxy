@@ -28,8 +28,9 @@ imagePullSecrets: []
 service:
   type: ClusterIP
   port: 8080
-  # Empty takes the port from config.data.listen. Set it when the listen
-  # address comes from an existing ConfigMap or PROXY_LISTEN and isn't 8080.
+  # Empty takes the port from config.data.listen, or 8080 with an existing
+  # ConfigMap. Set it when the listen address comes from somewhere else: an
+  # existing ConfigMap with another port, or PROXY_LISTEN.
   containerPort:
   annotations: {}
   # Only for type NodePort or LoadBalancer.
@@ -37,6 +38,7 @@ service:
   # Only for type LoadBalancer.
   loadBalancerClass: ""
   loadBalancerSourceRanges: []
+  # Only for type NodePort or LoadBalancer.
   externalTrafficPolicy: ""
 
 # A ServiceAccount of the proxy's own, for cloud credentials bound to one:

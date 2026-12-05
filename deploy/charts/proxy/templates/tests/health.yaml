@@ -7,7 +7,7 @@ metadata:
   name: {{ printf "%s-test-health" (include "proxy.fullname" . | trunc 51 | trimSuffix "-") }}
   namespace: {{ .Release.Namespace }}
   labels:
-    app.kubernetes.io/name: {{ include "proxy.name" . }}-test
+    app.kubernetes.io/name: {{ include "proxy.name" . | trunc 58 | trimSuffix "-" }}-test
     app.kubernetes.io/instance: {{ .Release.Name }}
     app.kubernetes.io/managed-by: {{ .Release.Service }}
   annotations:
@@ -22,6 +22,14 @@ spec:
     {{- toYaml .Values.podSecurityContext | nindent 4 }}
   {{- with .Values.imagePullSecrets }}
   imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .Values.nodeSelector }}
+  nodeSelector:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .Values.tolerations }}
+  tolerations:
     {{- toYaml . | nindent 4 }}
   {{- end }}
   containers:

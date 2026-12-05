@@ -66,9 +66,9 @@ port of config.data.listen in the generated configuration, else 8080.
 {{- $data := .Values.config.data | default dict -}}
 {{- $listen := get $data "listen" | default "" | toString -}}
 {{- if .Values.service.containerPort -}}
-{{- .Values.service.containerPort -}}
+{{- int .Values.service.containerPort -}}
 {{- else if and (not .Values.config.existingConfigMap) (regexMatch ":[0-9]+$" $listen) -}}
-{{- regexFind "[0-9]+$" $listen -}}
+{{- regexFind "[1-9][0-9]*$" $listen | int -}}
 {{- else -}}
 8080
 {{- end -}}

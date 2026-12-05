@@ -171,7 +171,7 @@ jobs:
             >build-chart-full.yaml
           grep -F 'kind: PodDisruptionBudget' build-chart-full.yaml >/dev/null
           grep -F 'kind: HTTPRoute' build-chart-full.yaml >/dev/null
-          grep -F 'serviceAccountName: proxy' build-chart-full.yaml >/dev/null
+          grep -F 'serviceAccountName: "proxy"' build-chart-full.yaml >/dev/null
 
       - name: Check the values the chart derives and refuses
         run: |
