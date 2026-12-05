@@ -14,6 +14,7 @@ import (
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/handler"
+	"github.com/git-pkgs/proxy/internal/maintenance"
 	"github.com/git-pkgs/proxy/internal/mirror"
 	"github.com/git-pkgs/proxy/internal/retention"
 	"github.com/git-pkgs/registries/fetch"
@@ -117,14 +118,14 @@ func TestHexRetentionEvictsAndRefetches(t *testing.T) {
 
 	rules := retention.Rules{Ecosystems: map[string]time.Duration{"hex": retentionDay}}
 	now := time.Now()
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
 	if !hexArtifact(t, db, tarball).StoragePath.Valid {
 		t.Fatal("tarball used today was evicted")
 	}
 
 	old := now.Add(-2 * retentionDay)
 	hexBackdate(t, db, tarball, old, old)
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
 	if hexArtifact(t, db, tarball).StoragePath.Valid {
 		t.Fatal("tarball unused for two days kept under a one-day rule")
 	}
@@ -135,7 +136,7 @@ func TestHexRetentionEvictsAndRefetches(t *testing.T) {
 	}
 	art := hexArtifact(t, db, tarball)
 	hexBackdate(t, db, tarball, art.FetchedAt.Time, now.Add(-30*retentionDay))
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 	if !hexArtifact(t, db, tarball).StoragePath.Valid {
 		t.Error("refetched tarball evicted again by the next sweep")
 	}
@@ -174,7 +175,7 @@ func TestHexRetentionPackageRule(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RetentionRules: %v", err)
 	}
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 
 	if !hexArtifact(t, db, phoenixTarball).StoragePath.Valid {
 		t.Error("phoenix evicted despite its never-evict rule")
@@ -227,7 +228,7 @@ func TestHexRetentionCoversMirroredPackages(t *testing.T) {
 		t.Fatalf("backdating %s: %v", tarball, err)
 	}
 	rules := retention.Rules{Ecosystems: map[string]time.Duration{"hex": retentionDay}}
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 	if hexArtifact(t, db, tarball).StoragePath.Valid {
 		t.Error("never-served mirrored tarball kept past the hex rule")
 	}

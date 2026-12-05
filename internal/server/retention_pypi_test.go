@@ -13,6 +13,7 @@ import (
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/handler"
+	"github.com/git-pkgs/proxy/internal/maintenance"
 	"github.com/git-pkgs/proxy/internal/retention"
 	"github.com/git-pkgs/registries/fetch"
 )
@@ -118,12 +119,12 @@ func TestPyPIRetentionEvictsAndRefetches(t *testing.T) {
 
 	rules := retention.Rules{Ecosystems: map[string]time.Duration{"pypi": retentionDay}}
 	now := time.Now()
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
 	if !pypiArtifact(t, db, filename).StoragePath.Valid {
 		t.Fatal("file used today was evicted")
 	}
 
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now.Add(2*retentionDay))
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now.Add(2*retentionDay), maintenance.DefaultRetentionLimits())
 	if pypiArtifact(t, db, filename).StoragePath.Valid {
 		t.Fatal("file unused for two days kept under a one-day rule")
 	}
@@ -135,7 +136,7 @@ func TestPyPIRetentionEvictsAndRefetches(t *testing.T) {
 	old := time.Now().Add(-30 * retentionDay)
 	art := pypiArtifact(t, db, filename)
 	pypiBackdate(t, db, filename, art.FetchedAt.Time, old)
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 	if !pypiArtifact(t, db, filename).StoragePath.Valid {
 		t.Error("refetched file evicted again by the next sweep")
 	}
@@ -181,7 +182,7 @@ func TestPyPIRetentionPackageRuleMatchesStoredPackage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RetentionRules: %v", err)
 	}
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 
 	if !pypiArtifact(t, db, "Typing_Extensions-4.0.0-py3-none-any.whl").StoragePath.Valid {
 		t.Error("typing-extensions evicted despite its never-evict rule")

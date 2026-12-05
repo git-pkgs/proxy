@@ -13,6 +13,7 @@ import (
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/handler"
+	"github.com/git-pkgs/proxy/internal/maintenance"
 	"github.com/git-pkgs/proxy/internal/retention"
 	"github.com/git-pkgs/registries/fetch"
 )
@@ -119,14 +120,14 @@ func TestDebRetentionEvictsAndRefetches(t *testing.T) {
 
 	rules := retention.Rules{Ecosystems: map[string]time.Duration{"deb": retentionDay}}
 	now := time.Now()
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
 	if !debArtifact(t, db, debCurlFile).StoragePath.Valid {
 		t.Fatal("package used today was evicted")
 	}
 
 	old := now.Add(-2 * retentionDay)
 	debBackdate(t, db, debCurlFile, old, old)
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
 	if debArtifact(t, db, debCurlFile).StoragePath.Valid {
 		t.Fatal("package unused for two days kept under a one-day rule")
 	}
@@ -137,7 +138,7 @@ func TestDebRetentionEvictsAndRefetches(t *testing.T) {
 	}
 	art := debArtifact(t, db, debCurlFile)
 	debBackdate(t, db, debCurlFile, art.FetchedAt.Time, now.Add(-30*retentionDay))
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 	if !debArtifact(t, db, debCurlFile).StoragePath.Valid {
 		t.Error("refetched package evicted again by the next sweep")
 	}
@@ -185,7 +186,7 @@ func TestDebRetentionPackageRules(t *testing.T) {
 		if err != nil {
 			t.Fatalf("RetentionRules(%s): %v", key, err)
 		}
-		sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+		maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 
 		for _, f := range files {
 			if got := debArtifact(t, db, f.filename).StoragePath.Valid; got != f.kept {

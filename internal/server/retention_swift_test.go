@@ -18,6 +18,7 @@ import (
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/denylist"
 	"github.com/git-pkgs/proxy/internal/handler"
+	"github.com/git-pkgs/proxy/internal/maintenance"
 	"github.com/git-pkgs/proxy/internal/retention"
 	"github.com/git-pkgs/registries/fetch"
 )
@@ -132,14 +133,14 @@ func TestSwiftRetentionEvictsAndRefetches(t *testing.T) {
 
 	rules := retention.Rules{Ecosystems: map[string]time.Duration{"swift": retentionDay}}
 	now := time.Now()
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
 	if !swiftArtifact(t, db, archive).StoragePath.Valid {
 		t.Fatal("archive used today was evicted")
 	}
 
 	old := now.Add(-2 * retentionDay)
 	swiftBackdate(t, db, archive, old, old)
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
 	if swiftArtifact(t, db, archive).StoragePath.Valid {
 		t.Fatal("archive unused for two days kept under a one-day rule")
 	}
@@ -150,7 +151,7 @@ func TestSwiftRetentionEvictsAndRefetches(t *testing.T) {
 	}
 	art := swiftArtifact(t, db, archive)
 	swiftBackdate(t, db, archive, art.FetchedAt.Time, now.Add(-30*retentionDay))
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 	if !swiftArtifact(t, db, archive).StoragePath.Valid {
 		t.Error("refetched archive evicted again by the next sweep")
 	}
@@ -235,7 +236,7 @@ func TestSwiftRetentionSourceRuleDefersSweep(t *testing.T) {
 	}
 
 	resolveRetentionSources(context.Background(), discardLogger(), resolvers, rules)
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 	if !swiftArtifact(t, db, nio).StoragePath.Valid || !swiftArtifact(t, db, log).StoragePath.Valid {
 		t.Fatal("swift swept while a package rule was unresolved")
 	}
@@ -245,7 +246,7 @@ func TestSwiftRetentionSourceRuleDefersSweep(t *testing.T) {
 	if rules.Pending("swift") {
 		t.Fatalf("rule still pending once the upstream answers: %v", rules.Sources)
 	}
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 	if !swiftArtifact(t, db, nio).StoragePath.Valid {
 		t.Error("swift-nio evicted despite its never-evict rule")
 	}
@@ -328,7 +329,7 @@ func TestSwiftRetentionPackageRules(t *testing.T) {
 		if err != nil {
 			t.Fatalf("RetentionRules(%s): %v", key, err)
 		}
-		sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+		maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 
 		if !swiftArtifact(t, db, nio).StoragePath.Valid {
 			t.Errorf("with %s: swift-nio evicted despite its never-evict rule", key)
@@ -370,7 +371,7 @@ func TestSwiftRetentionSourceRuleCoversEveryIdentity(t *testing.T) {
 	}
 
 	resolveRetentionSources(context.Background(), discardLogger(), resolvers, rules)
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 	if !swiftArtifact(t, db, nio).StoragePath.Valid {
 		t.Error("apple.swift-nio evicted although its repository has a never-evict rule")
 	}

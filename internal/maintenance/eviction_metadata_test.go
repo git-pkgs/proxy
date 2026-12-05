@@ -1,4 +1,4 @@
-package server
+package maintenance
 
 import (
 	"context"
@@ -52,7 +52,7 @@ func TestEvictLRU_CountsAndEvictsMetadata(t *testing.T) {
 	// Artifacts alone are within the limit; with metadata the cache is
 	// 1500 bytes, so the least recently used entry has to go, and that is
 	// the old metadata document.
-	evictLRU(ctx, db, store, logger, 1100)
+	EvictLRU(ctx, db, store, logger, 1100, DefaultEvictionBatch)
 
 	if entry, _ := db.GetMetadataCache("golang", "tile-old"); entry != nil {
 		t.Error("least recently used metadata row was kept")
@@ -81,7 +81,7 @@ func TestEvictLRU_EvictsArtifactBeforeNewerMetadata(t *testing.T) {
 	seedArtifact(t, ctx, db, store, "old-pkg", 500, now.Add(-3*time.Hour))
 	seedMetadata(t, ctx, db, store, "tile", now)
 
-	evictLRU(ctx, db, store, logger, 600)
+	EvictLRU(ctx, db, store, logger, 600, DefaultEvictionBatch)
 
 	art, err := db.GetArtifact("pkg:npm/old-pkg@1.0.0", "old-pkg-1.0.0.tgz")
 	if err != nil || art == nil || art.StoragePath.Valid {
@@ -101,7 +101,7 @@ func TestEvictBatch_KeepsMetadataUsedSinceRead(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	path := seedMetadata(t, ctx, db, store, "tile", time.Now().Add(-time.Hour))
 
-	stale, err := db.GetLeastRecentlyUsedCacheEntries(evictionBatch)
+	stale, err := db.GetLeastRecentlyUsedCacheEntries(DefaultEvictionBatch)
 	if err != nil || len(stale) != 1 {
 		t.Fatalf("reading LRU rows: %v, %v", stale, err)
 	}
@@ -129,7 +129,7 @@ func TestEvictLRU_MetadataLeavesNothingQueued(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	path := seedMetadata(t, ctx, db, store, "tile", time.Now().Add(-time.Hour))
 
-	evictLRU(ctx, db, store, logger, 0)
+	EvictLRU(ctx, db, store, logger, 0, DefaultEvictionBatch)
 
 	if ok, _ := store.Exists(ctx, path); ok {
 		t.Error("metadata blob kept")
@@ -148,7 +148,7 @@ func TestEvictMetadata_InterruptedBeforeDeleteIsReclaimed(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	path := seedMetadata(t, ctx, db, store, "tile", time.Now().Add(-time.Hour))
 
-	entries, err := db.GetLeastRecentlyUsedCacheEntries(evictionBatch)
+	entries, err := db.GetLeastRecentlyUsedCacheEntries(DefaultEvictionBatch)
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("reading LRU rows: %v, %v", entries, err)
 	}
@@ -161,10 +161,10 @@ func TestEvictMetadata_InterruptedBeforeDeleteIsReclaimed(t *testing.T) {
 	}
 
 	// Nothing left for a restarted eviction pass to retry; reclaim takes it.
-	if again, _ := db.GetLeastRecentlyUsedCacheEntries(evictionBatch); len(again) != 0 {
+	if again, _ := db.GetLeastRecentlyUsedCacheEntries(DefaultEvictionBatch); len(again) != 0 {
 		t.Errorf("LRU after interruption = %+v, want nothing", again)
 	}
-	reclaimDue(ctx, db, store, logger, time.Now().Add(time.Hour), time.Minute)
+	Reclaim(ctx, db, store, logger, time.Now().Add(time.Hour), ReclaimLimits{Batch: reclaimBatch, Budget: time.Minute}, time.Now)
 	if objectExists(t, store, path) {
 		t.Error("blob still stored after reclaim")
 	}
@@ -175,14 +175,19 @@ func TestEvictMetadata_InterruptedBeforeDeleteIsReclaimed(t *testing.T) {
 
 func TestBackfillMetadataAccessDrainsInBatches(t *testing.T) {
 	db, _ := setupEvictionTest(t)
-	for _, name := range []string{"a", "b", "c", "d", "e"} {
+	names := []string{"a", "b", "c", "d", "e"}
+	inserted := len(names)
+	for _, name := range names {
 		query := db.Rebind(`INSERT INTO metadata_cache (ecosystem, name, storage_path, size, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`)
 		if _, err := db.Exec(query, "npm", name, "_metadata/npm/"+name+"/metadata", 1, time.Now(), time.Now()); err != nil {
 			t.Fatalf("inserting: %v", err)
 		}
 	}
 
-	backfillMetadataAccess(context.Background(), db, slog.New(slog.NewTextHandler(io.Discard, nil)), 2)
+	rows, err := BackfillMetadataAccess(context.Background(), db, 2)
+	if err != nil || rows != inserted {
+		t.Fatalf("BackfillMetadataAccess = %d, %v; want 5 rows", rows, err)
+	}
 
 	var left int
 	if err := db.Get(&left, `SELECT COUNT(*) FROM metadata_cache WHERE last_accessed_at IS NULL`); err != nil {
