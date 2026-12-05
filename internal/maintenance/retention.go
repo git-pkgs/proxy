@@ -14,7 +14,8 @@ import (
 
 // RetentionLimits bound one retention sweep.
 type RetentionLimits struct {
-	// Window is how many artifact ids one query scans.
+	// Window is how many artifact ids one query scans. A window of zero or
+	// less scans with the default window.
 	Window int64
 	// MaxClears caps how many artifacts one sweep clears, so a first sweep
 	// over a large, old cache spreads its deletes and the refetches that
@@ -38,6 +39,9 @@ func DefaultRetentionLimits() RetentionLimits {
 // is being served look expired, and the queue's grace period covers that.
 func SweepRetention(ctx context.Context, db *database.DB, logger *slog.Logger,
 	reg *retention.Registry, rules retention.Rules, now time.Time, limits RetentionLimits) {
+	if limits.Window <= 0 {
+		limits.Window = defaultRetentionWindow
+	}
 	minimum := rules.MinPositive()
 	if minimum == 0 {
 		return

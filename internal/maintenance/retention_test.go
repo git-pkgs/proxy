@@ -153,6 +153,32 @@ func TestSweepRetentionQueuesInsteadOfDeleting(t *testing.T) {
 	}
 }
 
+// A window of zero or less must not stall the scan: the sweep falls back to
+// the default window and still finishes.
+func TestSweepRetentionNonPositiveWindowUsesDefault(t *testing.T) {
+	for _, window := range []int64{0, -1} {
+		t.Run(fmt.Sprint(window), func(t *testing.T) {
+			db, store := setupEvictionTest(t)
+			now := time.Now()
+			old := now.Add(-30 * retentionDay)
+			seedAgedArtifact(t, db, store, "npm", "npm", "stale", old, old)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			rules := retention.Rules{Ecosystems: map[string]time.Duration{"npm": retentionDay}}
+			limits := RetentionLimits{Window: window, MaxClears: defaultRetentionMaxClears}
+			SweepRetention(ctx, db, discardLogger(), retentionRegistry(), rules, now, limits)
+
+			if ctx.Err() != nil {
+				t.Fatal("sweep ran until the context ended")
+			}
+			if isCached(t, db, "npm", "stale") {
+				t.Error("stale artifact still cached")
+			}
+		})
+	}
+}
+
 // An artifact fetched again after an eviction keeps the access time of its
 // earlier copy and must not be cleared again by the next sweep.
 func TestSweepRetentionKeepsRefetchedArtifact(t *testing.T) {
