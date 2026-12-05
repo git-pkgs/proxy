@@ -1,13 +1,13 @@
 # helm test: asks the proxy for /health through its Service, with the proxy's
-# own image, which has wget. The pod doesn't carry the selector labels, or the
-# Service would count it as a backend.
+# own image, which has wget. The pod has no app.kubernetes.io/name label, so no
+# selector of the chart matches it and the Service doesn't count it as a backend.
 apiVersion: v1
 kind: Pod
 metadata:
   name: {{ printf "%s-test-health" (include "proxy.fullname" . | trunc 51 | trimSuffix "-") }}
   namespace: {{ .Release.Namespace }}
   labels:
-    app.kubernetes.io/name: {{ include "proxy.name" . | trunc 58 | trimSuffix "-" }}-test
+    app.kubernetes.io/component: test
     app.kubernetes.io/instance: {{ .Release.Name }}
     app.kubernetes.io/managed-by: {{ .Release.Service }}
   annotations:
