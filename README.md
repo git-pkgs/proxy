@@ -76,7 +76,7 @@ The proxy never uploads artifact bytes to a scanner. Each scanner is notified wi
 | Helm | Kubernetes | Yes | ✓ |
 | Vagrant | Vagrant | | ✗ |
 
-Cooldown requires publish timestamps in metadata. Registries without a "Yes" in the cooldown column either don't expose timestamps or haven't been wired up yet.
+Cooldown requires publish timestamps in metadata. Registries without a "Yes" in the cooldown column either don't expose timestamps or haven't been wired up yet. A version whose timestamp the upstream doesn't give is let through by default; for npm, PyPI, Go and Maven, [`cooldown.unknown_publish_time: hold`](docs/configuration.md#versions-without-a-publish-time) holds it back instead.
 
 \* Hex cooldown requires disabling registry signature verification (`HEX_UNSAFE_REGISTRY=1`) since the proxy re-encodes the protobuf payload. Origin verification can stay enabled.
 

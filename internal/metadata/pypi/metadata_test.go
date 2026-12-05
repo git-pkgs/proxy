@@ -180,3 +180,92 @@ func TestRewriteJSONWithDisabledCooldown(t *testing.T) {
 		t.Errorf("kept = %q, %v; want every release and the urls", kept, err)
 	}
 }
+
+func TestSimpleVersions(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		body   string
+		isJSON bool
+		want   []string
+	}{
+		{"html", `<a href="https://files.example/packages/ab/demo-1.0.tar.gz#sha256=00">demo-1.0.tar.gz</a>
+<a href='https://files.example/packages/cd/demo-2.0-py3-none-any.whl'>demo-2.0-py3-none-any.whl</a>
+<a href="https://files.example/packages/ef/demo.bin">demo.bin</a>`, false, []string{"1.0", "2.0", ""}},
+		{"json", `{"files":[{"filename":"demo-1.0.tar.gz"},{"filename":"demo.bin"}],"versions":["1.0","3.0"]}`, true, []string{"1.0", "", "1.0", "3.0"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := SimpleVersions([]byte(tc.body), tc.isJSON)
+			if err != nil || !slices.Equal(got, tc.want) {
+				t.Errorf("SimpleVersions = %v, %v; want %v", got, err, tc.want)
+			}
+		})
+	}
+	if _, err := SimpleVersions([]byte("not json"), true); err == nil {
+		t.Error("unreadable JSON page: want an error")
+	}
+}
+
+// holdUnknown is fixedCooldown, except that it holds back a release without
+// an upload time, as unknown_publish_time: hold does.
+type holdUnknown struct{ fixedCooldown }
+
+func (h holdUnknown) Evaluate(ecosystem, packagePURL string, publishedAt, evaluatedAt time.Time) cooldown.Decision {
+	if publishedAt.IsZero() {
+		return cooldown.Decision{}
+	}
+	return h.fixedCooldown.Evaluate(ecosystem, packagePURL, publishedAt, evaluatedAt)
+}
+
+// A release whose files aren't a list has no upload time, like one without
+// files, so a policy that holds such releases leaves it out, as downloads of
+// it are refused.
+func TestRewriteJSONHoldsReleaseWithoutFileList(t *testing.T) {
+	o := testOptions()
+	o.Cooldown = holdUnknown{}
+	var withheld []string
+	o.OnWithheld = func(_, version string, _ time.Time) { withheld = append(withheld, version) }
+	doc := `{"info":{"name":"Demo","version":"1.0.0"},"releases":{
+		"1.0.0":[{"url":"https://files.example/packages/aa/demo-1.0.0.tar.gz","upload_time_iso_8601":"2026-01-01T00:00:00Z"}],
+		"1.1.0":null,"1.2.0":[],"1.3.0":"files"}}`
+	_, kept, err := RewriteJSON([]byte(doc), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(withheld)
+	if !slices.Equal(kept, []string{"1.0.0"}) || !slices.Equal(withheld, []string{"1.1.0", "1.2.0", "1.3.0"}) {
+		t.Errorf("kept %q, withheld %q; want 1.0.0 kept and the others withheld", kept, withheld)
+	}
+}
+
+// The empty version in filteredVersions names the files whose name gives no
+// version, which the simple filters leave out with it.
+func TestSimpleFiltersLeaveOutUnversionedFiles(t *testing.T) {
+	o := testOptions()
+	filtered := map[string]bool{UnversionedFiles: true}
+	page := `<a href="https://files.example/packages/ab/demo-1.0.tar.gz">demo-1.0.tar.gz</a>
+<a href="https://files.example/packages/ef/demo.bin">demo.bin</a>`
+	for name, out := range map[string]string{
+		"FilterSimpleHTMLLinks": string(FilterSimpleHTMLLinks([]byte(page), filtered)),
+		"RewriteSimpleHTML":     string(RewriteSimpleHTML([]byte(page), filtered, o)),
+	} {
+		if strings.Contains(out, "demo.bin") || !strings.Contains(out, "demo-1.0.tar.gz") {
+			t.Errorf("%s = %s, want demo.bin left out and demo-1.0.tar.gz kept", name, out)
+		}
+	}
+	out, err := RewriteSimpleJSON([]byte(`{"files":[{"filename":"demo-1.0.tar.gz","url":"https://files.example/packages/ab/demo-1.0.tar.gz"},{"filename":"demo.bin","url":"https://files.example/packages/ef/demo.bin"}]}`), filtered, o)
+	if err != nil || strings.Contains(string(out), "demo.bin") || !strings.Contains(string(out), "demo-1.0.tar.gz") {
+		t.Errorf("RewriteSimpleJSON = %s, %v; want demo.bin left out and demo-1.0.tar.gz kept", out, err)
+	}
+}
+
+// An anchor's text is HTML, so a character reference in it names the same
+// file as its decoded form and must not make the file look unversioned.
+func TestRewriteSimpleHTMLDecodesLinkText(t *testing.T) {
+	filtered := map[string]bool{UnversionedFiles: true}
+	page := `<a href="https://files.example/packages/ab/demo-1.0.tar.gz">demo&#45;1.0.tar.gz</a>
+<a href="https://files.example/packages/ef/demo.bin">demo.bin</a>`
+	out := string(RewriteSimpleHTML([]byte(page), filtered, testOptions()))
+	if strings.Contains(out, "demo.bin") || !strings.Contains(out, "demo&#45;1.0.tar.gz") {
+		t.Errorf("RewriteSimpleHTML = %s, want demo.bin left out and demo-1.0.tar.gz kept", out)
+	}
+}

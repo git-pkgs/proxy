@@ -129,6 +129,9 @@ type recordingCooldown struct {
 
 func (r recordingCooldown) IsAllowed(ecosystem, packagePURL string, publishedAt time.Time) bool {
 	packagePURL = packageurl.PolicyPackageKey(packagePURL)
+	if publishedAt.IsZero() {
+		return !r.p.holdsUnknownTime(ecosystem, packagePURL)
+	}
 	if r.p.Cooldown.IsAllowed(ecosystem, packagePURL, publishedAt) {
 		return true
 	}
@@ -136,9 +139,17 @@ func (r recordingCooldown) IsAllowed(ecosystem, packagePURL string, publishedAt 
 	return false
 }
 
+// Evaluate is the policy's decision, except that a version without a
+// publish time is held when holdsUnknownTime says so. Such a version isn't
+// reported to the running rewrites: it has no time to become available at,
+// and cooldownRewriteTTL already bounds how long they are kept.
 func (r recordingCooldown) Evaluate(ecosystem, packagePURL string, publishedAt, evaluatedAt time.Time) cooldown.Decision {
 	packagePURL = packageurl.PolicyPackageKey(packagePURL)
 	d := r.p.Cooldown.Evaluate(ecosystem, packagePURL, publishedAt, evaluatedAt)
+	if publishedAt.IsZero() {
+		d.Allowed = !r.p.holdsUnknownTime(ecosystem, packagePURL)
+		return d
+	}
 	if !d.Allowed {
 		r.p.withheld(d.AvailableAt)
 	}

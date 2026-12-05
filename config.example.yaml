@@ -544,6 +544,12 @@ cooldown:
   # package_patterns:
   #   "pkg:npm/@example/*": "0"
 
+  # What to do with a version whose publish time the upstream doesn't give:
+  # "allow" (default) lets it through, "hold" treats it as in cooldown. Set
+  # "hold" when the upstream, such as another caching proxy, may drop publish
+  # times. Applies to npm, PyPI, Go and Maven; profiles set their own.
+  # unknown_publish_time: "hold"
+
 # Exact versions to deny, independently of cooldown and scanning.
 # Metadata filtering: npm, PyPI and Cargo. Shared artifact downloads, including
 # cache hits, are blocked with 403; signed APT metadata is left unchanged.

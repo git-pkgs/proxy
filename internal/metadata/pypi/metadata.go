@@ -54,7 +54,8 @@ var (
 )
 
 // RewriteSimpleHTML rewrites package URLs in simple API HTML to point at the
-// proxy. Links for the versions in filteredVersions are removed entirely.
+// proxy. Links for the versions in filteredVersions are removed entirely, and
+// those whose file name gives no version when it has UnversionedFiles.
 func RewriteSimpleHTML(body []byte, filteredVersions map[string]bool, o Options) []byte {
 	if len(filteredVersions) > 0 {
 		filteredVersions = canonicalVersions(filteredVersions)
@@ -63,8 +64,10 @@ func RewriteSimpleHTML(body []byte, filteredVersions map[string]bool, o Options)
 			if len(innerMatch) < minSubmatchParts {
 				return match
 			}
-			_, version := FilenameIdentity(strings.TrimSpace(string(innerMatch[1])))
-			if version != "" && filteredVersions[CanonicalVersion(version)] {
+			// The text is HTML: decode character references, as the href
+			// filter does by parsing the page.
+			_, version := FilenameIdentity(html.UnescapeString(strings.TrimSpace(string(innerMatch[1]))))
+			if filteredVersions[CanonicalVersion(version)] {
 				return nil
 			}
 			return match
@@ -191,7 +194,7 @@ func RewriteSimpleJSON(body []byte, filteredVersions map[string]bool, o Options)
 
 		if filename, ok := entry["filename"].(string); ok {
 			_, version := FilenameIdentity(filename)
-			if version != "" && filteredVersions[CanonicalVersion(version)] {
+			if filteredVersions[CanonicalVersion(version)] {
 				continue
 			}
 		}
@@ -215,6 +218,54 @@ func RewriteSimpleJSON(body []byte, filteredVersions map[string]bool, o Options)
 		metadata["versions"] = keptVersions
 	}
 	return json.Marshal(metadata)
+}
+
+// UnversionedFiles, as a key of the filtered versions the simple filters
+// take, stands for the files whose name gives no version.
+const UnversionedFiles = ""
+
+// SimpleVersions returns the versions a simple API page lists files of, read
+// from the file names as the simple filters read them: from each link's href
+// in HTML, and from each file's filename and the versions list (PEP 700) in
+// JSON. A file whose name gives no version is listed as UnversionedFiles.
+func SimpleVersions(body []byte, isJSON bool) ([]string, error) {
+	var versions []string
+	add := func(filename string) {
+		_, version := FilenameIdentity(filename)
+		versions = append(versions, version)
+	}
+	if isJSON {
+		var page struct {
+			Files []struct {
+				Filename string `json:"filename"`
+			} `json:"files"`
+			Versions []string `json:"versions"`
+		}
+		if err := json.Unmarshal(body, &page); err != nil {
+			return nil, err
+		}
+		for _, f := range page.Files {
+			add(f.Filename)
+		}
+		return append(versions, page.Versions...), nil
+	}
+	z := html.NewTokenizer(bytes.NewReader(body))
+	for {
+		switch z.Next() {
+		case html.ErrorToken:
+			return versions, nil
+		case html.StartTagToken, html.SelfClosingTagToken:
+			token := z.Token()
+			if token.Data != "a" {
+				continue
+			}
+			for _, attr := range token.Attr {
+				if u, err := url.Parse(attr.Val); attr.Key == "href" && err == nil {
+					add(path.Base(u.Path))
+				}
+			}
+		}
+	}
 }
 
 // RewriteJSON rewrites a JSON API document, a package's or one version's:
@@ -315,12 +366,11 @@ func heldBack(packagePURL string, files any, o Options) (bool, time.Time) {
 	if o.Cooldown == nil || !o.Cooldown.Enabled() || packagePURL == "" {
 		return false, time.Time{}
 	}
-	filesArr, ok := files.([]any)
-	if !ok {
-		return false, time.Time{}
-	}
+	// Files that aren't a list, such as null, give no upload time, like an
+	// empty list.
+	filesArr, _ := files.([]any)
 	publishedAt := newestUploadTime(filesArr)
-	return !publishedAt.IsZero() && !o.Cooldown.Evaluate("pypi", packagePURL, publishedAt, o.EvaluatedAt).Allowed, publishedAt
+	return !o.Cooldown.Evaluate("pypi", packagePURL, publishedAt, o.EvaluatedAt).Allowed, publishedAt
 }
 
 func rewriteFileEntries(files any, o Options) {

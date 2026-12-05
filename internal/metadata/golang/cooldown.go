@@ -43,10 +43,11 @@ func (o CooldownOptions) enabled() bool {
 }
 
 // allowed reports whether a version of packagePURL published at publishedAt
-// is out of cooldown. A version without a time is, as is every version when
-// no enabled policy is set.
+// is out of cooldown, as is every version when no enabled policy is set. A
+// version without a time is passed to the policy as the zero time, which it
+// lets through unless it holds versions without one.
 func (o CooldownOptions) allowed(packagePURL string, publishedAt time.Time) bool {
-	if publishedAt.IsZero() || !o.enabled() {
+	if !o.enabled() {
 		return true
 	}
 	return o.Cooldown.Evaluate(Ecosystem, packagePURL, publishedAt, o.EvaluatedAt).Allowed
