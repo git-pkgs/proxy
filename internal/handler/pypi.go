@@ -12,6 +12,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -90,7 +91,6 @@ func (h *PyPIHandler) Routes() http.Handler {
 
 // handleSimpleIndex serves the simple API index.
 func (h *PyPIHandler) handleSimpleIndex(w http.ResponseWriter, r *http.Request) {
-	// Just proxy the index through
 	h.proxySimple(w, r, "/simple/")
 }
 
@@ -348,6 +348,24 @@ func (h *PyPIHandler) fetchReleaseTimes(r *http.Request, name string) (map[strin
 // jsonURL is the upstream's JSON API document for a package.
 func (h *PyPIHandler) jsonURL(name string) string {
 	return fmt.Sprintf("%s/pypi/%s/json", h.upstreamURL, name)
+}
+
+var pypiNameSeparators = regexp.MustCompile(`[-_.]+`)
+
+func (h *PyPIHandler) simpleDigest(r *http.Request, name, filename string) string {
+	normalized := strings.ToLower(pypiNameSeparators.ReplaceAllString(name, "-"))
+	for _, project := range slices.Compact([]string{normalized, name}) {
+		key := pypiSimpleCacheKey(project, pypiSimpleJSON)
+		entry, hit := h.proxy.cachedMetadataState(r.Context(), "pypi", key, nil)
+		if hit == nil || entry.UpstreamURL.String != h.upstreamURL+"/simple/"+project+"/" {
+			continue
+		}
+		target := h.downloadURL + "/" + r.PathValue("path")
+		if sum := pypi.SimpleFileSHA256(hit.body, filename, target, entry.UpstreamURL.String); sum != "" {
+			return "sha256:" + sum
+		}
+	}
+	return ""
 }
 
 // declaredDigest returns the SHA-256 the JSON API lists for a file, as a
@@ -674,8 +692,11 @@ func (h *PyPIHandler) handleDownload(w http.ResponseWriter, r *http.Request) {
 		// Can't determine name/version, use hash as identifier
 		name = fmt.Sprintf("_hash_%s", hashPath(path))
 		version = "0"
-	case !read:
-		declared = h.declaredDigest(r, name, version, filename)
+	case declared == "":
+		declared = h.simpleDigest(r, name, filename)
+		if declared == "" && !read {
+			declared = h.declaredDigest(r, name, version, filename)
+		}
 	}
 
 	h.proxy.Logger.Debug("pypi download request",
@@ -710,14 +731,8 @@ func hashPath(path string) string {
 func (h *PyPIHandler) proxySimple(w http.ResponseWriter, r *http.Request, path string) {
 	upstreamURL := h.upstreamURL + path
 
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, upstreamURL, nil)
-	if err != nil {
-		http.Error(w, "failed to create request", http.StatusInternalServerError)
-		return
-	}
-	req.Header.Set("Accept", selectPyPISimpleRepresentation(r.Header.Get("Accept")))
-
-	resp, err := h.proxy.HTTPClient.Do(req)
+	accept := selectPyPISimpleRepresentation(r.Header.Get("Accept"))
+	resp, err := h.simpleRootResponse(r, upstreamURL, accept)
 	if err != nil {
 		if writeUpstreamHeld(w, err) {
 			return
