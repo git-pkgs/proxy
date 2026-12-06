@@ -4,17 +4,13 @@ import (
 	"context"
 	"time"
 
+	"github.com/git-pkgs/proxy/internal/maintenance"
 	"github.com/git-pkgs/proxy/internal/retention"
 )
 
-const (
-	// imageRecordPruneInterval is how often container tag and manifest
-	// records are pruned.
-	imageRecordPruneInterval = time.Hour
-	// imageTagMaxAge is how long a tag the upstream has not confirmed is
-	// kept, and with it what its image references.
-	imageTagMaxAge = 90 * 24 * time.Hour
-)
+// imageRecordPruneInterval is how often container tag and manifest records
+// are pruned.
+const imageRecordPruneInterval = time.Hour
 
 // startImageRecordPruning prunes the container tag and manifest records once
 // at startup and then every imageRecordPruneInterval. They are written on
@@ -26,7 +22,7 @@ func (s *Server) startImageRecordPruning(ctx context.Context) {
 	}
 	prune := func() {
 		s.runExclusive(ctx, "image-record-pruning", func() {
-			pruneImageRecords(s.db, s.logger, keep, time.Now())
+			maintenance.PruneImageRecords(s.db, s.logger, keep, time.Now())
 		})
 	}
 	s.background.Go(func() {

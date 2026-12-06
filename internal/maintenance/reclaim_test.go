@@ -1,4 +1,4 @@
-package server
+package maintenance
 
 import (
 	"context"
@@ -47,12 +47,12 @@ func TestReclaimStorageWaitsForGracePeriod(t *testing.T) {
 	const path = "npm/old/1.0.0/a/old-1.0.0.tgz"
 	storeQueued(t, db, store, path)
 
-	reclaimStorage(context.Background(), db, store, logger, time.Now().Add(-time.Hour))
+	reclaimStorage(context.Background(), db, store, logger, time.Now().Add(-time.Hour), reclaimBatch)
 	if !objectExists(t, store, path) {
 		t.Fatal("object deleted before its grace period ended")
 	}
 
-	reclaimStorage(context.Background(), db, store, logger, time.Now().Add(time.Hour))
+	reclaimStorage(context.Background(), db, store, logger, time.Now().Add(time.Hour), reclaimBatch)
 	if objectExists(t, store, path) {
 		t.Error("object survived after its grace period ended")
 	}
@@ -76,7 +76,7 @@ func TestReclaimStorageRequeuesFailedDeletes(t *testing.T) {
 	cutoff := time.Now().Add(-time.Hour)
 
 	undeletable := &undeletableStorage{Storage: store}
-	reclaimStorage(context.Background(), db, undeletable, logger, cutoff)
+	reclaimStorage(context.Background(), db, undeletable, logger, cutoff, reclaimBatch)
 
 	if got := undeletable.deletes.Load(); got != 1 {
 		t.Errorf("delete attempts = %d, want 1", got)
@@ -97,7 +97,7 @@ func TestReclaimStorageStopsWhenContextCanceled(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	reclaimStorage(ctx, db, store, logger, time.Now().Add(time.Hour))
+	reclaimStorage(ctx, db, store, logger, time.Now().Add(time.Hour), reclaimBatch)
 
 	if !objectExists(t, store, path) {
 		t.Error("object deleted after the context was canceled")

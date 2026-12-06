@@ -49,6 +49,7 @@ type Recorder interface {
 	RecordIntegrityFailure(ecosystem string, detail FailureDetail)
 	RecordArtifactServedUncached(ecosystem string, detail FailureDetail)
 	RecordArtifactEvicted(reason, ecosystem string)
+	RecordMetadataEvicted(ecosystem string)
 	RecordScanResult(ecosystem, scannerName string, allowed bool, duration time.Duration)
 	RecordScanError(ecosystem, scannerName, errorType string, detail FailureDetail)
 }
@@ -149,6 +150,12 @@ func RecordArtifactEvicted(reason, ecosystem string) {
 	current().RecordArtifactEvicted(reason, ecosystem)
 }
 
+// RecordMetadataEvicted counts one metadata document evicted by the size
+// limit.
+func RecordMetadataEvicted(ecosystem string) {
+	current().RecordMetadataEvicted(ecosystem)
+}
+
 // RecordScanResult tracks a completed pre-cache scan call.
 func RecordScanResult(ecosystem, scannerName string, allowed bool, duration time.Duration) {
 	current().RecordScanResult(ecosystem, scannerName, allowed, duration)
@@ -176,5 +183,6 @@ func (discard) RecordStorageError(string, FailureDetail)              {}
 func (discard) RecordIntegrityFailure(string, FailureDetail)          {}
 func (discard) RecordArtifactServedUncached(string, FailureDetail)    {}
 func (discard) RecordArtifactEvicted(string, string)                  {}
+func (discard) RecordMetadataEvicted(string)                          {}
 func (discard) RecordScanResult(string, string, bool, time.Duration)  {}
 func (discard) RecordScanError(string, string, string, FailureDetail) {}

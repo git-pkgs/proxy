@@ -13,6 +13,7 @@ import (
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/handler"
+	"github.com/git-pkgs/proxy/internal/maintenance"
 	"github.com/git-pkgs/proxy/internal/retention"
 	"github.com/git-pkgs/registries/fetch"
 )
@@ -119,14 +120,14 @@ func TestCRANRetentionEvictsAndRefetches(t *testing.T) {
 
 	rules := retention.Rules{Ecosystems: map[string]time.Duration{"cran": retentionDay}}
 	now := time.Now()
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
 	if !cranArtifact(t, db, cranGgplotSource).StoragePath.Valid {
 		t.Fatal("package used today was evicted")
 	}
 
 	old := now.Add(-2 * retentionDay)
 	cranBackdate(t, db, cranGgplotSource, old, old)
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
 	if cranArtifact(t, db, cranGgplotSource).StoragePath.Valid {
 		t.Fatal("package unused for two days kept under a one-day rule")
 	}
@@ -137,7 +138,7 @@ func TestCRANRetentionEvictsAndRefetches(t *testing.T) {
 	}
 	art := cranArtifact(t, db, cranGgplotSource)
 	cranBackdate(t, db, cranGgplotSource, art.FetchedAt.Time, now.Add(-30*retentionDay))
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 	if !cranArtifact(t, db, cranGgplotSource).StoragePath.Valid {
 		t.Error("refetched package evicted again by the next sweep")
 	}
@@ -184,7 +185,7 @@ func TestCRANRetentionPackageRules(t *testing.T) {
 		if err != nil {
 			t.Fatalf("RetentionRules(%s): %v", tt.key, err)
 		}
-		sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+		maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 
 		for _, path := range rcpp {
 			if got := cranArtifact(t, db, path).StoragePath.Valid; got != tt.keepRcpp {

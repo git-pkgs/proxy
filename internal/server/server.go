@@ -475,7 +475,7 @@ func (s *Server) serve(listener net.Listener) error {
 		s.logger.Warn(warning)
 	}
 	s.background.Go(func() { s.updateCacheStatsMetrics(bgCtx) })
-	s.background.Go(func() { backfillMetadataAccess(bgCtx, s.db, s.logger, metadataBackfillBatch) })
+	s.background.Go(func() { s.backfillMetadataAccess(bgCtx) })
 	s.background.Go(func() { s.startEvictionLoop(bgCtx) })
 	retentionResolvers := s.retentionResolvers(proxy)
 	s.background.Go(func() { s.startRetentionLoop(bgCtx, retentionResolvers) })

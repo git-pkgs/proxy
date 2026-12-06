@@ -45,6 +45,9 @@ func (recorder) RecordArtifactServedUncached(ecosystem string, detail FailureDet
 func (recorder) RecordArtifactEvicted(reason, ecosystem string) {
 	RecordArtifactEvicted(reason, ecosystem)
 }
+func (recorder) RecordMetadataEvicted(ecosystem string) {
+	RecordMetadataEvicted(ecosystem)
+}
 func (recorder) RecordScanResult(ecosystem, scannerName string, allowed bool, duration time.Duration) {
 	RecordScanResult(ecosystem, scannerName, allowed, duration)
 }

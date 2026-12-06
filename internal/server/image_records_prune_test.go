@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/git-pkgs/proxy/internal/database"
+	"github.com/git-pkgs/proxy/internal/maintenance"
 	"github.com/git-pkgs/proxy/internal/retention"
 )
 
@@ -26,13 +27,13 @@ func TestImageRecordPruningRunsWithoutRetention(t *testing.T) {
 	if err := db.RecordImageManifest(database.ImageManifest{PackagePURL: repo, Digest: "sha256:untagged", Refs: []string{"sha256:layer"}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(db.Rebind(`UPDATE image_manifests SET recorded_at = ?`), now.Add(-2*imageRecordGrace).UnixMilli()); err != nil {
+	if _, err := db.Exec(db.Rebind(`UPDATE image_manifests SET recorded_at = ?`), now.Add(-2*maintenance.ImageRecordGrace).UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.RecordImageTag(repo, "latest", "sha256:tagged", now); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.RecordImageTag(repo, "stale", "sha256:untagged", now.Add(-imageTagMaxAge-time.Hour)); err != nil {
+	if err := db.RecordImageTag(repo, "stale", "sha256:untagged", now.Add(-maintenance.ImageTagMaxAge-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 

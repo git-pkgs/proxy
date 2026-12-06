@@ -13,6 +13,7 @@ import (
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/handler"
+	"github.com/git-pkgs/proxy/internal/maintenance"
 	"github.com/git-pkgs/proxy/internal/retention"
 	"github.com/git-pkgs/registries/fetch"
 )
@@ -116,14 +117,14 @@ func TestCondaRetentionEvictsAndRefetches(t *testing.T) {
 
 	rules := retention.Rules{Ecosystems: map[string]time.Duration{"conda": retentionDay}}
 	now := time.Now()
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
 	if !condaArtifact(t, db, file).StoragePath.Valid {
 		t.Fatal("package used today was evicted")
 	}
 
 	old := now.Add(-2 * retentionDay)
 	condaBackdate(t, db, file, old, old)
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
 	if condaArtifact(t, db, file).StoragePath.Valid {
 		t.Fatal("package unused for two days kept under a one-day rule")
 	}
@@ -134,7 +135,7 @@ func TestCondaRetentionEvictsAndRefetches(t *testing.T) {
 	}
 	art := condaArtifact(t, db, file)
 	condaBackdate(t, db, file, art.FetchedAt.Time, now.Add(-30*retentionDay))
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 	if !condaArtifact(t, db, file).StoragePath.Valid {
 		t.Error("refetched package evicted again by the next sweep")
 	}
@@ -187,7 +188,7 @@ func TestCondaRetentionPackageRule(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RetentionRules: %v", err)
 	}
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 
 	if !condaArtifact(t, db, forgeNumpy).StoragePath.Valid {
 		t.Error("conda-forge numpy evicted despite its never-evict rule")

@@ -14,6 +14,7 @@ import (
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/handler"
+	"github.com/git-pkgs/proxy/internal/maintenance"
 	"github.com/git-pkgs/proxy/internal/mirror"
 	"github.com/git-pkgs/proxy/internal/retention"
 	"github.com/git-pkgs/registries/fetch"
@@ -117,14 +118,14 @@ func TestNuGetRetentionEvictsAndRefetches(t *testing.T) {
 
 	rules := retention.Rules{Ecosystems: map[string]time.Duration{"nuget": retentionDay}}
 	now := time.Now()
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
 	if !nugetArtifact(t, db, nupkg).StoragePath.Valid {
 		t.Fatal("package used today was evicted")
 	}
 
 	old := now.Add(-2 * retentionDay)
 	nugetBackdate(t, db, nupkg, old, old)
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
 	if nugetArtifact(t, db, nupkg).StoragePath.Valid {
 		t.Fatal("package unused for two days kept under a one-day rule")
 	}
@@ -135,7 +136,7 @@ func TestNuGetRetentionEvictsAndRefetches(t *testing.T) {
 	}
 	art := nugetArtifact(t, db, nupkg)
 	nugetBackdate(t, db, nupkg, art.FetchedAt.Time, now.Add(-30*retentionDay))
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 	if !nugetArtifact(t, db, nupkg).StoragePath.Valid {
 		t.Error("refetched package evicted again by the next sweep")
 	}
@@ -189,7 +190,7 @@ func TestNuGetRetentionPackageRules(t *testing.T) {
 		if err != nil {
 			t.Fatalf("RetentionRules(%s): %v", key, err)
 		}
-		sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+		maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 
 		if !nugetArtifact(t, db, newtonsoft).StoragePath.Valid {
 			t.Errorf("with %s: Newtonsoft.Json evicted despite its never-evict rule", key)
@@ -243,7 +244,7 @@ func TestNuGetRetentionCoversMirroredPackages(t *testing.T) {
 		t.Fatalf("backdating %s: %v", nupkg, err)
 	}
 	rules := retention.Rules{Ecosystems: map[string]time.Duration{"nuget": retentionDay}}
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 	if nugetArtifact(t, db, nupkg).StoragePath.Valid {
 		t.Error("never-served mirrored package kept past the nuget rule")
 	}

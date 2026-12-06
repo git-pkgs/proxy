@@ -107,7 +107,7 @@ jobs:
         env:
           GOOS: wasip1
           GOARCH: wasm
-        run: go build ./internal/metadata/... ./internal/config ./internal/denylist ./internal/packageurl ./internal/storage ./internal/database ./internal/handler ./internal/mirror
+        run: go build ./internal/metadata/... ./internal/config ./internal/denylist ./internal/packageurl ./internal/storage ./internal/database ./internal/handler ./internal/mirror ./internal/maintenance
 
       - name: Check that the handlers don't depend on Prometheus
         env:

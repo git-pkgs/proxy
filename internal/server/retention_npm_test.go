@@ -13,6 +13,7 @@ import (
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/handler"
+	"github.com/git-pkgs/proxy/internal/maintenance"
 	"github.com/git-pkgs/proxy/internal/mirror"
 	"github.com/git-pkgs/proxy/internal/retention"
 	"github.com/git-pkgs/registries/fetch"
@@ -104,13 +105,13 @@ func TestNPMRetentionEvictsAndRefetches(t *testing.T) {
 
 	rules := retention.Rules{Ecosystems: map[string]time.Duration{"npm": retentionDay}}
 	now := time.Now()
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
-	if !isCached(t, db, "npm", "lodash") {
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
+	if !npmCached(t, db, "lodash") {
 		t.Fatal("artifact used today was evicted")
 	}
 
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now.Add(2*retentionDay))
-	if isCached(t, db, "npm", "lodash") {
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now.Add(2*retentionDay), maintenance.DefaultRetentionLimits())
+	if npmCached(t, db, "lodash") {
 		t.Fatal("artifact unused for two days kept under a one-day rule")
 	}
 	if got := queuedPaths(t, db); len(got) != 1 || got[0] != path {
@@ -124,8 +125,8 @@ func TestNPMRetentionEvictsAndRefetches(t *testing.T) {
 	// The refetched record keeps the access time of the evicted copy; age it
 	// past the rule so only the fresh fetch time can keep it.
 	backdate(t, db, "last_accessed_at", versionPURL, time.Now().Add(-30*retentionDay))
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
-	if !isCached(t, db, "npm", "lodash") {
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
+	if !npmCached(t, db, "lodash") {
 		t.Error("refetched artifact evicted again by the next sweep")
 	}
 }
@@ -178,7 +179,7 @@ func TestNPMRetentionPackageRuleMatchesStoredPackage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RetentionRules: %v", err)
 	}
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 
 	babel, err := db.GetArtifact("pkg:npm/%40babel/core@1.0.0", "core-1.0.0.tgz")
 	if err != nil {
@@ -187,7 +188,7 @@ func TestNPMRetentionPackageRuleMatchesStoredPackage(t *testing.T) {
 	if !babel.StoragePath.Valid {
 		t.Error("@babel/core evicted despite its never-evict rule")
 	}
-	if isCached(t, db, "npm", "lodash") {
+	if npmCached(t, db, "lodash") {
 		t.Error("lodash kept past the npm rule")
 	}
 }
@@ -229,8 +230,8 @@ func TestNPMRetentionCoversMirroredPackages(t *testing.T) {
 
 	backdate(t, db, "fetched_at", "pkg:npm/lodash@1.0.0", time.Now().Add(-30*retentionDay))
 	rules := retention.Rules{Ecosystems: map[string]time.Duration{"npm": retentionDay}}
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
-	if isCached(t, db, "npm", "lodash") {
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
+	if npmCached(t, db, "lodash") {
 		t.Error("never-served mirrored npm artifact kept past its rule")
 	}
 }

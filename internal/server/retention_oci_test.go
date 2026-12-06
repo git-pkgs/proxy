@@ -16,6 +16,7 @@ import (
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/handler"
+	"github.com/git-pkgs/proxy/internal/maintenance"
 	"github.com/git-pkgs/proxy/internal/retention"
 	"github.com/git-pkgs/purl"
 	"github.com/git-pkgs/registries/fetch"
@@ -141,14 +142,14 @@ func TestOCIRetentionEvictsAndRefetches(t *testing.T) {
 
 	rules := retention.Rules{Ecosystems: map[string]time.Duration{"oci": retentionDay}}
 	now := time.Now()
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
 	if !ociArtifact(t, db, "library/nginx", ociNginxBlob).StoragePath.Valid {
 		t.Fatal("blob used today was evicted")
 	}
 
 	old := now.Add(-2 * retentionDay)
 	ociBackdate(t, db, ociNginxBlob, old, old)
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
 	if ociArtifact(t, db, "library/nginx", ociNginxBlob).StoragePath.Valid {
 		t.Fatal("blob unused for two days kept under a one-day rule")
 	}
@@ -159,7 +160,7 @@ func TestOCIRetentionEvictsAndRefetches(t *testing.T) {
 	}
 	art := ociArtifact(t, db, "library/nginx", ociNginxBlob)
 	ociBackdate(t, db, ociNginxBlob, art.FetchedAt.Time, now.Add(-30*retentionDay))
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 	if !ociArtifact(t, db, "library/nginx", ociNginxBlob).StoragePath.Valid {
 		t.Error("refetched blob evicted again by the next sweep")
 	}
@@ -224,7 +225,7 @@ func TestOCIRetentionPackageRules(t *testing.T) {
 		if err != nil {
 			t.Fatalf("RetentionRules(%s): %v", kept, err)
 		}
-		sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+		maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 
 		for _, b := range blobs {
 			want := kept == "pkg:oci/"+b.cacheName

@@ -364,12 +364,21 @@ Local bare clones of upstream Git repositories, outside the artifact cache and t
 HTTP server setup, web UI, and API handlers.
 
 - Creates and wires together all components
+- Schedules the background work in `internal/maintenance`
 - Mounts protocol handlers at ecosystem-specific paths
 - Middleware: request ID, real IP, logging, panic recovery, active request tracking
 - Web UI under `/ui`: dashboard, package browser, source browser, version comparison
 - Templates are embedded in the binary via `//go:embed`
 - Enrichment API for package metadata, vulnerability scanning, and outdated detection
 - Health, stats, and Prometheus metrics endpoints. `/health` runs an active write → size-check → read → verify → delete probe against the storage backend and returns a structured JSON response (`HealthResponse`) with `"ok"` / `"error"` status per subsystem. Probe results are cached (default 30 s, configurable via `health.storage_probe_interval`) to avoid overwhelming remote backends. The response also carries a `circuit_breakers` map reporting each upstream's artifact-fetch breaker as `"open"` or `"closed"`, keyed by the host fetched from (or an opaque placeholder where the fetch URL has no host to read); the same state is published as the `proxy_circuit_breaker_state` gauge on each `/metrics` scrape. An open breaker leaves the overall status `"ok"` — it describes an upstream, not this proxy.
+
+### `internal/maintenance`
+
+The background work: the retention sweep, eviction against `max_size`, reclaiming storage, the metadata backfill, and pruning image records, projects, APK snapshots and the Gradle build cache.
+
+- Each function does one bounded pass and returns. It is handed the time it works at and the limits of the pass (batch sizes, a cap on clears, a time budget)
+- It starts no goroutine and no timer and takes no lock. `internal/server` runs the passes on tickers and takes the lock that keeps a pass to one of the instances sharing a database
+- Builds for `wasip1`, so another runtime can invoke the same passes in small batches on its own schedule (#501)
 
 ### `internal/memlimit`
 

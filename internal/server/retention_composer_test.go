@@ -14,6 +14,7 @@ import (
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/handler"
+	"github.com/git-pkgs/proxy/internal/maintenance"
 	"github.com/git-pkgs/proxy/internal/retention"
 	"github.com/git-pkgs/registries/fetch"
 )
@@ -127,14 +128,14 @@ func TestComposerRetentionEvictsAndRefetches(t *testing.T) {
 
 	rules := retention.Rules{Ecosystems: map[string]time.Duration{"composer": retentionDay}}
 	now := time.Now()
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
 	if !composerArtifact(t, db, archive).StoragePath.Valid {
 		t.Fatal("archive used today was evicted")
 	}
 
 	old := now.Add(-2 * retentionDay)
 	composerBackdate(t, db, archive, old, old)
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
 	if composerArtifact(t, db, archive).StoragePath.Valid {
 		t.Fatal("archive unused for two days kept under a one-day rule")
 	}
@@ -145,7 +146,7 @@ func TestComposerRetentionEvictsAndRefetches(t *testing.T) {
 	}
 	art := composerArtifact(t, db, archive)
 	composerBackdate(t, db, archive, art.FetchedAt.Time, now.Add(-30*retentionDay))
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 	if !composerArtifact(t, db, archive).StoragePath.Valid {
 		t.Error("refetched archive evicted again by the next sweep")
 	}
@@ -199,7 +200,7 @@ func TestComposerRetentionPackageRules(t *testing.T) {
 		if err != nil {
 			t.Fatalf("RetentionRules(%v): %v", tt.keys, err)
 		}
-		sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+		maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 
 		if got := composerArtifact(t, db, console).StoragePath.Valid; got != tt.keepConsole {
 			t.Errorf("with %v: symfony/console cached = %v, want %v", tt.keys, got, tt.keepConsole)

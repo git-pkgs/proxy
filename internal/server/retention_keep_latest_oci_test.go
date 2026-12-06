@@ -12,6 +12,7 @@ import (
 
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/handler"
+	"github.com/git-pkgs/proxy/internal/maintenance"
 	"github.com/git-pkgs/proxy/internal/retention"
 	"github.com/git-pkgs/purl"
 	"github.com/git-pkgs/registries/fetch"
@@ -212,7 +213,7 @@ func TestSweepRetentionKeepsBlobsOfNewestImages(t *testing.T) {
 		ageImages(t, db, now, images...)
 
 		rules := retention.Rules{Ecosystems: map[string]time.Duration{"oci": retentionDay}, KeepLatest: tt.keepLatest}
-		sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
+		maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
 
 		for i, image := range images {
 			if got := imageCached(t, db, image); got != tt.wantCached[i] {
@@ -243,7 +244,7 @@ func TestPruneImageRecords(t *testing.T) {
 		return ok
 	}
 
-	pruneImageRecords(db, discardLogger(), 1, now)
+	maintenance.PruneImageRecords(db, discardLogger(), 1, now)
 	for _, digest := range []string{images[0].index, images[0].manifest} {
 		if recorded(digest) {
 			t.Errorf("manifest %s of the older image is still recorded", digest)
@@ -257,7 +258,7 @@ func TestPruneImageRecords(t *testing.T) {
 
 	// Without keep_latest the records of the image the tag points at stay,
 	// for the web UI.
-	pruneImageRecords(db, discardLogger(), 0, now)
+	maintenance.PruneImageRecords(db, discardLogger(), 0, now)
 	if !recorded(images[1].index) || !recorded(images[1].manifest) {
 		t.Error("the records of the image the tag points at are gone after keep_latest was turned off")
 	}
@@ -274,7 +275,7 @@ func TestSweepRetentionKeepLatestIgnoresImagesPulledByDigest(t *testing.T) {
 	ageImages(t, db, now, image)
 
 	rules := retention.Rules{Ecosystems: map[string]time.Duration{"oci": retentionDay}, KeepLatest: 1}
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
 
 	if imageCached(t, db, image) {
 		t.Error("blobs of an image pulled only by digest were kept")
@@ -295,7 +296,7 @@ func TestSweepRetentionKeepsBlobsOfImagesPulledByHead(t *testing.T) {
 	ageImages(t, db, now, images...)
 
 	rules := retention.Rules{Ecosystems: map[string]time.Duration{"oci": retentionDay}, KeepLatest: 1}
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
 
 	if imageCached(t, db, images[0]) {
 		t.Error("blobs of the older image were kept")
