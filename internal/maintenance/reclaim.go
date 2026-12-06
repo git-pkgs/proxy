@@ -11,7 +11,8 @@ import (
 
 // ReclaimLimits bound one reclaim pass.
 type ReclaimLimits struct {
-	// Batch is how many queued objects are read and deleted at a time.
+	// Batch is how many queued objects are read and deleted at a time. A
+	// batch of zero or less deletes with the default batch.
 	Batch int
 	// Budget bounds how long one pass keeps deleting batches, so a long
 	// queue, such as one left by a retention sweep, drains faster than one
@@ -39,6 +40,9 @@ func DefaultReclaimLimits() ReclaimLimits {
 // keeps a storage outage to one batch of attempts per pass.
 func Reclaim(ctx context.Context, db *database.DB, store storage.Storage, logger *slog.Logger,
 	cutoff time.Time, limits ReclaimLimits, now func() time.Time) {
+	if limits.Batch <= 0 {
+		limits.Batch = defaultReclaimBatch
+	}
 	start := now()
 	for ctx.Err() == nil && now().Sub(start) < limits.Budget {
 		listed, failed := reclaimStorage(ctx, db, store, logger, cutoff, limits.Batch)

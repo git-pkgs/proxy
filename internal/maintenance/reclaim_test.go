@@ -2,6 +2,7 @@ package maintenance
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"slices"
@@ -104,5 +105,30 @@ func TestReclaimStorageStopsWhenContextCanceled(t *testing.T) {
 	}
 	if got := queuedPaths(t, db); !slices.Equal(got, []string{path}) {
 		t.Errorf("queue = %v, want the path kept", got)
+	}
+}
+
+// A batch of zero or less must not keep querying for the whole budget: the
+// pass falls back to the default batch and ends on the first short batch.
+func TestReclaimNonPositiveBatchUsesDefault(t *testing.T) {
+	for _, batch := range []int{0, -1} {
+		t.Run(fmt.Sprint(batch), func(t *testing.T) {
+			db, store := setupEvictionTest(t)
+			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+			const path = "npm/old/1.0.0/a/old-1.0.0.tgz"
+			storeQueued(t, db, store, path)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			limits := ReclaimLimits{Batch: batch, Budget: time.Hour}
+			Reclaim(ctx, db, store, logger, time.Now().Add(time.Hour), limits, time.Now)
+
+			if ctx.Err() != nil {
+				t.Fatal("reclaim ran until the context ended")
+			}
+			if objectExists(t, store, path) {
+				t.Error("queued object survived the pass")
+			}
+		})
 	}
 }
