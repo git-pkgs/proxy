@@ -171,9 +171,18 @@ func (h *NuGetHandler) nugetMetadataError(w http.ResponseWriter, err error) {
 	JSONError(w, http.StatusBadGateway, "failed to process package metadata")
 }
 
+func (h *NuGetHandler) serveRawMetadata(w http.ResponseWriter, r *http.Request) {
+	if !h.proxy.CacheMetadata {
+		h.proxyUpstream(w, r)
+		return
+	}
+	target := h.upstreamURL + r.URL.Path
+	h.proxy.ProxyCached(w, r, target, "nuget", hashedCacheKey(target), contentTypeJSON)
+}
+
 func (h *NuGetHandler) handleVersionList(w http.ResponseWriter, r *http.Request) {
 	if !h.cooldownEnabled() {
-		h.proxyUpstream(w, r)
+		h.serveRawMetadata(w, r)
 		return
 	}
 	id := strings.ToLower(r.PathValue("id"))
@@ -270,7 +279,7 @@ func (h *NuGetHandler) collectNuGetBlockedVersions(document *nugetTimes, id stri
 
 func (h *NuGetHandler) handleRegistration(w http.ResponseWriter, r *http.Request) {
 	if !h.cooldownEnabled() {
-		h.proxyUpstream(w, r)
+		h.serveRawMetadata(w, r)
 		return
 	}
 	id := nugetRegistrationID(r.URL.Path)

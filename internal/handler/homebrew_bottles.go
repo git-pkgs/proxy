@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -66,7 +68,28 @@ func (h *HomebrewHandler) BottleImage(ctx context.Context, formula, version stri
 }
 
 func (h *HomebrewHandler) fetchFormula(ctx context.Context, formula string) (*homebrewFormula, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.apiUpstream+"/formula/"+formula+".json", nil)
+	path := "formula/" + formula + ".json"
+	target := h.apiUpstream + "/" + path
+	if h.proxy.CacheMetadata {
+		res := h.proxy.lookupMetadata(ctx, homebrewMetadataEcosystem, h.metadataKey(path, ""), target, "*/*", "gzip", nil)
+		if errors.Is(res.err, ErrUpstreamNotFound) {
+			return nil, fmt.Errorf("homebrew/core has no formula %q", formula)
+		}
+		if res.err != nil {
+			return nil, fmt.Errorf("reading the Homebrew formula: %w", res.err)
+		}
+		var body io.Reader = bytes.NewReader(res.body)
+		if strings.EqualFold(res.contentEncoding, "gzip") {
+			z, err := gzip.NewReader(body)
+			if err != nil {
+				return nil, err
+			}
+			defer func() { _ = z.Close() }()
+			body = z
+		}
+		return decodeFormula(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -81,8 +104,12 @@ func (h *HomebrewHandler) fetchFormula(ctx context.Context, formula string) (*ho
 	case resp.StatusCode != http.StatusOK:
 		return nil, fmt.Errorf("reading the Homebrew formula: upstream answered %d", resp.StatusCode)
 	}
+	return decodeFormula(resp.Body)
+}
+
+func decodeFormula(body io.Reader) (*homebrewFormula, error) {
 	var f homebrewFormula
-	if err := json.NewDecoder(io.LimitReader(resp.Body, homebrewMaxFormulaJSON)).Decode(&f); err != nil {
+	if err := json.NewDecoder(io.LimitReader(body, homebrewMaxFormulaJSON)).Decode(&f); err != nil {
 		return nil, fmt.Errorf("reading the Homebrew formula: %w", err)
 	}
 	if f.Versions.Stable == "" {
