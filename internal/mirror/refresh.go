@@ -72,46 +72,51 @@ func (m *Mirror) Refresh(ctx context.Context, r Refresh) (*Progress, error) {
 	}
 	tracker := newProgressTracker()
 	tracker.phase.Store("downloading")
-	run := func(items []PackageVersion) bool {
-		for _, item := range items {
-			if ctx.Err() != nil {
-				return false
-			}
-			if r.spent(tracker) {
-				m.logger.Info("mirror refresh reached its cap for one run",
-					"mirrored", tracker.completed.Load(), "bytes", tracker.bytes.Load())
-				return false
-			}
-			tracker.total.Add(1)
-			m.mirrorRecovered(ctx, item, tracker)
-		}
-		return true
-	}
+
+groups:
 	for _, group := range byEcosystem(packages) {
+		if r.spent(tracker) || ctx.Err() != nil {
+			break
+		}
 		if ix, ok := osIndexes[group[0].Ecosystem]; ok {
-			if !run(m.indexRefreshGroup(ctx, ix, group, cutoff, tracker)) {
+			if !m.refreshDownloads(ctx, r, tracker, m.indexRefreshGroup(ctx, ix, group, cutoff, tracker)) {
 				break
 			}
 			continue
 		}
-		done := true
 		for _, pkg := range group {
+			if r.spent(tracker) || ctx.Err() != nil {
+				break groups
+			}
 			items, err := m.refreshItems(ctx, pkg)
 			if err != nil {
 				m.recordFailure(tracker, PackageVersion{Ecosystem: pkg.Ecosystem, Name: pkg.Name}, err)
 				continue
 			}
-			if done = run(items); !done {
-				break
+			if !m.refreshDownloads(ctx, r, tracker, items) {
+				break groups
 			}
-		}
-		if !done {
-			break
 		}
 	}
 	tracker.phase.Store("complete")
 	p := tracker.snapshot()
 	return &p, nil
+}
+
+func (m *Mirror) refreshDownloads(ctx context.Context, r Refresh, tracker *progressTracker, items []PackageVersion) bool {
+	for _, item := range items {
+		if ctx.Err() != nil {
+			return false
+		}
+		if r.spent(tracker) {
+			m.logger.Info("mirror refresh reached its cap for one run",
+				"mirrored", tracker.completed.Load(), "bytes", tracker.bytes.Load())
+			return false
+		}
+		tracker.total.Add(1)
+		m.mirrorRecovered(ctx, item, tracker)
+	}
+	return true
 }
 
 // indexRefreshGroup returns the versions to mirror for the used packages of
@@ -195,9 +200,13 @@ func (m *Mirror) refreshItems(ctx context.Context, pkg database.UsedPackage) ([]
 		}
 	}
 
+	byVersion := make(map[string]*registries.Version, len(releases))
+	for i := range releases {
+		byVersion[releases[i].Number] = &releases[i]
+	}
 	var items []PackageVersion
 	for _, version := range newestPerCachedLine(ecosystem, cached, releases, allowed, incomplete) {
-		items = append(items, PackageVersion{Ecosystem: ecosystem, Name: name, Version: version, variants: variants})
+		items = append(items, PackageVersion{Ecosystem: ecosystem, Name: name, Version: version, variants: variants, release: byVersion[version]})
 	}
 	return items, nil
 }

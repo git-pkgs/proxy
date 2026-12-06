@@ -30,6 +30,8 @@ type PackageVersion struct {
 	// variants, when set, limit the files of a version that are mirrored to
 	// those of these variants (see fileEcosystem.variants).
 	variants map[string]bool
+	// release holds the file metadata already read while selecting this version.
+	release *registries.Version
 	// fileURL, when set, is the one file to mirror, cached as cacheFilename
 	// and checked against digest when there is one. A refresh finds it in
 	// a repository index.
@@ -118,6 +120,20 @@ func (s *PURLSource) enumeratePURL(ctx context.Context, versions VersionLister, 
 	}
 
 	// Unversioned: enumerate all versions, or the newest
+	_, hasFiles := fileEcosystems[ecosystem]
+	if lister, ok := versions.(ReleaseLister); ok && !s.Latest && (hasFiles || ecosystem == "composer") {
+		releases, err := lister.ListReleases(ctx, ecosystem, name)
+		if err != nil {
+			return fmt.Errorf("fetching versions for %s/%s: %w", ecosystem, name, err)
+		}
+		for i := range releases {
+			pv := PackageVersion{Ecosystem: ecosystem, Name: name, Version: releases[i].Number, Qualifiers: qualifiers, release: &releases[i]}
+			if err := fn(pv); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	listed, err := s.listVersions(ctx, versions, ecosystem, name)
 	if err != nil {
 		return fmt.Errorf("fetching versions for %s/%s: %w", ecosystem, name, err)
