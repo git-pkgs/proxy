@@ -286,12 +286,12 @@ jobs:
           set -euo pipefail
           # shellcheck disable=SC2086
           helm install proxy deploy/charts/proxy $IMAGE_ARGS --wait --timeout 5m
-          helm test proxy --logs
+          helm test proxy
           # Recreate with the PVC still bound to the old pod.
           # shellcheck disable=SC2086
           helm upgrade proxy deploy/charts/proxy $IMAGE_ARGS \
             --set-string podAnnotations.upgraded=yes --wait --timeout 5m
-          helm test proxy --logs
+          helm test proxy
 
       - name: Check the NetworkPolicy
         run: |
@@ -300,7 +300,7 @@ jobs:
           helm upgrade proxy deploy/charts/proxy $IMAGE_ARGS --wait --timeout 5m \
             --set networkPolicy.enabled=true \
             --set 'networkPolicy.from[0].podSelector.matchLabels.role=client'
-          helm test proxy --logs
+          helm test proxy
           # Runs a pod with the given labels that asks the Service for /health,
           # and succeeds when the pod does.
           health() {
@@ -328,4 +328,6 @@ jobs:
         run: |
           kubectl get all,pvc,networkpolicy -A
           kubectl describe pods
+          # A failed test pod is kept for its logs.
+          kubectl logs proxy-test-health --tail=50 || true
           kubectl logs deployment/proxy --all-containers --tail=200
