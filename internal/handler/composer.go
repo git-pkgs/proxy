@@ -456,6 +456,8 @@ func isDevVersion(version string) bool {
 // be listed in: its upstream URL and the key the proxy caches it under.
 type composerMetadataFile struct {
 	url, cacheKey string
+	// current is set when upstream answered this lookup during the request.
+	current *composerDist
 }
 
 // metadataFilesForVersion returns the metadata documents to consult for a
@@ -488,12 +490,19 @@ func (h *ComposerHandler) cachedDist(ctx context.Context, files []composerMetada
 	if !h.proxy.CacheMetadata || h.proxy.DB == nil {
 		return composerDist{}, "", false
 	}
-	for _, f := range files {
+	for i := range files {
+		f := &files[i]
 		doc := h.proxy.fetchMetadataDocument(ctx, "composer", f.cacheKey, f.url, contentTypeJSON, nil)
+		if errors.Is(doc.err, ErrUpstreamNotFound) {
+			f.current = &composerDist{}
+		}
 		if doc.err != nil {
 			continue
 		}
 		dist, err := composerDistURL(doc.body, packageName, version)
+		if err == nil && !doc.fromCache && !doc.stale {
+			f.current = &dist
+		}
 		if err != nil || dist.url == "" {
 			continue
 		}
@@ -513,6 +522,13 @@ func (h *ComposerHandler) upstreamDist(w http.ResponseWriter, r *http.Request, f
 
 	var dist composerDist
 	for _, f := range files {
+		if f.current != nil {
+			if f.current.url == "" {
+				continue
+			}
+			dist = *f.current
+			break
+		}
 		found, err := h.findDownloadURLFromMetadata(r.Context(), f.url, packageName, version)
 		if err != nil {
 			if h.proxy.writeUpstreamRefusal(w, err) {
