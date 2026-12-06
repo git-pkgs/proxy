@@ -245,3 +245,87 @@ jobs:
           helm template proxy deploy/charts/proxy |
             "$kubeconform" -strict -summary -ignore-missing-schemas
           "$kubeconform" -strict -summary -ignore-missing-schemas build-chart-full.yaml
+
+  # Installs the chart from this checkout, with an image built from it, on a
+  # kind cluster, and runs what helm test and a client would.
+  helm-kind:
+    name: Helm chart on kind
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      KIND_NODE: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+      IMAGE_ARGS: --set image.repository=proxy --set image.tag=ci --set image.pullPolicy=Never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.18.6
+
+      - name: Build the image
+        run: docker build -t proxy:ci .
+
+      - name: Create the cluster
+        run: |
+          set -euo pipefail
+          go install sigs.k8s.io/kind@v0.33.0
+          kind="$(go env GOPATH)/bin/kind"
+          "$kind" create cluster --image "$KIND_NODE" --wait 120s
+          "$kind" load docker-image proxy:ci
+
+      - name: Install, test and upgrade
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2086
+          helm install proxy deploy/charts/proxy $IMAGE_ARGS --wait --timeout 5m
+          helm test proxy --logs
+          # Recreate with the PVC still bound to the old pod.
+          # shellcheck disable=SC2086
+          helm upgrade proxy deploy/charts/proxy $IMAGE_ARGS \
+            --set-string podAnnotations.upgraded=yes --wait --timeout 5m
+          helm test proxy --logs
+
+      - name: Check the NetworkPolicy
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2086
+          helm upgrade proxy deploy/charts/proxy $IMAGE_ARGS --wait --timeout 5m \
+            --set networkPolicy.enabled=true \
+            --set 'networkPolicy.from[0].podSelector.matchLabels.role=client'
+          helm test proxy --logs
+          # Runs a pod with the given labels that asks the Service for /health,
+          # and succeeds when the pod does.
+          health() {
+            kubectl run "$1" --image=proxy:ci --image-pull-policy=Never --restart=Never \
+              --labels="$2" --command -- wget -q -T 5 -O /dev/null http://proxy:8080/health
+            for _ in $(seq 60); do
+              phase="$(kubectl get "pod/$1" -o jsonpath='{.status.phase}')"
+              case "$phase" in
+                Succeeded) return 0 ;;
+                Failed) return 1 ;;
+              esac
+              sleep 1
+            done
+            echo "pod $1 is still $phase" >&2
+            exit 1
+          }
+          health client role=client
+          if health stranger role=other; then
+            echo "a pod outside networkPolicy.from reached the proxy" >&2
+            exit 1
+          fi
+
+      - name: Show the cluster
+        if: failure()
+        run: |
+          kubectl get all,pvc,networkpolicy -A
+          kubectl describe pods
+          kubectl logs deployment/proxy --all-containers --tail=200
