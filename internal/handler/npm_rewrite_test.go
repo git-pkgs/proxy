@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/git-pkgs/cooldown"
-	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/proxy/internal/metrics/prom"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
@@ -134,12 +134,12 @@ func TestNPMStoredRewriteRecordsMetadataHit(t *testing.T) {
 	}
 
 	metadataHits := func() float64 {
-		return testutil.ToFloat64(metrics.CacheHits.WithLabelValues("npm", metrics.CacheKindMetadata))
+		return testutil.ToFloat64(prom.CacheHits.WithLabelValues("npm", prom.CacheKindMetadata))
 	}
 	artifactHits := func() float64 {
-		return testutil.ToFloat64(metrics.CacheHits.WithLabelValues("npm", metrics.CacheKindArtifact))
+		return testutil.ToFloat64(prom.CacheHits.WithLabelValues("npm", prom.CacheKindArtifact))
 	}
-	served := func() float64 { return testutil.ToFloat64(metrics.MetadataServedBytes.WithLabelValues("npm")) }
+	served := func() float64 { return testutil.ToFloat64(prom.MetadataServedBytes.WithLabelValues("npm")) }
 	metadataBefore, artifactBefore, servedBefore := metadataHits(), artifactHits(), served()
 
 	m, ok := proxy.storedRewrite("npm", "hit-demo", "http://proxy", "hit-demo")

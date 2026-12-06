@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/proxy/internal/metrics/prom"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -67,29 +67,29 @@ var metricSurface = map[string]string{
 func TestEveryMetricIsSurfaced(t *testing.T) {
 	// Touch every metric family so it is present in the registry output, since
 	// a vector with no observed label values gathers as nothing at all.
-	metrics.RecordRequest("npm", 200, 0)
-	metrics.RecordResponse("npm", "npm", 1)
-	metrics.RecordArtifactCacheHit("npm")
-	metrics.RecordArtifactCacheMiss("npm")
-	metrics.RecordMetadataCacheHit("npm", 1)
-	metrics.RecordMetadataCacheMiss("npm")
-	metrics.RecordUpstreamFetch("npm", 0)
-	metrics.RecordUpstreamError("npm", "fetch_failed", metrics.FailureDetail{})
-	metrics.RecordStorageOperation("get", 0)
-	metrics.RecordStorageError("get", metrics.FailureDetail{})
-	metrics.RecordIntegrityFailure("npm", metrics.FailureDetail{})
-	metrics.RecordHealthProbeFailure("write", metrics.FailureDetail{})
-	metrics.UpdateCircuitBreakerState("example.test", 0)
-	metrics.RecordCircuitBreakerTrip("example.test")
-	metrics.RecordScanResult("npm", "clamav", false, 0)
-	metrics.RecordScanError("npm", "clamav", "timeout", metrics.FailureDetail{})
-	metrics.UpdateCacheStats(1, 1)
-	metrics.RecordArtifactEvicted("retention", "npm")
-	metrics.RecordMetadataEvicted("npm")
-	metrics.RecordMetadataExpiredByChangeFeed("npm", 1)
-	metrics.RecordMetadataServedWhileRefreshing("npm")
-	metrics.UpdateEcosystemStats([]metrics.EcosystemStats{{Ecosystem: "npm", DownloadedBytes: 1}})
-	metrics.UpdateMetadataCacheStats([]metrics.MetadataCacheStats{{Ecosystem: "npm", Entries: 1, Size: 1}})
+	prom.RecordRequest("npm", 200, 0)
+	prom.RecordResponse("npm", "npm", 1)
+	prom.RecordArtifactCacheHit("npm")
+	prom.RecordArtifactCacheMiss("npm")
+	prom.RecordMetadataCacheHit("npm", 1)
+	prom.RecordMetadataCacheMiss("npm")
+	prom.RecordUpstreamFetch("npm", 0)
+	prom.RecordUpstreamError("npm", "fetch_failed", prom.FailureDetail{})
+	prom.RecordStorageOperation("get", 0)
+	prom.RecordStorageError("get", prom.FailureDetail{})
+	prom.RecordIntegrityFailure("npm", prom.FailureDetail{})
+	prom.RecordHealthProbeFailure("write", prom.FailureDetail{})
+	prom.UpdateCircuitBreakerState("example.test", 0)
+	prom.RecordCircuitBreakerTrip("example.test")
+	prom.RecordScanResult("npm", "clamav", false, 0)
+	prom.RecordScanError("npm", "clamav", "timeout", prom.FailureDetail{})
+	prom.UpdateCacheStats(1, 1)
+	prom.RecordArtifactEvicted("retention", "npm")
+	prom.RecordMetadataEvicted("npm")
+	prom.RecordMetadataExpiredByChangeFeed("npm", 1)
+	prom.RecordMetadataServedWhileRefreshing("npm")
+	prom.UpdateEcosystemStats([]prom.EcosystemStats{{Ecosystem: "npm", DownloadedBytes: 1}})
+	prom.UpdateMetadataCacheStats([]prom.MetadataCacheStats{{Ecosystem: "npm", Entries: 1, Size: 1}})
 
 	families, err := prometheus.DefaultGatherer.Gather()
 	if err != nil {

@@ -386,7 +386,9 @@ Sets Go's soft memory limit to 80% of the cgroup memory limit at startup on Linu
 
 ### `internal/metrics`
 
-Prometheus metrics for cache performance, upstream latency, storage operations, and active requests. See the Monitoring section of the README for the full metric list.
+What the handlers, the git cache and the scanners call to count cache hits, upstream fetches, storage operations and scans. The package imports no metrics library: the calls go to the `Recorder` a program registers, and to nothing when it registers none.
+
+The Prometheus metrics are in `internal/metrics/prom`, which registers itself as that `Recorder` when imported. `internal/server` imports it for `/metrics`, the analytics page and the gauges it publishes itself. A test that reads a metric imports it too. See the Monitoring section of the README for the full metric list.
 
 ### Cooldown
 

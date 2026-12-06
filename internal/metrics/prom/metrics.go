@@ -1,5 +1,7 @@
-// Package metrics provides Prometheus metrics collection for the proxy.
-package metrics
+// Package prom holds the proxy's Prometheus metrics. Importing it registers
+// it as the Recorder of internal/metrics, so what the handlers, the git cache
+// and the scanners record there arrives here.
+package prom
 
 import (
 	"net/http"
@@ -7,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/git-pkgs/proxy/internal/metrics"
 	"github.com/git-pkgs/purl"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -414,12 +417,10 @@ func RecordResponse(ecosystem, client string, bytes int64) {
 	ClientResponseBytes.WithLabelValues(client).Add(float64(bytes))
 }
 
-// Values of the kind label on proxy_cache_hits_total and
-// proxy_cache_misses_total. Artifacts and metadata are separate caches with
-// very different costs, so a hit on one says nothing about the other.
+// Values of the kind label on proxy_cache_hits_total and proxy_cache_misses_total.
 const (
-	CacheKindArtifact = "artifact"
-	CacheKindMetadata = "metadata"
+	CacheKindArtifact = metrics.CacheKindArtifact
+	CacheKindMetadata = metrics.CacheKindMetadata
 )
 
 // RecordArtifactCacheHit counts an artifact served from storage.

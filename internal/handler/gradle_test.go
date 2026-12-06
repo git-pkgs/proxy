@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/proxy/internal/metrics/prom"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
@@ -237,8 +237,8 @@ func TestGradleBuildCacheHandler_RecordsMetrics(t *testing.T) {
 	srv := httptest.NewServer(h.Routes())
 	defer srv.Close()
 
-	hitsBefore := testutil.ToFloat64(metrics.CacheHits.WithLabelValues("gradle", metrics.CacheKindArtifact))
-	missesBefore := testutil.ToFloat64(metrics.CacheMisses.WithLabelValues("gradle", metrics.CacheKindArtifact))
+	hitsBefore := testutil.ToFloat64(prom.CacheHits.WithLabelValues("gradle", prom.CacheKindArtifact))
+	missesBefore := testutil.ToFloat64(prom.CacheMisses.WithLabelValues("gradle", prom.CacheKindArtifact))
 
 	key := "metrics-key"
 	putReq, err := http.NewRequest(http.MethodPut, srv.URL+"/"+key, strings.NewReader("payload"))
@@ -273,8 +273,8 @@ func TestGradleBuildCacheHandler_RecordsMetrics(t *testing.T) {
 	}
 	_ = missResp.Body.Close()
 
-	hitsAfter := testutil.ToFloat64(metrics.CacheHits.WithLabelValues("gradle", metrics.CacheKindArtifact))
-	missesAfter := testutil.ToFloat64(metrics.CacheMisses.WithLabelValues("gradle", metrics.CacheKindArtifact))
+	hitsAfter := testutil.ToFloat64(prom.CacheHits.WithLabelValues("gradle", prom.CacheKindArtifact))
+	missesAfter := testutil.ToFloat64(prom.CacheMisses.WithLabelValues("gradle", prom.CacheKindArtifact))
 
 	if diff := hitsAfter - hitsBefore; diff != 2 {
 		t.Fatalf("cache hits delta = %.0f, want 2", diff)

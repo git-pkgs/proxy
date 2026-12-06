@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/proxy/internal/metrics/prom"
 )
 
 // RuntimeView holds the process-lifetime figures read out of the Prometheus
@@ -131,7 +131,7 @@ type BreakerRow struct {
 
 // runtimeView shapes a registry snapshot for the analytics page. With
 // failureDetails set, each failure row carries the latest failures behind it.
-func runtimeView(snap *metrics.Snapshot, failureDetails bool) RuntimeView {
+func runtimeView(snap *prom.Snapshot, failureDetails bool) RuntimeView {
 	if snap == nil {
 		return RuntimeView{}
 	}
@@ -149,8 +149,8 @@ func runtimeView(snap *metrics.Snapshot, failureDetails bool) RuntimeView {
 
 	hits := snap.SumBy("proxy_cache_hits_total", "kind")
 	misses := snap.SumBy("proxy_cache_misses_total", "kind")
-	v.ArtifactCache = cacheLookups(hits, misses, metrics.CacheKindArtifact)
-	v.MetadataCache = cacheLookups(hits, misses, metrics.CacheKindMetadata)
+	v.ArtifactCache = cacheLookups(hits, misses, prom.CacheKindArtifact)
+	v.MetadataCache = cacheLookups(hits, misses, prom.CacheKindMetadata)
 	v.MetadataServed = formatSize(int64(snap.Sum("proxy_metadata_cache_served_bytes_total")))
 
 	v.UpstreamFetches = formatCount(int64(snap.Count("proxy_upstream_fetch_duration_seconds")))
@@ -185,7 +185,7 @@ func runtimeView(snap *metrics.Snapshot, failureDetails bool) RuntimeView {
 // clientRows pairs each client tool's request count with the bytes it pulled,
 // busiest first. Both come from the same closed label set, so the two counters
 // line up row for row.
-func clientRows(snap *metrics.Snapshot) []ClientRow {
+func clientRows(snap *prom.Snapshot) []ClientRow {
 	bytesByClient := snap.SumBy("proxy_client_response_bytes_total", "client")
 
 	type entry struct {
@@ -225,7 +225,7 @@ func clientRows(snap *metrics.Snapshot) []ClientRow {
 
 // statusClasses groups proxy_requests_total into 2xx/3xx/4xx/5xx buckets, which
 // is the breakdown worth showing; the per-code detail stays in Prometheus.
-func statusClasses(snap *metrics.Snapshot) []LabelledCount {
+func statusClasses(snap *prom.Snapshot) []LabelledCount {
 	byClass := make(map[string]float64)
 	for _, s := range snap.Samples("proxy_requests_total") {
 		status := s.Label("status")
@@ -257,19 +257,19 @@ func statusClasses(snap *metrics.Snapshot) []LabelledCount {
 // that has never fired carries no information, and a wall of zeroes buries the
 // rows that matter. With withRecent set, each row carries the latest failures
 // recorded for its series.
-func failureRows(snap *metrics.Snapshot, name string, withRecent bool, labels ...string) []LabelledCount {
+func failureRows(snap *prom.Snapshot, name string, withRecent bool, labels ...string) []LabelledCount {
 	rows := countRows(snap, name, labels...)
 	for i := range rows {
 		rows[i].Bad = true
 		if withRecent {
-			rows[i].Recent = recentFailureRows(metrics.RecentFailures(name, rows[i].series))
+			rows[i].Recent = recentFailureRows(prom.RecentFailures(name, rows[i].series))
 		}
 	}
 	return rows
 }
 
 // countRows renders every non-zero series of a counter as a row.
-func countRows(snap *metrics.Snapshot, name string, labels ...string) []LabelledCount {
+func countRows(snap *prom.Snapshot, name string, labels ...string) []LabelledCount {
 	var rows []LabelledCount
 	for _, s := range snap.Samples(name) {
 		if s.Value == 0 {
@@ -284,7 +284,7 @@ func countRows(snap *metrics.Snapshot, name string, labels ...string) []Labelled
 	return rows
 }
 
-func recentFailureRows(failures []metrics.Failure) []FailureRow {
+func recentFailureRows(failures []prom.Failure) []FailureRow {
 	if len(failures) == 0 {
 		return nil
 	}
@@ -303,7 +303,7 @@ func recentFailureRows(failures []metrics.Failure) []FailureRow {
 }
 
 // histogramRows renders every observed series of a histogram with its count and mean.
-func histogramRows(snap *metrics.Snapshot, name string, labels ...string) []LabelledStat {
+func histogramRows(snap *prom.Snapshot, name string, labels ...string) []LabelledStat {
 	var rows []LabelledStat
 	for _, s := range snap.Samples(name) {
 		if s.Count == 0 {
@@ -318,7 +318,7 @@ func histogramRows(snap *metrics.Snapshot, name string, labels ...string) []Labe
 	return rows
 }
 
-func breakerRows(snap *metrics.Snapshot) []BreakerRow {
+func breakerRows(snap *prom.Snapshot) []BreakerRow {
 	var rows []BreakerRow
 	for _, s := range snap.Samples("proxy_circuit_breaker_state") {
 		state := "closed"
@@ -337,7 +337,7 @@ func breakerRows(snap *metrics.Snapshot) []BreakerRow {
 	return rows
 }
 
-func joinLabels(s metrics.Sample, labels ...string) string {
+func joinLabels(s prom.Sample, labels ...string) string {
 	out := ""
 	for _, l := range labels {
 		v := s.Label(l)

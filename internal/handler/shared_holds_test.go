@@ -15,7 +15,7 @@ import (
 
 	"github.com/git-pkgs/proxy/internal/database"
 	upstreamhttp "github.com/git-pkgs/proxy/internal/httpclient"
-	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/proxy/internal/metrics/prom"
 	registryclient "github.com/git-pkgs/registries/client"
 	"github.com/git-pkgs/registries/fetch"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -154,13 +154,13 @@ func TestFetchLeaseRateLimitedHolderStopsWaiters(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	waits := testutil.ToFloat64(metrics.FetchLeaseWaits.WithLabelValues(metrics.CacheKindArtifact))
+	waits := testutil.ToFloat64(prom.FetchLeaseWaits.WithLabelValues(prom.CacheKindArtifact))
 	resA := make(chan error, 1)
 	go func() { resA <- fetchLimited(context.Background(), a, u) }()
 	<-u.entered
 	resB := make(chan error, 1)
 	go func() { resB <- fetchLimited(context.Background(), b, u) }()
-	waitForLeaseWaits(t, metrics.CacheKindArtifact, waits)
+	waitForLeaseWaits(t, prom.CacheKindArtifact, waits)
 	u.open()
 
 	if err := <-resA; err == nil {

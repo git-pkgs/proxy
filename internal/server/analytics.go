@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/git-pkgs/proxy/internal/database"
-	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/proxy/internal/metrics/prom"
 )
 
 // analyticsTopSources caps how many callers the page lists; the rest are
@@ -226,7 +226,7 @@ func (s *Server) handleAnalytics(w http.ResponseWriter, r *http.Request) {
 
 	// Process-lifetime counters come from the Prometheus registry rather than
 	// the database; a failure here must not take the page down with it.
-	snap, err := metrics.Gather()
+	snap, err := prom.Gather()
 	if err != nil {
 		s.logger.Error("failed to gather runtime metrics", "error", err)
 	} else {

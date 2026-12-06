@@ -5,11 +5,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/proxy/internal/metrics/prom"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-func storageErrorSnapshot(t *testing.T, operation string) *metrics.Snapshot {
+func storageErrorSnapshot(t *testing.T, operation string) *prom.Snapshot {
 	t.Helper()
 	reg := prometheus.NewRegistry()
 	errs := prometheus.NewCounterVec(
@@ -17,7 +17,7 @@ func storageErrorSnapshot(t *testing.T, operation string) *metrics.Snapshot {
 	reg.MustRegister(errs)
 	errs.WithLabelValues(operation).Inc()
 
-	snap, err := metrics.GatherFrom(reg)
+	snap, err := prom.GatherFrom(reg)
 	if err != nil {
 		t.Fatalf("GatherFrom: %v", err)
 	}
@@ -26,7 +26,7 @@ func storageErrorSnapshot(t *testing.T, operation string) *metrics.Snapshot {
 
 func TestRuntimeViewAttachesRecentFailuresWhenEnabled(t *testing.T) {
 	const operation = "test-attach"
-	metrics.RecordStorageError(operation, metrics.FailureDetail{
+	prom.RecordStorageError(operation, prom.FailureDetail{
 		PURL: "pkg:npm/left-pad@1.0.0", Filename: "left-pad-1.0.0.tgz", Path: "npm/left-pad", Err: errors.New("disk full")})
 
 	v := runtimeView(storageErrorSnapshot(t, operation), true)
@@ -46,7 +46,7 @@ func TestRuntimeViewAttachesRecentFailuresWhenEnabled(t *testing.T) {
 
 func TestRuntimeViewOmitsRecentFailuresWhenDisabled(t *testing.T) {
 	const operation = "test-omit"
-	metrics.RecordStorageError(operation, metrics.FailureDetail{PURL: "pkg:npm/left-pad@1.0.0"})
+	prom.RecordStorageError(operation, prom.FailureDetail{PURL: "pkg:npm/left-pad@1.0.0"})
 
 	v := runtimeView(storageErrorSnapshot(t, operation), false)
 
@@ -67,7 +67,7 @@ func TestAnalyticsPageHidesFailureDetailsByDefault(t *testing.T) {
 	if ts.server.cfg.UIFailureDetails {
 		t.Fatal("UIFailureDetails defaults to true; it must default off")
 	}
-	metrics.RecordUpstreamError("npm", "fetch_failed", metrics.FailureDetail{PURL: "pkg:npm/hidden-by-default@1.0.0"})
+	prom.RecordUpstreamError("npm", "fetch_failed", prom.FailureDetail{PURL: "pkg:npm/hidden-by-default@1.0.0"})
 
 	body := ts.getOK(t, "/ui/analytics")
 	if strings.Contains(body, "hidden-by-default") {
@@ -83,7 +83,7 @@ func TestAnalyticsPageShowsFailureDetailsWhenEnabled(t *testing.T) {
 	defer ts.close()
 
 	ts.server.cfg.UIFailureDetails = true
-	metrics.RecordUpstreamError("npm", "fetch_failed", metrics.FailureDetail{
+	prom.RecordUpstreamError("npm", "fetch_failed", prom.FailureDetail{
 		PURL: "pkg:npm/shown-when-enabled@1.0.0",
 		URL:  "https://registry.example.com/shown-when-enabled.tgz?token=secret",
 		Err:  errors.New("upstream returned 503"),

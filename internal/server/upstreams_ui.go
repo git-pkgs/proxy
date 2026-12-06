@@ -9,7 +9,7 @@ import (
 
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/handler"
-	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/proxy/internal/metrics/prom"
 )
 
 // UpstreamsData is the upstreams page: the upstreams each ecosystem's
@@ -65,7 +65,7 @@ func (s *Server) handleUpstreams(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.logger.Error("failed to get ecosystem stats", "error", err)
 	}
-	snap, err := metrics.Gather()
+	snap, err := prom.Gather()
 	if err != nil {
 		s.logger.Error("failed to gather runtime metrics", "error", err)
 	}

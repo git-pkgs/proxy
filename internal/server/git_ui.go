@@ -13,7 +13,7 @@ import (
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/gitcache"
-	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/proxy/internal/metrics/prom"
 	"github.com/git-pkgs/proxy/internal/packageurl"
 )
 
@@ -215,7 +215,7 @@ func (s *Server) gitCacheTotals() (repositories int, size int64) {
 
 // updateGitCacheStats publishes the git cache gauges.
 func (s *Server) updateGitCacheStats() {
-	metrics.UpdateGitCacheStats(s.gitCacheTotals())
+	prom.UpdateGitCacheStats(s.gitCacheTotals())
 }
 
 // gitCacheStats is the git cache for the dashboard and /stats, or nil

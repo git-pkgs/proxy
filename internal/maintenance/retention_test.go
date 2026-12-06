@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/git-pkgs/proxy/internal/database"
-	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/proxy/internal/metrics/prom"
 	"github.com/git-pkgs/proxy/internal/retention"
 	"github.com/git-pkgs/proxy/internal/storage"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -383,7 +383,7 @@ func TestSweepRetentionRetriesWhenQueueingFails(t *testing.T) {
 		t.Fatalf("creating trigger: %v", err)
 	}
 	evicted := func() float64 {
-		return testutil.ToFloat64(metrics.ArtifactsEvicted.WithLabelValues("retention", "npm"))
+		return testutil.ToFloat64(prom.ArtifactsEvicted.WithLabelValues("retention", "npm"))
 	}
 	before := evicted()
 
@@ -421,18 +421,18 @@ func TestEvictionsAreCounted(t *testing.T) {
 	now := time.Now()
 	old := now.Add(-30 * retentionDay)
 
-	retained := testutil.ToFloat64(metrics.ArtifactsEvicted.WithLabelValues("retention", "rubygems"))
+	retained := testutil.ToFloat64(prom.ArtifactsEvicted.WithLabelValues("retention", "rubygems"))
 	seedAgedArtifact(t, db, store, "gem", "gem", "expired", old, old)
 	rules := retention.Rules{Ecosystems: map[string]time.Duration{"gem": retentionDay}}
 	SweepRetention(ctx, db, discardLogger(), retentionRegistry(), rules, now, DefaultRetentionLimits())
-	if got := testutil.ToFloat64(metrics.ArtifactsEvicted.WithLabelValues("retention", "rubygems")) - retained; got != 1 {
+	if got := testutil.ToFloat64(prom.ArtifactsEvicted.WithLabelValues("retention", "rubygems")) - retained; got != 1 {
 		t.Errorf("retention evictions counted = %v, want 1", got)
 	}
 
-	lru := testutil.ToFloat64(metrics.ArtifactsEvicted.WithLabelValues("lru", "npm"))
+	lru := testutil.ToFloat64(prom.ArtifactsEvicted.WithLabelValues("lru", "npm"))
 	seedArtifact(t, ctx, db, store, "big", 500, now)
 	EvictLRU(ctx, db, store, discardLogger(), 100, DefaultEvictionBatch)
-	if got := testutil.ToFloat64(metrics.ArtifactsEvicted.WithLabelValues("lru", "npm")) - lru; got != 1 {
+	if got := testutil.ToFloat64(prom.ArtifactsEvicted.WithLabelValues("lru", "npm")) - lru; got != 1 {
 		t.Errorf("lru evictions counted = %v, want 1", got)
 	}
 }

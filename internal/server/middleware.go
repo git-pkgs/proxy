@@ -11,7 +11,7 @@ import (
 	"github.com/git-pkgs/proxy/internal/accesslog"
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/handler"
-	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/proxy/internal/metrics/prom"
 	"github.com/go-chi/chi/v5/middleware"
 )
 
@@ -85,8 +85,8 @@ func (s *Server) LoggerMiddleware(next http.Handler) http.Handler {
 				"remote_ip", addr)
 
 			if countsAsTraffic(r.URL.Path) {
-				metrics.RecordRequest(ecosystem, rw.status, duration)
-				metrics.RecordResponse(ecosystem, client, rw.bytes)
+				prom.RecordRequest(ecosystem, rw.status, duration)
+				prom.RecordResponse(ecosystem, client, rw.bytes)
 				s.sources.Record(addr, client, rw.bytes)
 			}
 
