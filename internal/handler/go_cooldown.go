@@ -79,8 +79,8 @@ func (h *GoHandler) goTimeKey(module, version string) (versionPURL, packagePURL 
 // upstream can't let a version through.
 func (h *GoHandler) publishTime(ctx context.Context, escapedModule, module, version string) (time.Time, error) {
 	if versionPURL, _, ok := h.goTimeKey(module, version); ok {
-		if ver, err := h.proxy.DB.GetVersionByPURL(versionPURL); err == nil && ver != nil && ver.PublishedAt.Valid {
-			return ver.PublishedAt.Time, nil
+		if published, ok := h.proxy.storedPublishTime(versionPURL); ok {
+			return published, nil
 		}
 	}
 

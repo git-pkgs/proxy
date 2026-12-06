@@ -60,8 +60,8 @@ func (p *Proxy) versionInCooldown(d downloadVersion) (bool, error) {
 	var versionPURL string
 	if d.storedName != "" {
 		versionPURL = canonicalVersionPURL(d.ecosystem, d.storedName, d.version)
-		if ver, err := p.DB.GetVersionByPURL(versionPURL); err == nil && ver != nil && ver.PublishedAt.Valid {
-			return !p.cooldown().IsAllowed(d.ecosystem, policyKey, ver.PublishedAt.Time), nil
+		if published, ok := p.storedPublishTime(versionPURL); ok {
+			return !p.cooldown().IsAllowed(d.ecosystem, policyKey, published), nil
 		}
 	}
 

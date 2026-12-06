@@ -1040,8 +1040,8 @@ func (h *NPMHandler) versionInCooldown(packageName, version string, metadata fun
 	_, routed := h.routes.match(packageName)
 	versionPURL := canonicalVersionPURL("npm", packageName, version)
 	if !routed {
-		if ver, err := h.proxy.DB.GetVersionByPURL(versionPURL); err == nil && ver != nil && ver.PublishedAt.Valid {
-			return !h.proxy.cooldown().IsAllowed("npm", canonicalPackagePURL("npm", packageName), ver.PublishedAt.Time), nil
+		if published, ok := h.proxy.storedPublishTime(versionPURL); ok {
+			return !h.proxy.cooldown().IsAllowed("npm", canonicalPackagePURL("npm", packageName), published), nil
 		}
 	}
 

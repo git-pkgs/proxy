@@ -377,11 +377,11 @@ func (h *ComposerHandler) serveCachedRelease(w http.ResponseWriter, r *http.Requ
 		return false
 	}
 	if h.proxy.Cooldown != nil && h.proxy.Cooldown.Enabled() {
-		ver, err := h.proxy.DB.GetVersionByPURL(canonicalVersionPURL("composer", packageName, version))
-		if err != nil || ver == nil || !ver.PublishedAt.Valid {
+		published, ok := h.proxy.storedPublishTime(canonicalVersionPURL("composer", packageName, version))
+		if !ok {
 			return false
 		}
-		if !h.proxy.cooldown().IsAllowed("composer", canonicalPackagePURL("composer", packageName), ver.PublishedAt.Time) {
+		if !h.proxy.cooldown().IsAllowed("composer", canonicalPackagePURL("composer", packageName), published) {
 			h.proxy.Logger.Info("cooldown: withholding composer archive",
 				"package", packageName, "version", version)
 			http.Error(w, "version not found", http.StatusNotFound)

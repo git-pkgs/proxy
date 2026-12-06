@@ -1306,21 +1306,52 @@ func TestRecordWithheldVersionNewest(t *testing.T) {
 	})
 }
 
-// AdvanceVersionPublishedAt only moves a stored time forward, and creates
-// the row when there is none.
+// AdvanceVersionPublishedAt only moves a stored time forward, creates the
+// row when there is none, and returns the time stored afterwards.
 func TestAdvanceVersionPublishedAt(t *testing.T) {
 	runWithBothDatabases(t, func(t *testing.T, db *DB) {
 		const pkgPURL = "pkg:pypi/ruff"
 		first := time.Date(2026, 11, 1, 8, 0, 0, 0, time.UTC)
 		later := first.Add(time.Hour)
-		for _, at := range []time.Time{first, later, first} {
-			if err := db.AdvanceVersionPublishedAt(pkgPURL+"@2.0.0", pkgPURL, at); err != nil {
-				t.Fatalf("AdvanceVersionPublishedAt: %v", err)
+		for i, step := range []struct{ at, want time.Time }{{first, first}, {later, later}, {first, later}} {
+			got, err := db.AdvanceVersionPublishedAt(pkgPURL+"@2.0.0", pkgPURL, step.at)
+			if err != nil {
+				t.Fatalf("AdvanceVersionPublishedAt #%d: %v", i, err)
+			}
+			if !got.Equal(step.want) {
+				t.Errorf("AdvanceVersionPublishedAt #%d(%v) = %v, want %v", i, step.at, got, step.want)
 			}
 		}
 		ver, err := db.GetVersionByPURL(pkgPURL + "@2.0.0")
 		if err != nil || ver == nil || !ver.PublishedAt.Valid || !ver.PublishedAt.Time.Equal(later) {
 			t.Errorf("version = %+v, %v; want published %v", ver, err, later)
+		}
+	})
+}
+
+// VersionPublishedAt reports a stored publish time, and none for a version
+// without a row or with a row but no time.
+func TestVersionPublishedAt(t *testing.T) {
+	runWithBothDatabases(t, func(t *testing.T, db *DB) {
+		const pkgPURL = "pkg:npm/leftpad"
+		stored := time.Date(2026, 11, 1, 8, 0, 0, 0, time.UTC)
+		if err := db.SetVersionPublishedAt(pkgPURL+"@1.0.0", pkgPURL, stored); err != nil {
+			t.Fatalf("SetVersionPublishedAt: %v", err)
+		}
+		if err := db.UpsertPackage(&Package{PURL: pkgPURL, Ecosystem: "npm", Name: "leftpad"}); err != nil {
+			t.Fatalf("UpsertPackage: %v", err)
+		}
+		if err := db.UpsertVersion(&Version{PURL: pkgPURL + "@2.0.0", PackagePURL: pkgPURL}); err != nil {
+			t.Fatalf("UpsertVersion: %v", err)
+		}
+
+		if got, ok, err := db.VersionPublishedAt(pkgPURL + "@1.0.0"); err != nil || !ok || !got.Equal(stored) {
+			t.Errorf("VersionPublishedAt(1.0.0) = %v, %v, %v; want %v, true", got, ok, err, stored)
+		}
+		for _, version := range []string{"2.0.0", "3.0.0"} {
+			if got, ok, err := db.VersionPublishedAt(pkgPURL + "@" + version); err != nil || ok {
+				t.Errorf("VersionPublishedAt(%s) = %v, %v, %v; want none", version, got, ok, err)
+			}
 		}
 	})
 }
