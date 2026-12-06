@@ -114,9 +114,9 @@ jobs:
           GOOS: wasip1
           GOARCH: wasm
         run: |
-          deps=$(go list -deps ./internal/handler ./internal/mirror)
+          deps=$(go list -deps ./internal/handler ./internal/mirror ./internal/maintenance)
           if grep prometheus <<<"$deps"; then
-            echo "::error::internal/handler or internal/mirror depends on the Prometheus packages above. Record through internal/metrics instead."
+            echo "::error::internal/handler, internal/mirror or internal/maintenance depends on the Prometheus packages above. Record through internal/metrics instead."
             exit 1
           fi
 
