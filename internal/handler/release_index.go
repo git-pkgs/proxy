@@ -84,9 +84,9 @@ func (p *Proxy) proxyListedIndex(w http.ResponseWriter, r *http.Request, upstrea
 // releaseLineMax bounds a line of a Release file.
 const releaseLineMax = 1 << 20
 
-// debianReleaseSHA256 returns the sha256 an APT Release or InRelease file
+// DebianReleaseSHA256 returns the sha256 an APT Release or InRelease file
 // lists for rel, a path relative to the release file's directory, or "".
-func debianReleaseSHA256(release []byte, rel string) string {
+func DebianReleaseSHA256(release []byte, rel string) string {
 	inSection := false
 	scanner := bufio.NewScanner(bytes.NewReader(release))
 	scanner.Buffer(nil, releaseLineMax)
@@ -106,10 +106,10 @@ func debianReleaseSHA256(release []byte, rel string) string {
 	return ""
 }
 
-// repomdSHA256 returns the sha256 an RPM repomd.xml lists for href, a path
+// RepomdSHA256 returns the sha256 an RPM repomd.xml lists for href, a path
 // relative to the repository root, or "" when it lists none or another
 // checksum type.
-func repomdSHA256(repomd []byte, href string) string {
+func RepomdSHA256(repomd []byte, href string) string {
 	var doc struct {
 		Data []struct {
 			Checksum struct {

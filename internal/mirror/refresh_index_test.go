@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -17,8 +19,9 @@ import (
 // indexServer serves repository index documents that a test can change.
 type indexServer struct {
 	*httptest.Server
-	mu   sync.Mutex
-	docs map[string][]byte
+	mu       sync.Mutex
+	docs     map[string][]byte
+	requests []string
 }
 
 func newIndexServer(t *testing.T) *indexServer {
@@ -27,9 +30,16 @@ func newIndexServer(t *testing.T) *indexServer {
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		body, ok := s.docs[r.URL.Path]
+		etag := fmt.Sprintf("\"%x\"", sha256.Sum256(body))
+		s.requests = append(s.requests, r.URL.Path+" "+r.Header.Get("If-None-Match"))
 		s.mu.Unlock()
 		if !ok {
 			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("ETag", etag)
+		if r.Header.Get("If-None-Match") == etag {
+			w.WriteHeader(http.StatusNotModified)
 			return
 		}
 		_, _ = w.Write(body)
@@ -325,4 +335,46 @@ func TestRefreshIndexWithoutRecordedURLDoesNothing(t *testing.T) {
 	if progress := refreshOnce(t, m); progress.Completed != 0 || progress.Failed != 0 || len(fetcher.fetched()) != 0 {
 		t.Errorf("progress = %+v, fetched %v; want nothing", progress, fetcher.fetched())
 	}
+}
+
+func TestRefreshUsesCachedDebianIndexes(t *testing.T) {
+	m, _, idx := setupIndexRefresh(t)
+	m.proxy.MetadataTTL = time.Hour
+	const release = "/debian/dists/stable/InRelease"
+	const packages = "/debian/dists/stable/main/binary-amd64/Packages.gz"
+	index := gzipped(t, "Package: curl\nFilename: pool/main/c/curl/curl_1.0-1_amd64.deb\n\n")
+	doc := []byte(fmt.Sprintf("Suite: stable\nSHA256:\n %x %d main/binary-amd64/Packages.gz\n", sha256.Sum256(index), len(index)))
+	idx.set(release, doc)
+	idx.set(packages, index)
+	const pool = "pool/main/c/curl/curl_1.0-1_amd64.deb"
+	clientFetchesCurl(t, m, "debian", idx.URL+release, "deb", "1.0-1", pool, idx.URL+"/debian/"+pool)
+	key := "key:" + idx.URL + packages
+	if _, _, err := m.proxy.FetchOrCacheMetadata(t.Context(), "debian", key, idx.URL+packages, "*/*"); err != nil {
+		t.Fatal(err)
+	}
+	refresh := func(want []string) {
+		t.Helper()
+		idx.mu.Lock()
+		idx.requests = nil
+		idx.mu.Unlock()
+		p := refreshOnce(t, m)
+		if p.Completed != 0 || p.Failed != 0 {
+			t.Fatalf("refresh = %+v", p)
+		}
+		idx.mu.Lock()
+		defer idx.mu.Unlock()
+		if !slices.Equal(idx.requests, want) {
+			t.Errorf("upstream requests %v, want %v", idx.requests, want)
+		}
+	}
+	conditional := fmt.Sprintf("%s \"%x\"", release, sha256.Sum256(doc))
+	refresh([]string{conditional})
+	entry, err := m.db.GetMetadataCache("debian", key)
+	if err != nil || entry == nil {
+		t.Fatalf("cached index = %v, %v", entry, err)
+	}
+	if _, _, err := m.proxy.Storage.Store(t.Context(), entry.StoragePath, bytes.NewReader(gzipped(t, "Package: other\n"))); err != nil {
+		t.Fatal(err)
+	}
+	refresh([]string{conditional, packages + " "})
 }
