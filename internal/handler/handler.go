@@ -251,9 +251,11 @@ type Proxy struct {
 	// NPMFullMetadata requests full npm packuments from upstream even when
 	// cooldown is disabled, so served metadata carries publish times.
 	NPMFullMetadata bool
-	DirectServe     bool
-	DirectServeTTL  time.Duration
-	HTTPClient      *http.Client
+	// ProbeArtifactHeaders enables upstream HEAD when the fetcher has no body size limit.
+	ProbeArtifactHeaders bool
+	DirectServe          bool
+	DirectServeTTL       time.Duration
+	HTTPClient           *http.Client
 
 	// RateLimits is the gate under the upstream clients. Artifact fetches
 	// check it before calling Fetcher, so held hosts never reach its breaker.

@@ -337,6 +337,7 @@ func (s *Server) serve(listener net.Listener) error {
 	proxy.HostedComposerVendors = s.cfg.Hosted.ComposerVendors
 	proxy.NPMFullMetadata = s.cfg.Upstream.NPMFullMetadata
 	proxy.GradleMaxUploadSize = s.cfg.ParseGradleBuildCacheMaxUploadSize()
+	proxy.ProbeArtifactHeaders = s.cfg.ParseArtifactMaxSize() == 0
 	proxy.DirectServe = s.cfg.Storage.DirectServe
 	proxy.DirectServeTTL = s.cfg.ParseDirectServeTTL()
 	proxy.StreamArtifacts = !s.cfg.Storage.CacheArtifacts
