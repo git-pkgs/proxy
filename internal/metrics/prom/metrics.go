@@ -417,9 +417,7 @@ func RecordResponse(ecosystem, client string, bytes int64) {
 	ClientResponseBytes.WithLabelValues(client).Add(float64(bytes))
 }
 
-// Values of the kind label on proxy_cache_hits_total and
-// proxy_cache_misses_total. Artifacts and metadata are separate caches with
-// very different costs, so a hit on one says nothing about the other.
+// Values of the kind label on proxy_cache_hits_total and proxy_cache_misses_total.
 const (
 	CacheKindArtifact = metrics.CacheKindArtifact
 	CacheKindMetadata = metrics.CacheKindMetadata

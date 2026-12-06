@@ -14,10 +14,7 @@ import (
 // labels, so this caps the whole store.
 const recentFailuresPerSeries = 20
 
-// FailureDetail is what a failure counter's call site knows beyond the
-// counter's labels. None of it becomes a metric label. Package names and URLs
-// are unbounded, so they are kept in a small in-memory store for
-// /ui/analytics instead.
+// FailureDetail is kept in the recent-failures store for /ui/analytics, never as a label.
 type FailureDetail = metrics.FailureDetail
 
 // Failure is one recorded failure, with credentials already stripped from the
