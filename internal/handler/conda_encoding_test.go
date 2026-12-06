@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -311,5 +312,43 @@ func TestCondaRepodataCooldownAbortsTruncatedStream(t *testing.T) {
 	}
 	if _, err := io.ReadAll(resp.Body); err == nil {
 		t.Fatal("read a truncated repodata response without an error")
+	}
+}
+
+func TestCondaStreamsLargeCachedIndexForCooldown(t *testing.T) {
+	for _, file := range []string{"repodata.json", "repodata.json.zst"} {
+		t.Run(file, func(t *testing.T) {
+			var calls atomic.Int32
+			packed := gzipPayload(t, largeRepodata(20))
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if file == "repodata.json" {
+					w.Header().Set("Content-Encoding", "gzip")
+				}
+				_, _ = w.Write(packed)
+			}))
+			defer s.Close()
+			p, _, _, _ := setupTestProxy(t)
+			p.CacheMetadata = true
+			p.MetadataTTL = time.Hour
+			p.MetadataMaxSize = 10
+			h := NewCondaHandlerWithUpstream(p, "http://proxy", s.URL).Routes()
+			for i := range 3 {
+				if i == 1 && file == "repodata.json" {
+					p.Cooldown = &cooldown.Config{Default: "3d"}
+				}
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/conda-forge/linux-64/"+file, nil))
+				if w.Code != http.StatusOK {
+					t.Fatalf("response %d: %s", w.Code, w.Body.String())
+				}
+				if file == "repodata.json" && i > 0 && !json.Valid(w.Body.Bytes()) {
+					t.Fatal("invalid filtered JSON")
+				}
+			}
+			if calls.Load() != 1 {
+				t.Errorf("registry requests = %d, want 1", calls.Load())
+			}
+		})
 	}
 }

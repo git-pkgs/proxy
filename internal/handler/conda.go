@@ -87,6 +87,8 @@ func (h *CondaHandler) Routes() http.Handler {
 	// Channel index (repodata)
 	mux.HandleFunc("GET /{channel}/{arch}/repodata.json", h.handleRepodata)
 	mux.HandleFunc("GET /{channel}/{arch}/repodata.json.bz2", h.handleRepodataVariant)
+	mux.HandleFunc("GET /{channel}/{arch}/repodata.json.zst", h.handleRepodataVariant)
+	mux.HandleFunc("GET /{channel}/{arch}/current_repodata.json.zst", h.handleRepodataVariant)
 	mux.HandleFunc("GET /{channel}/{arch}/current_repodata.json", h.handleRepodata)
 	mux.HandleFunc("GET /{channel}/{arch}/repodata_from_packages.json", h.handleRepodata)
 
@@ -202,15 +204,7 @@ func refuseUnfilteredRepodata(w http.ResponseWriter) {
 	http.Error(w, "only repodata.json is served while cooldown is enabled", http.StatusNotFound)
 }
 
-// handleRepodata proxies repodata.json, applying cooldown filtering when enabled.
-//
-// With cache_metadata the document is read through the metadata cache, as
-// without cooldown, so within metadata_ttl it is filtered from storage
-// without asking upstream, and after it revalidated with its ETag. A stored
-// copy is streamed through the filter rather than read into memory; a
-// document just fetched is held compressed, as the metadata cache holds every
-// document it fetches. The decompressed document, hundreds of MB for
-// conda-forge, is never held whole.
+// handleRepodata filters the compressed index directly from storage when cached.
 func (h *CondaHandler) handleRepodata(w http.ResponseWriter, r *http.Request) {
 	if !h.cooldownEnabled() {
 		h.proxyCached(w, r)
@@ -226,36 +220,72 @@ func (h *CondaHandler) handleRepodata(w http.ResponseWriter, r *http.Request) {
 
 	cacheKey := h.metadataCacheKey(r.URL.Path)
 	now := time.Now()
-	if entry := p.freshMetadataEntry("conda", cacheKey); entry != nil {
-		if body, err := p.openMetadataEntry(r.Context(), "conda", cacheKey, entry); err == nil {
-			defer func() { _ = body.Close() }()
-			p.recordStreamedMetadataHit("conda", entry)
-			digest := entry.ContentDigest.String
-			if !h.repodataNotModified(w, r, cacheKey, digest, now) {
-				h.writeFilteredRepodata(w, upstreamURL, cacheKey, digest, body, entry.ContentEncoding.String, now)
-			}
-			return
-		}
-	}
-
-	// The same key and encoding as proxyCached, so with and without cooldown
-	// the proxy keeps one copy of the document.
-	res := p.lookupMetadata(r.Context(), "conda", cacheKey, upstreamURL, "*/*", "gzip", nil)
-	if errors.Is(res.err, ErrMetadataTooLarge) {
-		// Too large to cache even compressed: stream it as without the cache.
-		p.Logger.Warn("conda repodata exceeds the metadata size limit, streaming it uncached", "url", upstreamURL)
+	res := h.repodata(r.Context(), cacheKey, upstreamURL, false)
+	if streamRepodataDirectly(res.err) {
 		h.streamRepodata(w, r, upstreamURL)
 		return
 	}
-	if res.err != nil {
-		p.writeMetadataFetchError(w, res.err)
+	body, encoding, err := h.openRepodata(r.Context(), cacheKey, upstreamURL, &res)
+	if err != nil {
+		p.writeMetadataFetchError(w, err)
 		return
 	}
+	defer func() { _ = body.Close() }()
 	markStale(w, res.stale)
-	if h.repodataNotModified(w, r, cacheKey, res.digest, now) {
-		return
+	if !h.repodataNotModified(w, r, cacheKey, res.digest, now) {
+		h.writeFilteredRepodata(w, upstreamURL, cacheKey, res.digest, body, encoding, now)
 	}
-	h.writeFilteredRepodata(w, upstreamURL, cacheKey, res.digest, bytes.NewReader(res.body), res.contentEncoding, now)
+}
+
+func streamRepodataDirectly(err error) bool {
+	return errors.Is(err, errMetadataNotStored) || errors.Is(err, ErrMetadataTooLarge)
+}
+
+func (h *CondaHandler) repodata(ctx context.Context, key, url string, refresh bool) metadataResult {
+	p := h.proxy
+	if !p.CacheMetadata || p.DB == nil || p.Storage == nil {
+		return metadataResult{err: errMetadataNotStored}
+	}
+	if p.MetadataTTL <= 0 {
+		if refresh {
+			return p.refetchLacking(ctx, "conda", key, url, "*/*", "gzip", nil)
+		}
+		return p.lookupMetadata(ctx, "conda", key, url, "*/*", "gzip", nil)
+	}
+	var res metadataResult
+	if refresh {
+		entry, _ := p.DB.GetMetadataCache("conda", key)
+		res = p.fetchStoredMetadata(ctx, "conda", key, url, "*/*", "gzip", nil, entry)
+		if res.stale {
+			res.err = res.upstreamErr
+		}
+	} else {
+		res = p.storedMetadata(ctx, "conda", key, url, "*/*", "gzip", nil, "")
+	}
+	if res.entry != nil {
+		res.digest = res.entry.ContentDigest.String
+	}
+	return res
+}
+
+func (h *CondaHandler) openRepodata(ctx context.Context, key, url string, res *metadataResult) (io.ReadCloser, string, error) {
+	if res.err != nil {
+		return nil, "", res.err
+	}
+	if res.entry == nil {
+		return io.NopCloser(bytes.NewReader(res.body)), res.contentEncoding, nil
+	}
+	p := h.proxy
+	body, err := p.openMetadataEntry(ctx, "conda", key, res.entry)
+	if err != nil {
+		*res = p.storedMetadata(ctx, "conda", key, url, "*/*", "gzip", nil, res.entry.ContentDigest.String)
+		if res.err != nil {
+			return nil, "", res.err
+		}
+		res.digest = res.entry.ContentDigest.String
+		body, err = p.openMetadataEntry(ctx, "conda", key, res.entry)
+	}
+	return body, res.entry.ContentEncoding.String, err
 }
 
 // streamRepodata filters repodata.json as it streams from upstream, without
@@ -455,19 +485,20 @@ func (h *CondaHandler) publishTime(r *http.Request, channel, arch, filename stri
 	// that hangs up doesn't fail the others.
 	ctx := context.WithoutCancel(r.Context())
 	build := func(res metadataResult) (map[string]time.Time, error) {
-		if errors.Is(res.err, ErrMetadataTooLarge) {
+		if streamRepodataDirectly(res.err) {
 			return h.streamRepodataIndex(ctx, upstreamURL)
 		}
-		if res.err != nil {
-			return nil, res.err
+		body, encoding, err := h.openRepodata(ctx, cacheKey, upstreamURL, &res)
+		if err != nil {
+			return nil, err
 		}
-		return h.indexRepodata(res.body, res.contentEncoding)
+		defer func() { _ = body.Close() }()
+		return indexRepodata(body, encoding)
 	}
 	index, err := listingPublishIndex(h.proxy, "conda\x00"+cacheKey, func() metadataResult {
-		return h.proxy.lookupMetadata(ctx, "conda", cacheKey, upstreamURL, "*/*", "gzip", nil)
+		return h.repodata(ctx, cacheKey, upstreamURL, false)
 	}, func() metadataResult {
-		// For repodata past metadata_max_size, build streams it again.
-		return h.proxy.refetchLacking(ctx, "conda", cacheKey, upstreamURL, "*/*", "gzip", nil)
+		return h.repodata(ctx, cacheKey, upstreamURL, true)
 	}, build, func(index map[string]time.Time) bool {
 		_, listed := index[filename]
 		return listed
@@ -480,8 +511,7 @@ func (h *CondaHandler) publishTime(r *http.Request, channel, arch, filename stri
 }
 
 // indexRepodata indexes a cached repodata.json body.
-func (h *CondaHandler) indexRepodata(body []byte, encoding string) (map[string]time.Time, error) {
-	var reader io.Reader = bytes.NewReader(body)
+func indexRepodata(reader io.Reader, encoding string) (map[string]time.Time, error) {
 	if strings.EqualFold(strings.TrimSpace(encoding), "gzip") {
 		decoded, err := gzip.NewReader(reader)
 		if err != nil {
@@ -507,16 +537,7 @@ func (h *CondaHandler) streamRepodataIndex(ctx context.Context, upstreamURL stri
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("repodata returned %d", resp.StatusCode)
 	}
-	var reader io.Reader = resp.Body
-	if strings.EqualFold(strings.TrimSpace(resp.Header.Get(headerContentEncoding)), "gzip") {
-		decoded, err := gzip.NewReader(resp.Body)
-		if err != nil {
-			return nil, err
-		}
-		defer func() { _ = decoded.Close() }()
-		reader = decoded
-	}
-	return readRepodataIndex(reader)
+	return indexRepodata(resp.Body, resp.Header.Get(headerContentEncoding))
 }
 
 // readRepodataIndex maps each package file in a repodata.json to its
