@@ -3,6 +3,7 @@ package maintenance
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"io"
 	"log/slog"
 	"slices"
@@ -195,5 +196,29 @@ func TestBackfillMetadataAccessDrainsInBatches(t *testing.T) {
 	}
 	if left != 0 {
 		t.Errorf("%d rows left without an access time", left)
+	}
+}
+
+// A batch of zero or less must not loop until the context ends: the backfill
+// falls back to the default batch.
+func TestBackfillMetadataAccessNonPositiveBatchUsesDefault(t *testing.T) {
+	for _, batch := range []int{0, -1} {
+		t.Run(fmt.Sprint(batch), func(t *testing.T) {
+			db, _ := setupEvictionTest(t)
+			query := db.Rebind(`INSERT INTO metadata_cache (ecosystem, name, storage_path, size, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`)
+			if _, err := db.Exec(query, "npm", "a", "_metadata/npm/a/metadata", 1, time.Now(), time.Now()); err != nil {
+				t.Fatalf("inserting: %v", err)
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			rows, err := BackfillMetadataAccess(ctx, db, batch)
+			if ctx.Err() != nil {
+				t.Fatal("backfill ran until the context ended")
+			}
+			if err != nil || rows != 1 {
+				t.Errorf("BackfillMetadataAccess = %d, %v; want 1 row", rows, err)
+			}
+		})
 	}
 }
