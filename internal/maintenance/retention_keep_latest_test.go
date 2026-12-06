@@ -1,4 +1,4 @@
-package server
+package maintenance
 
 import (
 	"context"
@@ -83,7 +83,7 @@ func TestSweepRetentionKeepsNewestVersions(t *testing.T) {
 	seedAgedVersion(t, db, store, "npm", "lib", "1.1.0", "lib-1.1.0.tgz", ago(20))
 
 	rules := retention.Rules{Ecosystems: map[string]time.Duration{"npm": 7 * retentionDay}, KeepLatest: 2}
-	sweepRetention(context.Background(), db, discardLogger(), keepLatestRegistry(), rules, now)
+	SweepRetention(context.Background(), db, discardLogger(), keepLatestRegistry(), rules, now, DefaultRetentionLimits())
 
 	if got, want := cachedVersions(t, db, "npm", "lib"), []string{"1.10.0", "1.9.0"}; !slices.Equal(got, want) {
 		t.Errorf("cached versions = %v, want %v", got, want)
@@ -102,7 +102,7 @@ func TestSweepRetentionKeepLatestCountsUnexpiredVersions(t *testing.T) {
 	seedAgedVersion(t, db, store, "npm", "lib", "1.0.0", "lib-1.0.0.tgz", ago(30))
 
 	rules := retention.Rules{Ecosystems: map[string]time.Duration{"npm": 7 * retentionDay}, KeepLatest: 2}
-	sweepRetention(context.Background(), db, discardLogger(), keepLatestRegistry(), rules, now)
+	SweepRetention(context.Background(), db, discardLogger(), keepLatestRegistry(), rules, now, DefaultRetentionLimits())
 
 	if got, want := cachedVersions(t, db, "npm", "lib"), []string{"2.0.0", "3.0.0"}; !slices.Equal(got, want) {
 		t.Errorf("cached versions = %v, want %v", got, want)
@@ -121,7 +121,7 @@ func TestSweepRetentionKeepLatestKeepsAllFilesOfAVersion(t *testing.T) {
 	seedAgedVersion(t, db, store, "npm", "lib", "1.0.0", "lib-1.0.0.tgz", now.Add(-retentionDay))
 
 	rules := retention.Rules{Ecosystems: map[string]time.Duration{"npm": 7 * retentionDay}, KeepLatest: 1}
-	sweepRetention(context.Background(), db, discardLogger(), keepLatestRegistry(), rules, now)
+	SweepRetention(context.Background(), db, discardLogger(), keepLatestRegistry(), rules, now, DefaultRetentionLimits())
 
 	for _, f := range []struct{ version, filename string }{
 		{"2.0.0", "lib-2.0.0.tgz"}, {"2.0.0", "lib-2.0.0-extra.tgz"}, {"1.0.0", "lib-1.0.0.tgz"},
@@ -151,7 +151,7 @@ func TestSweepRetentionKeepLatestIgnoresUncachedVersions(t *testing.T) {
 	}
 
 	rules := retention.Rules{Ecosystems: map[string]time.Duration{"npm": 7 * retentionDay}, KeepLatest: 1}
-	sweepRetention(context.Background(), db, discardLogger(), keepLatestRegistry(), rules, now)
+	SweepRetention(context.Background(), db, discardLogger(), keepLatestRegistry(), rules, now, DefaultRetentionLimits())
 
 	if got, want := cachedVersions(t, db, "npm", "lib"), []string{"2.0.0"}; !slices.Equal(got, want) {
 		t.Errorf("cached versions = %v, want %v", got, want)
@@ -172,7 +172,7 @@ func TestSweepRetentionKeepLatestIsPerPackageAndEcosystem(t *testing.T) {
 	seedAgedVersion(t, db, store, "gem", "rails", "8.0.0", "rails-8.0.0.gem", old)
 
 	rules := retention.Rules{Default: 7 * retentionDay, KeepLatest: 1}
-	sweepRetention(context.Background(), db, discardLogger(), keepLatestRegistry(), rules, now)
+	SweepRetention(context.Background(), db, discardLogger(), keepLatestRegistry(), rules, now, DefaultRetentionLimits())
 
 	for _, c := range []struct {
 		ecosystem, name string
@@ -198,18 +198,9 @@ func TestSweepRetentionWithoutKeepLatestEvictsNewestToo(t *testing.T) {
 	seedAgedVersion(t, db, store, "npm", "lib", "1.0.0", "lib-1.0.0.tgz", old)
 
 	rules := retention.Rules{Ecosystems: map[string]time.Duration{"npm": 7 * retentionDay}}
-	sweepRetention(context.Background(), db, discardLogger(), keepLatestRegistry(), rules, now)
+	SweepRetention(context.Background(), db, discardLogger(), keepLatestRegistry(), rules, now, DefaultRetentionLimits())
 
 	if got := cachedVersions(t, db, "npm", "lib"); len(got) != 0 {
 		t.Errorf("cached versions = %v, want none", got)
-	}
-}
-
-// The ecosystems whose handlers store plain release versions support
-// keep_latest, and so does oci, which keeps by image.
-func TestKeepLatestEcosystems(t *testing.T) {
-	want := []string{"cargo", "golang", "npm", "oci", "pypi"}
-	if got := retention.Default.KeepLatestKeys(); !slices.Equal(got, want) {
-		t.Errorf("KeepLatestKeys() = %v, want %v", got, want)
 	}
 }

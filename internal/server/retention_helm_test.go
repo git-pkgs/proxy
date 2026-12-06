@@ -16,6 +16,7 @@ import (
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/handler"
+	"github.com/git-pkgs/proxy/internal/maintenance"
 	"github.com/git-pkgs/proxy/internal/retention"
 	"github.com/git-pkgs/registries/fetch"
 )
@@ -148,14 +149,14 @@ func TestHelmRetentionEvictsAndRefetches(t *testing.T) {
 
 	rules := retention.Rules{Ecosystems: map[string]time.Duration{"helm": retentionDay}}
 	now := time.Now()
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
 	if !helmArtifact(t, db, "stable", helmNginxChart).StoragePath.Valid {
 		t.Fatal("chart used today was evicted")
 	}
 
 	old := now.Add(-2 * retentionDay)
 	helmBackdate(t, db, helmNginxChart, old, old)
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
 	if helmArtifact(t, db, "stable", helmNginxChart).StoragePath.Valid {
 		t.Fatal("chart unused for two days kept under a one-day rule")
 	}
@@ -166,7 +167,7 @@ func TestHelmRetentionEvictsAndRefetches(t *testing.T) {
 	}
 	art := helmArtifact(t, db, "stable", helmNginxChart)
 	helmBackdate(t, db, helmNginxChart, art.FetchedAt.Time, now.Add(-30*retentionDay))
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 	if !helmArtifact(t, db, "stable", helmNginxChart).StoragePath.Valid {
 		t.Error("refetched chart evicted again by the next sweep")
 	}
@@ -195,7 +196,7 @@ func TestHelmRetentionEcosystemRuleAndDefault(t *testing.T) {
 		old := time.Now().Add(-30 * retentionDay)
 		helmBackdate(t, db, helmNginxChart, old, old)
 		helmBackdate(t, db, helmRedisChart, old, old)
-		sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+		maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 
 		if helmArtifact(t, db, "stable", helmNginxChart).StoragePath.Valid {
 			t.Errorf("with %+v: nginx chart kept", rules)

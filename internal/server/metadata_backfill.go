@@ -2,37 +2,31 @@ package server
 
 import (
 	"context"
-	"log/slog"
 	"time"
 
-	"github.com/git-pkgs/proxy/internal/database"
+	"github.com/git-pkgs/proxy/internal/maintenance"
 )
 
-// metadataBackfillBatch bounds each backfill transaction, so other writers
-// get the database in between.
-const metadataBackfillBatch = 1000
+// metadataBackfillRetry is how long a failed backfill waits before it goes on.
+const metadataBackfillRetry = time.Minute
 
-// backfillMetadataAccess gives metadata rows cached before last_accessed_at
-// existed their write time, batch by batch. It is resumable: a restart picks
-// up whatever rows are still empty.
-func backfillMetadataAccess(ctx context.Context, db *database.DB, logger *slog.Logger, batch int) {
+// backfillMetadataAccess runs the metadata backfill at startup until no row
+// is left, going on after metadataBackfillRetry when it fails.
+func (s *Server) backfillMetadataAccess(ctx context.Context) {
 	total := 0
 	for ctx.Err() == nil {
-		n, err := db.BackfillMetadataLastAccessed(batch)
-		if err != nil {
-			logger.Warn("metadata backfill failed, retrying", "error", err)
-			select {
-			case <-ctx.Done():
-			case <-time.After(time.Minute):
-			}
-			continue
-		}
+		n, err := maintenance.BackfillMetadataAccess(ctx, s.db, maintenance.DefaultMetadataBackfillBatch)
 		total += n
-		if n < batch {
+		if err == nil {
 			break
+		}
+		s.logger.Warn("metadata backfill failed, retrying", "error", err)
+		select {
+		case <-ctx.Done():
+		case <-time.After(metadataBackfillRetry):
 		}
 	}
 	if total > 0 {
-		logger.Info("metadata backfill: completed", "rows", total)
+		s.logger.Info("metadata backfill: completed", "rows", total)
 	}
 }

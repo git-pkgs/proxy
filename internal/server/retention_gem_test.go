@@ -13,6 +13,7 @@ import (
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/handler"
+	"github.com/git-pkgs/proxy/internal/maintenance"
 	"github.com/git-pkgs/proxy/internal/retention"
 	"github.com/git-pkgs/registries/fetch"
 )
@@ -111,14 +112,14 @@ func TestGemRetentionEvictsAndRefetches(t *testing.T) {
 
 	rules := retention.Rules{Ecosystems: map[string]time.Duration{"gem": retentionDay}}
 	now := time.Now()
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
 	if !gemArtifact(t, db, gem).StoragePath.Valid {
 		t.Fatal("gem used today was evicted")
 	}
 
 	old := now.Add(-2 * retentionDay)
 	gemBackdate(t, db, gem, old, old)
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
 	if gemArtifact(t, db, gem).StoragePath.Valid {
 		t.Fatal("gem unused for two days kept under a one-day rule")
 	}
@@ -129,7 +130,7 @@ func TestGemRetentionEvictsAndRefetches(t *testing.T) {
 	}
 	art := gemArtifact(t, db, gem)
 	gemBackdate(t, db, gem, art.FetchedAt.Time, now.Add(-30*retentionDay))
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 	if !gemArtifact(t, db, gem).StoragePath.Valid {
 		t.Error("refetched gem evicted again by the next sweep")
 	}
@@ -178,7 +179,7 @@ func TestGemRetentionPackageRules(t *testing.T) {
 		if err != nil {
 			t.Fatalf("RetentionRules(%s): %v", tt.key, err)
 		}
-		sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+		maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 
 		if got := gemArtifact(t, db, redcloth).StoragePath.Valid; got != tt.keepRedCloth {
 			t.Errorf("with %s: RedCloth cached = %v, want %v", tt.key, got, tt.keepRedCloth)
@@ -219,7 +220,7 @@ func TestGemRetentionCoversRubygemsSpelling(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RetentionRules: %v", err)
 	}
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 
 	if gemArtifact(t, db, rack).StoragePath.Valid {
 		t.Error("rack under a rubygems record kept past the gem rule")

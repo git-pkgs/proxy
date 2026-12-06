@@ -14,6 +14,7 @@ import (
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/handler"
+	"github.com/git-pkgs/proxy/internal/maintenance"
 	"github.com/git-pkgs/proxy/internal/mirror"
 	"github.com/git-pkgs/proxy/internal/retention"
 	"github.com/git-pkgs/registries/fetch"
@@ -128,14 +129,14 @@ func TestGolangRetentionEvictsAndRefetches(t *testing.T) {
 
 	rules := retention.Rules{Ecosystems: map[string]time.Duration{"golang": retentionDay}}
 	now := time.Now()
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
 	if !golangArtifact(t, db, zip).StoragePath.Valid {
 		t.Fatal("zip used today was evicted")
 	}
 
 	old := now.Add(-2 * retentionDay)
 	golangBackdate(t, db, zip, old, old)
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now)
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, now, maintenance.DefaultRetentionLimits())
 	if golangArtifact(t, db, zip).StoragePath.Valid {
 		t.Fatal("zip unused for two days kept under a one-day rule")
 	}
@@ -146,7 +147,7 @@ func TestGolangRetentionEvictsAndRefetches(t *testing.T) {
 	}
 	art := golangArtifact(t, db, zip)
 	golangBackdate(t, db, zip, art.FetchedAt.Time, now.Add(-30*retentionDay))
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 	if !golangArtifact(t, db, zip).StoragePath.Valid {
 		t.Error("refetched zip evicted again by the next sweep")
 	}
@@ -207,7 +208,7 @@ func TestGolangRetentionPackageRules(t *testing.T) {
 		if err != nil {
 			t.Fatalf("RetentionRules(%v): %v", keys, err)
 		}
-		sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+		maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 
 		if !golangArtifact(t, db, toml).StoragePath.Valid {
 			t.Errorf("toml evicted despite its never-evict rule %v", keys)
@@ -266,7 +267,7 @@ func TestGolangRetentionCoversMirroredModules(t *testing.T) {
 		t.Fatalf("backdating %s: %v", zip, err)
 	}
 	rules := retention.Rules{Ecosystems: map[string]time.Duration{"golang": retentionDay}}
-	sweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now())
+	maintenance.SweepRetention(context.Background(), db, discardLogger(), retention.Default, rules, time.Now(), maintenance.DefaultRetentionLimits())
 	if golangArtifact(t, db, zip).StoragePath.Valid {
 		t.Error("never-served mirrored module kept past the golang rule")
 	}
