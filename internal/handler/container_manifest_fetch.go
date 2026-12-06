@@ -84,6 +84,10 @@ type failingReader struct{ err error }
 func (f failingReader) Read([]byte) (int, error) { return 0, f.err }
 
 func (c *capturedResponse) write(p *Proxy, w http.ResponseWriter, r *http.Request) {
+	c.writeWithHeaders(p, w, r, copyContainerManifestHeaders)
+}
+
+func (c *capturedResponse) writeWithHeaders(p *Proxy, w http.ResponseWriter, r *http.Request, headers func(http.Header, http.Header)) {
 	var body io.Reader = bytes.NewReader(c.body)
 	if c.readErr != nil {
 		body = io.MultiReader(body, failingReader{c.readErr})
@@ -94,7 +98,7 @@ func (c *capturedResponse) write(p *Proxy, w http.ResponseWriter, r *http.Reques
 		Trailer:    c.trailer.Clone(),
 		Body:       io.NopCloser(body),
 	}
-	p.relayResponse(w, r, resp, copyContainerManifestHeaders)
+	p.relayResponse(w, r, resp, headers)
 }
 
 // coalescedManifest runs the upstream part of a manifest request once for
