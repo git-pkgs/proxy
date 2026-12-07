@@ -15,8 +15,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -24,6 +26,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -335,7 +338,7 @@ func (b *Blob) Store(ctx context.Context, path string, r io.Reader) (int64, stri
 		BufferSize:     uploadBufferSize,
 		MaxConcurrency: uploadConcurrency,
 	}
-	w, err := b.bucket.NewWriter(writeCtx, path, opts)
+	w, err := b.newWriter(writeCtx, path, opts)
 	if err != nil {
 		return 0, "", fmt.Errorf("creating writer: %w", err)
 	}
@@ -357,6 +360,39 @@ func (b *Blob) Store(ctx context.Context, path string, r io.Reader) (int64, stri
 
 	hash := hex.EncodeToString(h.Sum(nil))
 	return size, hash, nil
+}
+
+// newWriterAttempts bounds how often newWriter retries a writer whose
+// directory a concurrent Delete removed.
+const newWriterAttempts = 3
+
+// newWriter opens a writer for path. On a file:// bucket, fileblob creates
+// the object's directories and then its temporary file in them, and a Delete
+// clearing the empty directories above another object can remove one of
+// them in between. The temporary file keeps them from then on, so opening
+// again succeeds unless that keeps happening. The writer opens the file
+// eagerly there, so that this happens here rather than on the first write,
+// once the reader can no longer be replayed; fileblob stores no content type
+// anyway.
+func (b *Blob) newWriter(ctx context.Context, path string, opts *blob.WriterOptions) (*blob.Writer, error) {
+	if b.fileRoot == "" {
+		return b.bucket.NewWriter(ctx, path, opts)
+	}
+	eager := *opts
+	eager.DisableContentTypeDetection = true
+	for attempt := 1; ; attempt++ {
+		w, err := b.bucket.NewWriter(ctx, path, &eager)
+		if err == nil || attempt == newWriterAttempts || !dirVanished(err) {
+			return w, err
+		}
+	}
+}
+
+// dirVanished reports whether creating a directory or file failed because a
+// directory on its path was removed meanwhile. Linux reports ENOENT. Darwin
+// reports EINVAL when mkdir runs in a directory being removed.
+func dirVanished(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.EINVAL)
 }
 
 func (b *Blob) Open(ctx context.Context, path string) (io.ReadCloser, error) {
@@ -395,20 +431,32 @@ func (b *Blob) Exists(ctx context.Context, path string) (bool, error) {
 }
 
 // Delete removes the object at path. On a file:// bucket it also removes the
-// object's fetch directory once empty, since fileblob leaves directories
-// behind. Any other directory, such as a version directory another fetch may
-// be creating its own directory in, is left alone.
+// directories above the object that it leaves empty, up to the bucket root,
+// since fileblob leaves directories behind. Without that every evicted
+// package would keep its package and version directories for good. A fetch
+// creating its directory in one of them concurrently can lose it, and Store
+// retries for that.
 func (b *Blob) Delete(ctx context.Context, path string) error {
 	err := b.bucket.Delete(ctx, path)
 	if err != nil && !isNotExist(err) {
 		return fmt.Errorf("deleting object: %w", err)
 	}
 	if p := b.localPath(path); p != "" {
-		if dir := filepath.Dir(p); dir != b.fileRoot && storage.IsFetchDir(filepath.Base(dir)) {
-			_ = os.Remove(dir) // fails, harmlessly, while the directory holds anything
-		}
+		b.removeEmptyParents(filepath.Dir(p))
 	}
 	return nil
+}
+
+// removeEmptyParents removes dir and then each directory above it while
+// they are empty, stopping below fileRoot. os.Remove fails, harmlessly, on a
+// directory that holds anything, which ends the walk.
+func (b *Blob) removeEmptyParents(dir string) {
+	for dir != b.fileRoot && strings.HasPrefix(dir, b.fileRoot+string(filepath.Separator)) {
+		if os.Remove(dir) != nil {
+			return
+		}
+		dir = filepath.Dir(dir)
+	}
 }
 
 func (b *Blob) SignedURL(ctx context.Context, path string, expiry time.Duration) (string, error) {

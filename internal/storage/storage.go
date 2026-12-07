@@ -94,17 +94,3 @@ func NewFetchID() string {
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
 }
-
-// IsFetchDir reports whether a directory name has the shape of a fetch id.
-// Only one fetch ever writes into such a directory.
-func IsFetchDir(name string) bool {
-	if len(name) != 2*fetchIDBytes {
-		return false
-	}
-	for _, c := range name {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
-}
