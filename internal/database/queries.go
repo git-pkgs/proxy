@@ -225,10 +225,30 @@ func (db *DB) SetVersionPublishedAt(versionPURL, packagePURL string, publishedAt
 	return nil
 }
 
+// VersionPublishedAt returns the publish time stored for a version, and false
+// when there is none: the proxy has no row for the version, or one without a
+// time.
+func (db *DB) VersionPublishedAt(versionPURL string) (time.Time, bool, error) {
+	var published sql.NullTime
+	err := db.Get(&published, db.Rebind(`SELECT published_at FROM versions WHERE purl = ?`), versionPURL)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, false, nil
+	}
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("reading version publish time: %w", err)
+	}
+	if !published.Valid {
+		return time.Time{}, false, nil
+	}
+	return published.Time, true, nil
+}
+
 // AdvanceVersionPublishedAt is SetVersionPublishedAt for a time that only
 // moves forward, such as a PyPI release's newest upload: an earlier time,
-// read from an older document, leaves the stored one.
-func (db *DB) AdvanceVersionPublishedAt(versionPURL, packagePURL string, publishedAt time.Time) error {
+// read from an older document, leaves the stored one. It returns the time
+// stored afterwards, which is later than publishedAt when another request
+// already recorded a newer document's.
+func (db *DB) AdvanceVersionPublishedAt(versionPURL, packagePURL string, publishedAt time.Time) (time.Time, error) {
 	now := time.Now()
 	_, err := db.Exec(db.Rebind(`
 		INSERT INTO versions (purl, package_purl, published_at, created_at, updated_at)
@@ -239,9 +259,16 @@ func (db *DB) AdvanceVersionPublishedAt(versionPURL, packagePURL string, publish
 		WHERE versions.published_at IS NULL OR versions.published_at < excluded.published_at
 	`), versionPURL, packagePURL, publishedAt.UTC(), now, now)
 	if err != nil {
-		return fmt.Errorf("advancing version publish time: %w", err)
+		return time.Time{}, fmt.Errorf("advancing version publish time: %w", err)
 	}
-	return nil
+	stored, ok, err := db.VersionPublishedAt(versionPURL)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if ok && stored.After(publishedAt) {
+		return stored, nil
+	}
+	return publishedAt, nil
 }
 
 // RecordWithheldVersion records a version a cooldown filter held back: its

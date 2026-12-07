@@ -104,8 +104,8 @@ func (h *MavenHandler) publishTime(ctx context.Context, source mavenSource, arti
 	}
 	versionPURL, packagePURL, store := h.mavenTimeKey(source, group, artifact, version)
 	if store {
-		if ver, err := h.proxy.DB.GetVersionByPURL(versionPURL); err == nil && ver != nil && ver.PublishedAt.Valid {
-			return ver.PublishedAt.Time, nil
+		if published, ok := h.proxy.storedPublishTime(versionPURL); ok {
+			return published, nil
 		}
 	}
 
@@ -146,7 +146,7 @@ func (h *MavenHandler) cooldownFromDownload(ctx context.Context, source mavenSou
 	if !store {
 		return ctx, false
 	}
-	if ver, err := h.proxy.DB.GetVersionByPURL(versionPURL); err == nil && ver != nil && ver.PublishedAt.Valid {
+	if _, ok := h.proxy.storedPublishTime(versionPURL); ok {
 		return ctx, false
 	}
 	return WithUpstreamLastModified(ctx, func(published time.Time) {

@@ -53,9 +53,9 @@ func (h *ChefHandler) cooldownOptions(ctx context.Context, name string) chef.Coo
 // let a version through.
 func (h *ChefHandler) publishTime(ctx context.Context, name, version string) (time.Time, error) {
 	versionPURL, packagePURL := h.timeKey(name, version)
-	if h.proxy.DB != nil && versionPURL != "" {
-		if ver, err := h.proxy.DB.GetVersionByPURL(versionPURL); err == nil && ver != nil && ver.PublishedAt.Valid {
-			return ver.PublishedAt.Time, nil
+	if versionPURL != "" {
+		if published, ok := h.proxy.storedPublishTime(versionPURL); ok {
+			return published, nil
 		}
 	}
 	res := h.proxy.fetchMetadataDocument(ctx, chefEcosystem, h.cacheKey("cookbooks/"+name+"/versions/"+version),

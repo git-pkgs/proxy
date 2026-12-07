@@ -35,10 +35,8 @@ func (h *SwiftHandler) publishTime(ctx context.Context, scope, name, version str
 	if err != nil {
 		return time.Time{}, nil
 	}
-	if h.proxy.DB != nil {
-		if ver, err := h.proxy.DB.GetVersionByPURL(key.versionPURL); err == nil && ver != nil && ver.PublishedAt.Valid {
-			return ver.PublishedAt.Time, nil
-		}
+	if published, ok := h.proxy.storedPublishTime(key.versionPURL); ok {
+		return published, nil
 	}
 	body, _, err := h.proxy.FetchOrCacheMetadata(
 		ctx, "swift", swiftReleaseCacheKey(scope, name, version), h.buildUpstreamURL(scope, name, version, "", ""), swiftAcceptJSON,

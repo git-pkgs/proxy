@@ -586,16 +586,13 @@ func (h *PyPIHandler) storeUploadTime(name, version string, publishedAt time.Tim
 	if err != nil {
 		return publishedAt
 	}
-	if err := h.proxy.DB.AdvanceVersionPublishedAt(versionPURL, packagePURL, publishedAt); err != nil {
+	stored, err := h.proxy.DB.AdvanceVersionPublishedAt(versionPURL, packagePURL, publishedAt)
+	if err != nil {
 		h.proxy.Logger.Warn("cooldown: could not store pypi upload time",
 			"package", name, "version", version, "error", err)
 		return publishedAt
 	}
-	if ver, err := h.proxy.DB.GetVersionByPURL(versionPURL); err == nil && ver != nil &&
-		ver.PublishedAt.Valid && ver.PublishedAt.Time.After(publishedAt) {
-		return ver.PublishedAt.Time
-	}
-	return publishedAt
+	return stored
 }
 
 // storedCooldown answers the cooldown check for a download from the upload
@@ -614,11 +611,11 @@ func (h *PyPIHandler) storedCooldown(r *http.Request, name, version, filename st
 	if err != nil {
 		return false, false
 	}
-	ver, err := h.proxy.DB.GetVersionByPURL(versionPURL)
-	if err != nil || ver == nil || !ver.PublishedAt.Valid {
+	published, ok := h.proxy.storedPublishTime(versionPURL)
+	if !ok {
 		return false, false
 	}
-	if !h.proxy.cooldown().IsAllowed("pypi", packagePURL, ver.PublishedAt.Time) {
+	if !h.proxy.cooldown().IsAllowed("pypi", packagePURL, published) {
 		return true, true
 	}
 	cached, err := h.proxy.HasCachedArtifact(r.Context(), "pypi", name, version, filename)
