@@ -78,6 +78,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/git-pkgs/proxy/internal/protocol"
+
 	"github.com/git-pkgs/archives"
 	shared "github.com/git-pkgs/enrichment"
 	swaggerdoc "github.com/git-pkgs/proxy/docs/swagger"
@@ -497,185 +499,17 @@ func (s *Server) serve(listener net.Listener) error {
 // URL, and returns the Git handler, or nil without a Git cache. It adds a
 // middleware to r, so it must be called before r has routes.
 func (s *Server) mountProtocolHandlers(r chi.Router, proxy *handler.Proxy) *handler.GitHandler {
-	r.Use(decodeDoubleEscapedPath)
+	r.Use(protocol.DecodeDoubleEscapedPath)
 	return s.mountProtocolHandlersAt(r, proxy, s.cfg.BaseURL)
 }
 
 func (s *Server) mountProtocolHandlersAt(r chi.Router, proxy *handler.Proxy, baseURL string) *handler.GitHandler {
-	npmHandler := handler.NewNPMHandler(proxy, baseURL, s.cfg.Upstream.NPM).
-		WithPackageRoutes(s.cfg.Upstream.NPMRoutes)
-	cargoHandler := handler.NewCargoHandler(
-		proxy,
-		baseURL,
-		s.cfg.Upstream.Cargo,
-		s.cfg.Upstream.CargoDownload,
-	)
-	gemHandler := handler.NewGemHandlerWithUpstream(proxy, baseURL, s.cfg.Upstream.Gem)
-	goHandler := handler.NewGoHandlerWithUpstream(proxy, baseURL, s.cfg.Upstream.Go)
-	goHandler.SetSumDBs(s.cfg.Upstream.GoSumDBs, s.cfg.Upstream.GoSumDBsOffline)
-	goHandler.SetVulnDB(s.cfg.Upstream.GoVulnDB)
-	hexHandler := handler.NewHexHandlerWithUpstreams(
-		proxy,
-		baseURL,
-		s.cfg.Upstream.Hex,
-		s.cfg.Upstream.HexAPI,
-	)
-	pubHandler := handler.NewPubHandlerWithUpstream(proxy, baseURL, s.cfg.Upstream.Pub)
-	pypiHandler := handler.NewPyPIHandlerWithUpstreams(
-		proxy,
-		baseURL,
-		s.cfg.Upstream.PyPI,
-		s.cfg.Upstream.PyPIDownload,
-	)
-	mavenHandler := handler.NewMavenHandler(
-		proxy,
-		baseURL,
-		s.cfg.Upstream.Maven,
-		s.cfg.Upstream.GradlePluginPortal,
-	).WithRepositories(s.cfg.Upstream.MavenRepositories)
-	gradleHandler := handler.NewGradleBuildCacheHandler(proxy)
-	nugetHandler := handler.NewNuGetHandlerWithUpstreams(
-		proxy,
-		baseURL,
-		s.cfg.Upstream.NuGet,
-		s.cfg.Upstream.NuGetSearch,
-	)
-	composerHandler := handler.NewComposerHandlerWithUpstreams(
-		proxy,
-		baseURL,
-		s.cfg.Upstream.Composer,
-		s.cfg.Upstream.ComposerRepository,
-	).WithPackageRoutes(s.cfg.Upstream.ComposerRoutes)
-	conanHandler := handler.NewConanHandlerWithUpstream(proxy, baseURL, s.cfg.Upstream.Conan)
-	chefHandler := handler.NewChefHandler(proxy, baseURL, s.cfg.Upstream.Chef)
-	condaHandler := handler.NewCondaHandlerWithUpstream(proxy, baseURL, s.cfg.Upstream.Conda)
-	cranHandler := handler.NewCRANHandlerWithUpstream(proxy, baseURL, s.cfg.Upstream.CRAN)
-	juliaHandler := handler.NewJuliaHandlerWithUpstream(proxy, s.cfg.Upstream.Julia)
-	swiftHandler := handler.NewSwiftHandler(proxy, baseURL, s.cfg.Upstream.Swift)
-	homebrewHandler := handler.NewHomebrewHandler(proxy, s.cfg.Upstream.HomebrewAPI)
-	containerHandler := s.newContainerHandlerAt(proxy, baseURL)
-	helmHandler := handler.NewHelmHandlerWithOCIRegistries(
-		proxy, baseURL, s.cfg.Upstream.Helm, s.cfg.Upstream.OCIDefault, s.cfg.Upstream.OCI)
-	apkHandler := handler.NewAPKHandler(proxy, baseURL, s.cfg.Upstream.APK).
-		WithSnapshots(s.cfg.ParseAPKSnapshots())
-	archHandler := handler.NewArchHandler(proxy, baseURL, s.cfg.Upstream.Arch)
-	freebsdHandler := handler.NewFreeBSDHandler(proxy, baseURL, s.cfg.Upstream.FreeBSD)
-	terraformHandler := handler.NewTerraformHandler(proxy, s.cfg.Upstream.Terraform)
-	debianHandler := handler.NewDebianHandler(
-		proxy,
-		baseURL,
-		s.cfg.Upstream.Debian,
-		s.cfg.Upstream.DebianRepositories,
-	)
-	rpmHandler := handler.NewRPMHandlerWithUpstream(proxy, baseURL, s.cfg.Upstream.RPM)
-	genericHandler := handler.NewGenericHandler(proxy, s.cfg.Upstream.Generic, s.cfg.Upstream.GenericArtifacts).
-		WithPaths(s.cfg.Upstream.GenericPaths)
-
-	// The generic handler forwards the escaped path, so an escaped '?', '#'
-	// or ';' stays escaped upstream; it refuses what it can't forward itself.
-	r.With(sandboxUpstreamContent, rejectDotSegments).
-		Mount("/generic", http.StripPrefix("/generic", genericHandler.Routes()))
-	r = r.With(sandboxUpstreamContent, rejectQueryInPath, rejectDoubleEscapedPath, rejectDotSegments)
-	s.mountEcosystems(r, map[string]http.Handler{
-		"npm":       npmHandler.Routes(),
-		"cargo":     cargoHandler.Routes(),
-		"gem":       gemHandler.Routes(),
-		"golang":    goHandler.Routes(),
-		"hex":       hexHandler.Routes(),
-		"pub":       pubHandler.Routes(),
-		"pypi":      pypiHandler.Routes(),
-		"maven":     mavenHandler.Routes(),
-		"gradle":    gradleHandler.Routes(),
-		"nuget":     nugetHandler.Routes(),
-		"composer":  composerHandler.Routes(),
-		"conan":     conanHandler.Routes(),
-		"chef":      chefHandler.Routes(),
-		"conda":     condaHandler.Routes(),
-		"cran":      cranHandler.Routes(),
-		"julia":     juliaHandler.Routes(),
-		"swift":     swiftHandler.Routes(),
-		"homebrew":  homebrewHandler.Routes(),
-		"oci":       containerHandler.Routes(),
-		"helm":      helmHandler.Routes(),
-		"alpine":    apkHandler.Routes(),
-		"arch":      archHandler.Routes(),
-		"freebsd":   freebsdHandler.Routes(),
-		"terraform": terraformHandler.Routes(),
-		"deb":       debianHandler.Routes(),
-		"rpm":       rpmHandler.Routes(),
-	})
-	if s.git == nil {
-		return nil
+	var git *handler.GitHandler
+	if s.git != nil {
+		git = handler.NewGitHandler(proxy, s.git, s.cfg.Upstream).WithBaseURL(baseURL)
 	}
-	gitHandler := handler.NewGitHandler(proxy, s.git, s.cfg.Upstream).WithBaseURL(baseURL)
-	r.Mount("/git", http.StripPrefix("/git", gitHandler.Routes()))
-	terraformHandler.WithGit(gitHandler)
-	return gitHandler
-}
-
-// ecosystemMount is where an ecosystem's handler is mounted, by the key
-// disabled_ecosystems turns it off with.
-type ecosystemMount struct {
-	key    string
-	prefix string
-}
-
-// ecosystemMounts are the ecosystem routes, in mount order.
-var ecosystemMounts = []ecosystemMount{
-	{"npm", "/npm"},
-	{"cargo", "/cargo"},
-	{"gem", "/gem"},
-	{"golang", "/go"},
-	{"hex", "/hex"},
-	{"pub", "/pub"},
-	{"pypi", "/pypi"},
-	{"maven", "/maven"},
-	{"gradle", "/gradle"},
-	{"nuget", "/nuget"},
-	{"composer", "/composer"},
-	{"conan", "/conan"},
-	{"chef", "/chef"},
-	{"conda", "/conda"},
-	{"cran", "/cran"},
-	{"julia", "/julia"},
-	{"swift", "/swift"},
-	{"homebrew", "/homebrew"},
-	{"oci", "/v2"},
-	{"helm", "/helm"},
-	{"alpine", "/apk"},
-	{"arch", "/arch"},
-	{"freebsd", "/freebsd"},
-	{"terraform", "/terraform"},
-	{"deb", "/debian"},
-	{"rpm", "/rpm"},
-}
-
-// mountEcosystems mounts each of ecosystemMounts with its handler from
-// handlers, or for an ecosystem disabled_ecosystems turns off, a handler
-// that answers 404 without reaching its upstream.
-func (s *Server) mountEcosystems(r chi.Router, handlers map[string]http.Handler) {
-	if len(handlers) != len(ecosystemMounts) {
-		panic(fmt.Sprintf("%d ecosystem handlers for %d routes", len(handlers), len(ecosystemMounts)))
-	}
-	for _, mount := range ecosystemMounts {
-		h, ok := handlers[mount.key]
-		if !ok {
-			panic("no handler for ecosystem route " + mount.key)
-		}
-		if s.cfg.EcosystemDisabled(mount.key) {
-			r.Mount(mount.prefix, ecosystemTurnedOff(mount.key))
-			continue
-		}
-		r.Mount(mount.prefix, http.StripPrefix(mount.prefix, h))
-	}
-}
-
-// ecosystemTurnedOff answers every request with 404, so clients treat the
-// ecosystem as absent rather than failing.
-func ecosystemTurnedOff(key string) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, key+" is turned off on this proxy", http.StatusNotFound)
-	})
+	protocol.Mount(r, proxy, s.cfg, baseURL, git)
+	return git
 }
 
 // configureScanning builds the scanner group from cfg and wires it into
@@ -761,19 +595,7 @@ func NewMirrorGit(cfg *config.Config, proxy *handler.Proxy, logger *slog.Logger)
 // newContainerHandler builds the OCI handler with the configured default
 // registry, named upstreams, mirrored registries and Homebrew routes.
 func (s *Server) newContainerHandler(proxy *handler.Proxy) *handler.ContainerHandler {
-	return s.newContainerHandlerAt(proxy, s.cfg.BaseURL)
-}
-
-func (s *Server) newContainerHandlerAt(proxy *handler.Proxy, baseURL string) *handler.ContainerHandler {
-	containerHandler := handler.NewContainerHandlerWithRegistry(
-		proxy,
-		baseURL,
-		s.cfg.Upstream.OCIDefault,
-		s.cfg.Upstream.OCI,
-	)
-	containerHandler.SetMirroredRegistries(s.cfg.Upstream.OCIMirrors)
-	handler.RegisterHomebrewArtifacts(containerHandler, s.cfg.Upstream.HomebrewArtifact)
-	return containerHandler
+	return protocol.Container(proxy, s.cfg, s.cfg.BaseURL)
 }
 
 // configureMetadata applies the metadata cache settings to proxy.

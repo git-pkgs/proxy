@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/git-pkgs/proxy/internal/protocol"
+
 	"github.com/git-pkgs/proxy/internal/accesslog"
 	"github.com/git-pkgs/proxy/internal/metrics/prom"
 	"github.com/go-chi/chi/v5/middleware"
@@ -252,8 +254,8 @@ func TestRequestEcosystem(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.path, func(t *testing.T) {
-			if got := requestEcosystem(tt.path); got != tt.want {
-				t.Errorf("requestEcosystem(%q) = %q, want %q", tt.path, got, tt.want)
+			if got := protocol.Ecosystem(tt.path); got != tt.want {
+				t.Errorf("protocol.Ecosystem(%q) = %q, want %q", tt.path, got, tt.want)
 			}
 		})
 	}
@@ -344,14 +346,14 @@ func TestRequestEcosystemCoversEveryMountedRoute(t *testing.T) {
 		"/helm/x": "helm", "/homebrew/x": "homebrew", "/generic/x": "generic", "/git/x": "git", "/terraform/x": "terraform",
 	}
 	for path, want := range mounts {
-		if got := requestEcosystem(path); got != want {
-			t.Errorf("requestEcosystem(%q) = %q, want %q", path, got, want)
+		if got := protocol.Ecosystem(path); got != want {
+			t.Errorf("protocol.Ecosystem(%q) = %q, want %q", path, got, want)
 		}
 	}
 
 	for _, path := range []string{"/ui/", "/health", "/metrics", "/stats", "/"} {
-		if got := requestEcosystem(path); got != "other" {
-			t.Errorf("requestEcosystem(%q) = %q, want %q", path, got, "other")
+		if got := protocol.Ecosystem(path); got != "other" {
+			t.Errorf("protocol.Ecosystem(%q) = %q, want %q", path, got, "other")
 		}
 	}
 }
