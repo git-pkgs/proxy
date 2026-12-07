@@ -188,3 +188,28 @@ func TestMetadataSnapshots_ConcurrentPostgres(t *testing.T) {
 		t.Error("a change back to an earlier digest was not recorded")
 	}
 }
+
+// TestDeleteReplacedSnapshotsChecksEachSnapshot passes the id of a snapshot
+// that is the only one of its document, as an id read before another prune
+// deleted its snapshot and SQLite gave the id to a new one would be.
+func TestDeleteReplacedSnapshotsChecksEachSnapshot(t *testing.T) {
+	runWithBothDatabases(t, func(t *testing.T, db *DB) {
+		now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+		addSnapshot(t, db, "other", "sha256:x", now.AddDate(0, 0, -200))
+		var id int64
+		if err := db.Get(&id, `SELECT id FROM metadata_snapshots`); err != nil {
+			t.Fatal(err)
+		}
+
+		deleted, err := db.deleteReplacedSnapshots([]int64{id}, "alpine", now.AddDate(0, 0, -30))
+		if err != nil || deleted != 0 {
+			t.Errorf("deleteReplacedSnapshots = %d, %v, want 0, nil", deleted, err)
+		}
+		if got := snapshotDigestAt(t, db, "other", now); got != "sha256:x" {
+			t.Errorf("only snapshot of other = %q, want sha256:x", got)
+		}
+		if got := queuedPaths(t, db); len(got) != 0 {
+			t.Errorf("queued %v, want nothing", got)
+		}
+	})
+}

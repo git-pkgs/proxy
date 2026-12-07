@@ -505,3 +505,115 @@ func TestRecordCachedArtifactNeverReplacesAPush(t *testing.T) {
 		}
 	})
 }
+
+// TestRefusedRecordWritesNoPackageOrVersion starts from a pushed artifact
+// whose package and version have no records, which UpsertArtifact allows. A
+// fetch or push the artifact refuses must not create them.
+func TestRefusedRecordWritesNoPackageOrVersion(t *testing.T) {
+	runWithBothDatabases(t, func(t *testing.T, db *DB) {
+		pkg := &Package{PURL: "pkg:npm/orphan", Ecosystem: "npm", Name: "orphan"}
+		v := &Version{PURL: "pkg:npm/orphan@1.0.0", PackagePURL: pkg.PURL, Integrity: sql.NullString{String: "sha512-refused", Valid: true}}
+		artifact := func(path, source string) *Artifact {
+			return &Artifact{VersionPURL: v.PURL, Filename: "orphan-1.0.0.tgz", UpstreamURL: "https://example.com/orphan-1.0.0.tgz",
+				StoragePath: sql.NullString{String: path, Valid: true}, Source: source}
+		}
+		if err := db.UpsertArtifact(artifact("pushed.tgz", SourceLocal)); err != nil {
+			t.Fatalf("UpsertArtifact: %v", err)
+		}
+
+		if err := db.RecordCachedArtifact(pkg, v, artifact("fetched.tgz", "")); !errors.Is(err, ErrLocalArtifactExists) {
+			t.Errorf("RecordCachedArtifact = %v, want ErrLocalArtifactExists", err)
+		}
+		for _, oneFilePerVersion := range []bool{false, true} {
+			if err := db.RecordLocalArtifact(pkg, v, oneFilePerVersion, artifact("pushed-again.tgz", "")); !errors.Is(err, ErrLocalArtifactExists) {
+				t.Errorf("RecordLocalArtifact(oneFilePerVersion=%v) = %v, want ErrLocalArtifactExists", oneFilePerVersion, err)
+			}
+		}
+
+		var packages, versions int
+		if err := db.Get(&packages, db.Rebind(`SELECT COUNT(*) FROM packages WHERE purl = ?`), pkg.PURL); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Get(&versions, db.Rebind(`SELECT COUNT(*) FROM versions WHERE purl = ?`), v.PURL); err != nil {
+			t.Fatal(err)
+		}
+		if packages != 0 || versions != 0 {
+			t.Errorf("refused records left %d packages and %d versions, want none", packages, versions)
+		}
+		if got := queuedPaths(t, db); len(got) != 0 {
+			t.Errorf("refused records queued %v, want nothing", got)
+		}
+	})
+}
+
+// TestPushCommittedByAnUnlockedWriterIsKept pushes an artifact from a
+// transaction that skips the version lock, as a writer without it would, and
+// commits it while a second push waits on its rows. The second push must be
+// refused and leave the first one's record and integrity alone.
+func TestPushCommittedByAnUnlockedWriterIsKept(t *testing.T) {
+	runWithBothDatabases(t, func(t *testing.T, db *DB) {
+		if db.dialect != DialectPostgres {
+			t.Skip("needs two open write transactions")
+		}
+		for _, oneFilePerVersion := range []bool{false, true} {
+			t.Run(fmt.Sprintf("oneFilePerVersion=%v", oneFilePerVersion), func(t *testing.T) {
+				checkUnlockedPushIsKept(t, db, oneFilePerVersion)
+			})
+		}
+	})
+}
+
+func checkUnlockedPushIsKept(t *testing.T, db *DB, oneFilePerVersion bool) {
+	t.Helper()
+	name := fmt.Sprintf("unlocked-%v", oneFilePerVersion)
+	pkg := &Package{PURL: "pkg:npm/" + name, Ecosystem: "npm", Name: name}
+	v := &Version{PURL: pkg.PURL + "@1.0.0", PackagePURL: pkg.PURL, Integrity: sql.NullString{String: "sha512-second", Valid: true}}
+	if err := db.UpsertPackage(pkg); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertVersion(&Version{PURL: v.PURL, PackagePURL: pkg.PURL}); err != nil {
+		t.Fatal(err)
+	}
+
+	tx, err := db.Beginx()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	// The second push waits on the version row when it replaces the
+	// integrity, and on the artifact row otherwise.
+	first := "sha512-first"
+	if !oneFilePerVersion {
+		first = ""
+	} else if _, err := tx.Exec(`UPDATE versions SET integrity = $1 WHERE purl = $2`, first, v.PURL); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(`INSERT INTO artifacts (version_purl, filename, upstream_url, storage_path, source, created_at, updated_at)
+		VALUES ($1, $2, '', 'first.tgz', 'local', $3, $3)`, v.PURL, name+".tgz", time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+
+	second := make(chan error, 1)
+	go func() {
+		second <- db.RecordLocalArtifact(pkg, v, oneFilePerVersion, &Artifact{VersionPURL: v.PURL, Filename: name + ".tgz",
+			StoragePath: sql.NullString{String: "second.tgz", Valid: true}})
+	}()
+	time.Sleep(300 * time.Millisecond)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-second; !errors.Is(err, ErrLocalArtifactExists) {
+		t.Errorf("second push = %v, want ErrLocalArtifactExists", err)
+	}
+
+	var path, integrity string
+	if err := db.Get(&path, `SELECT storage_path FROM artifacts WHERE version_purl = $1`, v.PURL); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Get(&integrity, `SELECT COALESCE(integrity, '') FROM versions WHERE purl = $1`, v.PURL); err != nil {
+		t.Fatal(err)
+	}
+	if path != "first.tgz" || integrity != first {
+		t.Errorf("record = %s with integrity %q, want first.tgz with %q", path, integrity, first)
+	}
+}
