@@ -60,6 +60,7 @@
 package config
 
 import (
+	"cmp"
 	_ "embed"
 	"encoding/base64"
 	"encoding/json"
@@ -847,6 +848,13 @@ type UpstreamConfig struct {
 	// Example: {"grails": "https://repo.grails.org/grails/restricted"}.
 	MavenRepositories map[string]string `json:"maven_repositories" yaml:"maven_repositories"`
 
+	// MavenRoutes maps groupId prefixes to a name in MavenRepositories, or
+	// "deny". A group under a prefix is served by that repository alone,
+	// whichever repository URL asked, and never falls back; "deny"
+	// answers 404. The longest prefix wins.
+	// Example: {"com.example": "internal", "com.example.legacy": "deny"}.
+	MavenRoutes map[string]string `json:"maven_routes" yaml:"maven_routes"`
+
 	// GradlePluginPortal is the upstream Gradle Plugin Portal Maven URL.
 	// Used to resolve Gradle plugin marker artifacts.
 	// Default: https://plugins.gradle.org/m2
@@ -1125,6 +1133,9 @@ func (u *UpstreamConfig) Validate() error {
 			return err
 		}
 	}
+	if err := u.validateMavenRoutes(); err != nil {
+		return err
+	}
 	if err := validateNamedUpstreams("upstream.debian_repositories", u.DebianRepositories); err != nil {
 		return err
 	}
@@ -1354,6 +1365,112 @@ func validateMavenRepositoryName(name string) error {
 			"in the default repository; use a name such as \"%s-repo\"", name, name, name)
 	}
 	return nil
+}
+
+// mavenRouteDeny is the upstream.maven_routes target that refuses a group.
+const mavenRouteDeny = "deny"
+
+// mavenRoutePattern is a groupId prefix: dot-separated segments.
+var mavenRoutePattern = regexp.MustCompile(`^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$`)
+
+// validateMavenRoutes checks that each route is a groupId prefix mapped to
+// "deny" or a named repository, and that no repository name hides a
+// routed group: /maven/acme/ and /maven/acme.tools.x/ are repositories,
+// never under route acme.tools.
+func (u *UpstreamConfig) validateMavenRoutes() error {
+	if len(u.MavenRoutes) == 0 {
+		return nil
+	}
+	if err := u.validateMavenUpstreamNesting(); err != nil {
+		return err
+	}
+	if _, ok := u.MavenRepositories[mavenRouteDeny]; ok {
+		return fmt.Errorf("invalid upstream.maven_repositories name %q: reserved by upstream.maven_routes", mavenRouteDeny)
+	}
+	for prefix, target := range u.MavenRoutes {
+		if !mavenRoutePattern.MatchString(prefix) {
+			return fmt.Errorf("invalid upstream.maven_routes prefix %q: use a groupId prefix such as \"com.example\"", prefix)
+		}
+		if _, ok := u.MavenRepositories[target]; !ok && target != mavenRouteDeny {
+			return fmt.Errorf("invalid upstream.maven_routes.%s: %q is not in upstream.maven_repositories or \"deny\"", prefix, target)
+		}
+		for name := range u.MavenRepositories {
+			// The handler splits on '.' and drops empty segments:
+			// repository com..example is read as com.example.
+			segments := strings.Join(strings.FieldsFunc(name, func(r rune) bool { return r == '.' }), ".")
+			if segmentPrefix(segments, prefix) || segmentPrefix(prefix, segments) {
+				return fmt.Errorf("invalid upstream.maven_routes prefix %q: upstream.maven_repositories name %q hides it", prefix, name)
+			}
+		}
+	}
+	return nil
+}
+
+// validateMavenUpstreamNesting refuses a Maven upstream that lies under
+// another: through https://nexus/repository, /maven/releases/com/example/...
+// fetches .../repository/releases/com/example/... without matching the
+// route for com.example.
+func (u *UpstreamConfig) validateMavenUpstreamNesting() error {
+	// Empty means the default, as in the handler.
+	defaults := Default().Upstream
+	upstreams := map[string]string{
+		"upstream.maven":                cmp.Or(strings.TrimSpace(u.Maven), defaults.Maven),
+		"upstream.gradle_plugin_portal": cmp.Or(strings.TrimSpace(u.GradlePluginPortal), defaults.GradlePluginPortal),
+	}
+	for name, repositoryURL := range u.MavenRepositories {
+		upstreams["upstream.maven_repositories."+name] = repositoryURL
+	}
+	for field, upstreamURL := range upstreams {
+		if _, ok := canonicalURL(upstreamURL); !ok {
+			return fmt.Errorf("invalid %s %q: must be an absolute URL when upstream.maven_routes is set", field, upstreamURL)
+		}
+	}
+	for outerField, outer := range upstreams {
+		for innerField, inner := range upstreams {
+			if outerField != innerField && urlUnder(inner, outer) {
+				return fmt.Errorf("invalid %s: it lies under %s, so upstream.maven_routes could be bypassed through it", innerField, outerField)
+			}
+		}
+	}
+	return nil
+}
+
+// urlUnder reports whether inner lies below outer once both are reduced
+// to scheme, host, port and clean path:
+// https://nexus.example.com./x/../repository/releases
+// lies under https://nexus.example.com:443/repository. The same URL twice
+// does not, since it reaches nothing outside itself.
+func urlUnder(inner, outer string) bool {
+	i, iok := canonicalURL(inner)
+	o, ook := canonicalURL(outer)
+	if !iok || !ook || i.host != o.host {
+		return false
+	}
+	return i.path != o.path && strings.HasPrefix(i.path, strings.TrimSuffix(o.path, "/")+"/")
+}
+
+type canonical struct{ host, path string }
+
+// canonicalURL reduces a URL to "scheme://host:port" and a clean path.
+// e.g. "HTTPS://Nexus.example.com./a//b/" -> {"https://nexus.example.com:443", "/a/b"}
+func canonicalURL(raw string) (canonical, bool) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return canonical{}, false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"http": "80", "https": "443"}[scheme]
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	return canonical{scheme + "://" + net.JoinHostPort(host, port), path.Clean("/" + u.Path)}, true
+}
+
+// segmentPrefix reports whether a's dot-separated segments start b's:
+// "com" and "com.example" start "com.example.app", "com.ex" does not.
+func segmentPrefix(a, b string) bool {
+	return a == b || strings.HasPrefix(b, a+".")
 }
 
 // debianReservedRepositoryNames are the upstream.debian archive's own root
