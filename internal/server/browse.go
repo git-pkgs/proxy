@@ -687,8 +687,18 @@ func (s *Server) compareDiff(w http.ResponseWriter, r *http.Request, ecosystem, 
 	defer func() { _ = toArchive.Close() }()
 
 	// Generate diff
-	result, err := diff.Compare(fromArchive, toArchive)
+	limits := s.browseLimitsOrDefault()
+	result, err := diff.CompareWithOptions(fromArchive, toArchive, diff.Options{
+		MaxEntryBytes:    limits.MaxEntryBytes,
+		MaxExpandedBytes: limits.MaxExpandedBytes,
+		MaxEntries:       limits.MaxEntries,
+	})
 	if err != nil {
+		if isBrowseLimitError(err) {
+			s.logger.Warn("archive exceeds browse limits", "error", err)
+			internalError(w, "archive exceeds browse limits")
+			return
+		}
 		s.logger.Error("failed to generate diff", "error", err)
 		internalError(w, "failed to generate diff")
 		return
