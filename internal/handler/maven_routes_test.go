@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -35,6 +36,14 @@ func TestMavenRoute(t *testing.T) {
 		{"com/exampl/foo/1.0/foo-1.0.jar", ""},
 		{"org/example/foo/1.0/foo-1.0.jar", ""},
 		{"com", ""},
+		{"org/other%2Fx/1.0/x-1.0.jar", "deny"}, // '%' with routes set
+		{"org\\other/x/1.0/x-1.0.jar", "deny"},
+		{"com;x=1/example/foo/1.0/foo-1.0.jar", "deny"},          // servlets drop ;x=1
+		{"x/../com/example/foo/maven-metadata.xml.sha1", "deny"}, // path.Join drops x/..
+		{"com\xc0\xafexample/foo/maven-metadata.xml", "deny"},    // overlong UTF-8 for '/'
+		{"com\uff0fexample/foo/maven-metadata.xml", "deny"},      // fullwidth '/', NFKC
+		{"org/other/x\t/1.0/x-1.0.jar", "deny"},
+		{"org/x/lib/1..0/lib-1..0.jar", ""}, // ".." only counts as a segment
 	}
 	for _, tt := range tests {
 		got, ok := MavenRoute(routes, tt.path)
@@ -231,6 +240,59 @@ func TestMavenRoutesDoNotServeEarlierCache(t *testing.T) {
 // TestMavenRoutesKeepPublicUpstreamsOut replays a mixed set of paths and
 // checks that no request under a routed or denied group reaches the
 // default upstream or the plugin portal.
+func TestMavenRoutesKeepPublicUpstreamsOut(t *testing.T) {
+	var mu sync.Mutex
+	var seen []string
+	record := func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.RequestURI)
+		mu.Unlock()
+		http.NotFound(w, r)
+	}
+	public := httptest.NewServer(http.HandlerFunc(record))
+	t.Cleanup(public.Close)
+	portal := httptest.NewServer(http.HandlerFunc(record))
+	t.Cleanup(portal.Close)
+	google := httptest.NewServer(http.HandlerFunc(record))
+	t.Cleanup(google.Close)
+	internal, _ := mavenRepoUpstream(t, "internal")
+
+	proxy := newMavenRouteProxy(t, public.Client())
+	h := NewMavenHandler(proxy, "http://localhost", public.URL, portal.URL).
+		WithRepositories(map[string]string{"internal": internal.URL, "google": google.URL}).
+		WithRoutes(testMavenRoutes).Routes()
+
+	paths := append([]string{
+		"/com/example", "/com/example/", "/com.example/foo/maven-metadata.xml",
+		"/com/example.foo/maven-metadata.xml", "/com//example/foo/maven-metadata.xml",
+		"/com/example/legacy/foo/1.0/foo-1.0.jar", "/com/example/foo/archetype-catalog.xml",
+		"/com/example/foo/1.0/foo-1.0.jar.md5", "/com/example/foo/maven-metadata.xml.sha256",
+		"/com%2Fexample/foo/maven-metadata.xml", "/com%252Fexample/foo/maven-metadata.xml",
+		"/x/../com/example/foo/maven-metadata.xml", "/com%5Cexample/foo/maven-metadata.xml",
+		"/com;x=1/example/foo/maven-metadata.xml", "/com/example;x=1/foo/1.0/foo-1.0.jar",
+		"/portal/com/example/foo/1.0/foo-1.0.jar", "/google/com/example/foo/maven-metadata.xml",
+		"/com%c0%afexample/foo/maven-metadata.xml", "/com%ef%bc%8fexample/foo/maven-metadata.xml",
+		"/x/%2e%2e/com/example/foo/maven-metadata.xml.sha1", "/x/%2E%2E/com/example/foo/1.0/foo-1.0.jar.sha1",
+	}, routedPaths...)
+	for _, p := range paths {
+		for _, prefix := range []string{"", "/google", "/internal"} {
+			for _, method := range []string{http.MethodGet, http.MethodHead} {
+				h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(method, prefix+p, nil))
+			}
+		}
+	}
+	// A control path shows the recorder works.
+	getMaven(h, "/org/other/bar/1.0/bar-1.0.jar")
+	if len(seen) == 0 {
+		t.Fatal("public upstream saw no requests, not even the control path")
+	}
+	for _, p := range seen {
+		if readsAsRouted(p) {
+			t.Errorf("public upstream got %s", p)
+		}
+	}
+}
+
 func TestMavenRoutesCooldownUsesTargetTimes(t *testing.T) {
 	young := newMavenCooldownUpstream(t)
 	old := newMavenCooldownUpstream(t)

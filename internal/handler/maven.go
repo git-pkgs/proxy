@@ -94,9 +94,17 @@ const mavenRouteDeny = "deny"
 // MavenRoute returns the route of the longest groupId prefix that a
 // repository path, or a package spelled group/artifact, is under. Segments are split on '/' and '.', so
 // com/example/x, com.example/x and com//example/x all match "com.example".
+// With routes set, '%', '\', ';', ".." and anything but printable ASCII
+// are denied: com%2Fexample, com;x=1/example, x/../com/example and
+// com\xc0\xafexample (overlong UTF-8 for '/') could reach an upstream as
+// com/example without matching here.
 func MavenRoute(routes map[string]string, groupOrPath string) (string, bool) {
 	if len(routes) == 0 {
 		return "", false
+	}
+	notPrintableASCII := func(r rune) bool { return r < ' ' || r > '~' }
+	if strings.ContainsAny(groupOrPath, `%\;`) || strings.ContainsFunc(groupOrPath, notPrintableASCII) || hasDotDotSegment(groupOrPath) {
+		return mavenRouteDeny, true
 	}
 	// No prefix deeper than the deepest route can match.
 	depth := 0

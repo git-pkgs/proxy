@@ -1326,7 +1326,10 @@ upstream:
   `maven-metadata.xml` at artifact and group level, and directory listings.
   Paths are split on `/` and `.` to match, so `com.example/…` is decided as
   `com/example/…`. The path isn't rewritten: as without routes, an artifact
-  under such a path gets 404, and other files are fetched as sent.
+  under such a path gets 404, and other files are fetched as sent. With
+  routes set, a path in any group that still holds `%` once decoded (double
+  encoding), `\`, `;`, a `..` segment, or anything but printable ASCII
+  (overlong UTF-8 such as `%c0%af`, look-alikes such as `／`) gets 404.
 - A routed group is served by its repository alone. A miss gives 404, an
   upstream error or rejected credentials 502, with no fallback.
 - `/maven/{name}/` for a routed group gives 404 unless `{name}` is the route's
