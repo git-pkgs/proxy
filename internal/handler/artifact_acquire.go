@@ -124,7 +124,7 @@ func (p *Proxy) prepareResolved(ctx context.Context, r *preparedRequest) error {
 	if r.Filename = r.info.Filename; r.Filename == "" {
 		return errors.New("resolved artifact has no filename")
 	}
-	if route := p.routeFor(r.Ecosystem, r.Name); route != nil {
+	if route := p.routeFor(r.Ecosystem, r.Name, r.Version); route != nil {
 		r.Filename = route.FilenamePrefix + r.Filename
 	}
 	return nil

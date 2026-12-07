@@ -220,8 +220,9 @@ type Proxy struct {
 	Resolver *fetch.Resolver
 	// RouteFor returns how to fetch a package that doesn't come from the
 	// ecosystem's default upstream, such as an npm package in
-	// upstream.npm_routes, or nil to use Resolver.
-	RouteFor func(ecosystem, name string) *ArtifactRoute
+	// upstream.npm_routes, or nil to use Resolver. version is "" when
+	// listing versions.
+	RouteFor func(ecosystem, name, version string) *ArtifactRoute
 	Logger   *slog.Logger
 	Cooldown CooldownPolicy
 	// ShortestCooldown is the shortest cooldown configured anywhere. It
@@ -566,23 +567,27 @@ func (p *Proxy) rejectUnusableCacheRecord(artifact *database.CachedArtifact, ver
 // ArtifactRoute fetches a package from an upstream other than its
 // ecosystem's default one.
 type ArtifactRoute struct {
-	// Resolver finds the package's download URLs on that upstream.
+	// Resolver finds the package's download URLs on that upstream; nil
+	// refuses the package, as for a denied Maven group.
 	Resolver *fetch.Resolver
 	// FilenamePrefix qualifies the artifact filename the way the handler
 	// does for the route, so clients are served what was fetched.
 	FilenamePrefix string
 }
 
-func (p *Proxy) routeFor(ecosystem, name string) *ArtifactRoute {
+func (p *Proxy) routeFor(ecosystem, name, version string) *ArtifactRoute {
 	if p.RouteFor == nil {
 		return nil
 	}
-	return p.RouteFor(ecosystem, name)
+	return p.RouteFor(ecosystem, name, version)
 }
 
 func (p *Proxy) resolveArtifact(ctx context.Context, ecosystem, name, version string) (*fetch.ArtifactInfo, error) {
 	resolver := p.Resolver
-	if route := p.routeFor(ecosystem, name); route != nil {
+	if route := p.routeFor(ecosystem, name, version); route != nil {
+		if route.Resolver == nil {
+			return nil, ErrUpstreamNotFound
+		}
 		resolver = route.Resolver
 	}
 	info, err := resolver.Resolve(ctx, ecosystem, name, version)

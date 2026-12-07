@@ -1329,7 +1329,8 @@ upstream:
   under such a path gets 404, and other files are fetched as sent. With
   routes set, a path in any group that still holds `%` once decoded (double
   encoding), `\`, `;`, a `..` segment, or anything but printable ASCII
-  (overlong UTF-8 such as `%c0%af`, look-alikes such as `／`) gets 404.
+  (overlong UTF-8 such as `%c0%af`, look-alikes such as `／`) gets 404, and
+  mirror jobs refuse such names and versions.
 - A routed group is served by its repository alone. A miss gives 404, an
   upstream error or rejected credentials 502, with no fallback.
 - `/maven/{name}/` for a routed group gives 404 unless `{name}` is the route's
@@ -1339,6 +1340,10 @@ upstream:
   served for a routed group.
 - With cooldown enabled, a routed version's publish time comes from its
   repository. Times recorded in the default repository are not used.
+- Mirror jobs fetch and list routed packages from their repository and refuse
+  denied ones, matching `group:artifact` and the version as the path
+  `group/artifact/version`, so a version such as `../../com/example/1.0` is
+  refused as that path would be. A name with a second `:` is refused.
 - With routes set, `deny` can't be a repository name, and no repository name
   may share leading segments with a route: `com` would hide `/maven/com/…` from
   route `com.example`, and `com.example.app` would hide
@@ -2391,7 +2396,7 @@ curl -X DELETE http://localhost:8080/api/git/github/acme/widgets.git
 
 The `proxy mirror` command pre-populates the cache from various sources. It accepts the same storage and database flags as `serve`.
 
-Packages are downloaded from the configured upstreams: npm, cargo, gem, golang, hex, pub, maven and nuget from `upstream.npm`, `upstream.cargo_download`, `upstream.gem`, `upstream.go`, `upstream.hex`, `upstream.pub`, `upstream.maven` and `upstream.nuget`. npm packages in `upstream.npm_routes` come from their route and are cached under the route's keys, so clients get them from the cache as they would after an install. Mirror API jobs do the same.
+Packages are downloaded from the configured upstreams: npm, cargo, gem, golang, hex, pub, maven and nuget from `upstream.npm`, `upstream.cargo_download`, `upstream.gem`, `upstream.go`, `upstream.hex`, `upstream.pub`, `upstream.maven` and `upstream.nuget`. npm packages in `upstream.npm_routes` come from their route, and Maven groups in `upstream.maven_routes` from their repository, cached under the keys clients are served from. Denied Maven groups are refused. Mirror API jobs do the same.
 
 A PyPI version is mirrored with every file `upstream.pypi` lists for it: the sdist and each wheel, checked against the listed sha256 and cached under the name and version the download handler reads from the filename. Add the `file_name` qualifier to mirror one file, for example `pkg:pypi/zope.interface@7.2?file_name=zope.interface-7.2-cp312-cp312-macosx_11_0_arm64.whl`.
 
@@ -2436,7 +2441,7 @@ proxy mirror pkg:npm/lodash@4.17.21 pkg:cargo/serde@1.0.0
 
 ### Unversioned PURLs
 
-A PURL without a version, here or in a mirror API job, mirrors every version the configured upstream lists, through the same client, so `upstream.auth` and `upstream.allow_private_hosts` apply. npm packages in `upstream.npm_routes` are listed from their route. Listing works for npm, gem, golang, hex (from `upstream.hex_api`), pub, pypi, maven, nuget, composer, cran, brew and swift. For cargo and conda the upstream doesn't serve the API used for listing, so versions come from the public registry while the upstream is the default one; with another upstream, and for Composer packages in `upstream.composer_routes` or any other ecosystem, give a version. Julia versions are always listed from the General registry.
+A PURL without a version, here or in a mirror API job, mirrors every version the configured upstream lists, through the same client, so `upstream.auth` and `upstream.allow_private_hosts` apply. npm packages in `upstream.npm_routes` and Maven groups in `upstream.maven_routes` are listed from their route. Listing works for npm, gem, golang, hex (from `upstream.hex_api`), pub, pypi, maven, nuget, composer, cran, brew and swift. For cargo and conda the upstream doesn't serve the API used for listing, so versions come from the public registry while the upstream is the default one; with another upstream, and for Composer packages in `upstream.composer_routes` or any other ecosystem, give a version. Julia versions are always listed from the General registry.
 
 With `--latest`, or `"latest": true` in a mirror API job, only the latest version is mirrored, as git-pkgs/registries picks it: the version the registry advertises as latest where it has one, such as npm's `dist-tags.latest`, and otherwise the newest by publish time, leaving out yanked, retracted and deprecated versions. PURLs with a version, including those in an SBOM, are mirrored as given. A git repository without a version, as `pkg:git`, `pkg:github`, `pkg:bitbucket` or a `vcs_url` names it, has its branches and tags mirrored, `--latest` or not. Run it from cron to keep the newest releases of a list of packages cached:
 

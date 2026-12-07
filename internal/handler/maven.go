@@ -69,12 +69,10 @@ type mavenSource struct {
 func (h *MavenHandler) WithRepositories(repositories map[string]string) *MavenHandler {
 	h.repositories = make(map[string]mavenSource, len(repositories))
 	for name, upstreamURL := range repositories {
-		upstreamURL = strings.TrimSuffix(upstreamURL, "/")
-		digest := sha256.Sum256([]byte(upstreamURL))
 		h.repositories[name] = mavenSource{
 			name:        name,
-			upstreamURL: upstreamURL,
-			cachePrefix: name + "/" + hex.EncodeToString(digest[:mavenUpstreamHashBytes]) + "/",
+			upstreamURL: strings.TrimSuffix(upstreamURL, "/"),
+			cachePrefix: MavenRepositoryPrefix(name, upstreamURL),
 		}
 	}
 	return h
@@ -118,6 +116,13 @@ func MavenRoute(routes map[string]string, groupOrPath string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// MavenRepositoryPrefix is what a named repository puts in front of the
+// filenames it caches: {name}/{hash of upstreamURL}/.
+func MavenRepositoryPrefix(name, upstreamURL string) string {
+	digest := sha256.Sum256([]byte(strings.TrimSuffix(upstreamURL, "/")))
+	return name + "/" + hex.EncodeToString(digest[:mavenUpstreamHashBytes]) + "/"
 }
 
 // NewMavenHandler creates a new Maven repository handler.

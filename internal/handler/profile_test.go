@@ -20,7 +20,7 @@ import (
 
 func TestWithCooldownCopiesProxyFields(t *testing.T) {
 	p, _, _, _ := setupTestProxy(t)
-	p.RouteFor = func(string, string) *ArtifactRoute { return nil }
+	p.RouteFor = func(string, string, string) *ArtifactRoute { return nil }
 	p.Cooldown = profilePolicy(t, "1d")
 	p.ShortestCooldown = 24 * time.Hour
 	p.LongestCooldown = func(string) time.Duration { return 48 * time.Hour }
