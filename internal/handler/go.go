@@ -142,7 +142,12 @@ func (h *GoHandler) handleRequest(w http.ResponseWriter, r *http.Request) {
 				http.NotFound(w, r)
 				return
 			}
-			if h.checkCooldown(w, r, module, decodedMod, version) {
+			handled, heldIfFound := h.checkCooldown(w, r, module, decodedMod, version)
+			if handled {
+				return
+			}
+			if heldIfFound {
+				h.refuseModIfFound(w, r, module, decodedMod, version, rest)
 				return
 			}
 			h.proxyVersionFile(w, r, decodedMod+"/@v/"+rest, strings.TrimSuffix(rest, ".mod"))
@@ -194,7 +199,8 @@ func (h *GoHandler) handleDownload(w http.ResponseWriter, r *http.Request, modul
 		http.Error(w, ErrVersionDenied.Error()+": "+canonicalVersionPURL("golang", decodedModule, unescaped), http.StatusForbidden)
 		return
 	}
-	if h.checkCooldown(w, r, module, decodedModule, unescaped) {
+	handled, heldIfFound := h.checkCooldown(w, r, module, decodedModule, unescaped)
+	if handled {
 		return
 	}
 
@@ -220,6 +226,13 @@ func (h *GoHandler) handleDownload(w http.ResponseWriter, r *http.Request, modul
 		}
 		h.proxy.Logger.Error("failed to get artifact", "error", err)
 		http.Error(w, "failed to fetch module", http.StatusBadGateway)
+		return
+	}
+	// A version without a .info whose zip upstream has, or the cache
+	// holds, is held like one in cooldown under unknown_publish_time: hold.
+	if heldIfFound {
+		_ = result.Reader.Close()
+		h.refuseCooldown(w, decodedModule, unescaped)
 		return
 	}
 

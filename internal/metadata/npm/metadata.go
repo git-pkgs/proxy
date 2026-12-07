@@ -409,22 +409,15 @@ func (h *transformer) applyCooldownFiltering(metadata map[string]any, versions m
 	}
 
 	timeMap, _ := metadata["time"].(map[string]any)
-	if timeMap == nil {
-		return
-	}
 
 	packagePURL := packageurl.MakeString("npm", packageName, "")
 
 	withheld := map[string]bool{}
 	for version := range versions {
-		publishedStr, ok := timeMap[version].(string)
-		if !ok {
-			continue
-		}
-		publishedAt, err := time.Parse(time.RFC3339, publishedStr)
-		if err != nil {
-			continue
-		}
+		// A version without a usable time is evaluated at the zero time,
+		// which the policy lets through unless it holds such versions.
+		publishedStr, _ := timeMap[version].(string)
+		publishedAt, _ := time.Parse(time.RFC3339, publishedStr)
 		if !h.Cooldown.Evaluate("npm", packagePURL, publishedAt, h.EvaluatedAt).Allowed {
 			if h.OnCooldownFilter != nil {
 				h.OnCooldownFilter(version, publishedStr)

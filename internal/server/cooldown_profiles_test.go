@@ -48,9 +48,15 @@ func TestCooldownProfilesThroughServerStart(t *testing.T) {
 	cfg.Upstream.CargoDownload = upstream.URL + "/crates"
 	cfg.Upstream.Gem = upstream.URL + "/gem"
 	cfg.Upstream.Go = upstream.URL + "/go"
-	cfg.Cooldown = config.CooldownConfig{Profiles: map[string]config.CooldownConfig{
-		"3d": {Default: "3d"}, "7d": {Default: "7d"},
-	}}
+	// The global policy only applies to npm/untimed, and holds its version
+	// without a time.
+	cfg.Cooldown = config.CooldownConfig{
+		Packages:           map[string]string{"pkg:npm/untimed": "1d"},
+		UnknownPublishTime: "hold",
+		Profiles: map[string]config.CooldownConfig{
+			"3d": {Default: "3d"}, "7d": {Default: "7d", UnknownPublishTime: "hold"},
+		},
+	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -93,6 +99,7 @@ func TestCooldownProfilesThroughServerStart(t *testing.T) {
 		return resp, string(body)
 	}
 	assertProfileVersionLists(t, get)
+	assertProfileUnknownPublishTime(t, get)
 	assertProfileRouting(t, cfg.BaseURL, get, counts)
 	assertConcurrentProfileRequests(t, client, cfg.BaseURL)
 }
@@ -121,6 +128,19 @@ func assertProfileVersionLists(t *testing.T, get profileGetter) {
 				}
 			}
 		})
+	}
+}
+
+// assertProfileUnknownPublishTime checks that the global policy and each
+// profile apply their own unknown_publish_time: 3d lets the version without
+// a time through, and the global policy and 7d hold it.
+func assertProfileUnknownPublishTime(t *testing.T, get profileGetter) {
+	t.Helper()
+	for prefix, listed := range map[string]bool{"/": false, "/cooldown/3d/": true, "/cooldown/7d/": false} {
+		resp, body := get(prefix+"npm/untimed", nil)
+		if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"1.0.0"`) || strings.Contains(body, `"2.0.0"`) != listed {
+			t.Fatalf("%snpm/untimed: status %d, body %s", prefix, resp.StatusCode, body)
+		}
 	}
 }
 
@@ -218,6 +238,10 @@ func profileTestUpstream(t *testing.T) (*httptest.Server, func(string) int) {
 				}}
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"name": "demo", "versions": versions, "time": times, "dist-tags": map[string]string{"latest": "3.0.0"}})
+		case "/npm/untimed":
+			// 2.0.0 has no publish time.
+			_, _ = fmt.Fprintf(w, `{"name":"untimed","dist-tags":{"latest":"2.0.0"},"time":{"1.0.0":%q},"versions":{"1.0.0":{"name":"untimed","version":"1.0.0"},"2.0.0":{"name":"untimed","version":"2.0.0"}}}`,
+				time.Now().Add(-ages[0]).UTC().Format(time.RFC3339))
 		case "/npm/demo/-/demo-2.0.0.tgz":
 			_, _ = io.WriteString(w, "cached package bytes")
 		case "/cargo/de/mo/demo":

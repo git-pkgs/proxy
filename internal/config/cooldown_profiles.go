@@ -12,6 +12,11 @@ import (
 
 var cooldownProfileName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 
+const (
+	unknownPublishTimeAllow = "allow"
+	unknownPublishTimeHold  = "hold"
+)
+
 // Policy builds the policy for this URL's cooldown settings.
 func (c *CooldownConfig) Policy() (*cooldown.Policy, error) {
 	return cooldown.NewPolicy(&cooldown.Config{
@@ -21,10 +26,22 @@ func (c *CooldownConfig) Policy() (*cooldown.Policy, error) {
 
 // The cooldown library reads an unparsable duration as 0, which disables cooldown.
 func (c *CooldownConfig) validateTopLevelDurations() error {
-	if err := errors.Join(c.durationErrors()...); err != nil {
+	errs := c.durationErrors()
+	if err := c.validateUnknownPublishTime(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("cooldown: %w", err)
 	}
 	return nil
+}
+
+func (c *CooldownConfig) validateUnknownPublishTime() error {
+	switch c.UnknownPublishTime {
+	case "", unknownPublishTimeAllow, unknownPublishTimeHold:
+		return nil
+	}
+	return fmt.Errorf("invalid unknown_publish_time %q (must be allow or hold)", c.UnknownPublishTime)
 }
 
 // ValidateProfiles checks names and policies before they become routes.
@@ -38,6 +55,9 @@ func (c *CooldownConfig) ValidateProfiles() error {
 			return fmt.Errorf("cooldown.profiles.%s cannot contain profiles", name)
 		}
 		if err := profile.validateProfileDurations(); err != nil {
+			return fmt.Errorf("cooldown.profiles.%s: %w", name, err)
+		}
+		if err := profile.validateUnknownPublishTime(); err != nil {
 			return fmt.Errorf("cooldown.profiles.%s: %w", name, err)
 		}
 		if _, err := profile.Policy(); err != nil {

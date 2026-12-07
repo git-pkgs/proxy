@@ -49,6 +49,8 @@ type MavenHandler struct {
 	pluginPortalUpstreamURL string
 	proxyURL                string
 	repositories            map[string]mavenSource
+	// untimed remembers versions found without a time; see untimedVersions.
+	untimed untimedVersions
 }
 
 // mavenSource is the repository a request is served from.
@@ -258,8 +260,12 @@ func (h *MavenHandler) handleDownload(w http.ResponseWriter, r *http.Request, so
 	// own Last-Modified, so it is checked once fetched, without a request
 	// of its own. Maven fetches the .pom before a version's other files.
 	ctx, checkAfter := h.cooldownFromDownload(r.Context(), source, urlPath, version)
-	if !checkAfter && h.checkCooldown(w, r, source, urlPath, version) {
-		return
+	var heldIfFound bool
+	if !checkAfter {
+		var handled bool
+		if handled, heldIfFound = h.checkCooldown(w, r, source, urlPath, version); handled {
+			return
+		}
 	}
 
 	// Maven uses group:artifact as the package name
@@ -298,8 +304,18 @@ func (h *MavenHandler) handleDownload(w http.ResponseWriter, r *http.Request, so
 		h.proxy.serveArtifactError(w, err, "failed to fetch artifact")
 		return
 	}
-	if checkAfter && h.checkCooldown(w, r, source, urlPath, version) {
+	if checkAfter {
+		var handled bool
+		if handled, heldIfFound = h.checkCooldown(w, r, source, urlPath, version); handled {
+			_ = result.Reader.Close()
+			return
+		}
+	}
+	// A version without a .pom whose file the upstream has is held like
+	// one in cooldown under unknown_publish_time: hold.
+	if heldIfFound {
 		_ = result.Reader.Close()
+		h.refuseHeld(w, group, artifact, version)
 		return
 	}
 
