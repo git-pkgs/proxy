@@ -318,6 +318,8 @@ export HEX_UNSAFE_REGISTRY=1
 
 Filtering releases removes the registry signature. The proxy preserves the package name and repository fields, so origin verification can stay enabled. Without a cooldown, leave signature verification enabled too.
 
+Registry metadata served without cooldown and the signing key lists are relayed directly from upstream, including the signed `x-hex-freshness` header on `200` and `304` responses. These requests require upstream access even with `cache_metadata` enabled. Tarball caching is unchanged.
+
 ### pub.dev (Dart/Flutter)
 
 Set the PUB_HOSTED_URL environment variable:
