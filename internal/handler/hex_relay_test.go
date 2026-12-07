@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/git-pkgs/cooldown"
 )
 
 func TestHexRegistryRelay(t *testing.T) {
@@ -68,6 +70,7 @@ func checkHexRegistryRelay(t *testing.T, cache bool, path string, body []byte) {
 	}
 	for i, tc := range cases {
 		req := httptest.NewRequest(tc.method, path, nil)
+		req.Header.Set(headerAcceptEncoding, "gzip")
 		if tc.conditional != "" {
 			req.Header.Set(tc.conditional, tc.value)
 		}
@@ -80,6 +83,85 @@ func checkHexRegistryRelay(t *testing.T, cache bool, path string, body []byte) {
 	}
 	if requests.Load() != int64(len(cases)) {
 		t.Fatalf("upstream requests = %d, want %d", requests.Load(), len(cases))
+	}
+}
+
+func TestHexRelayResponseHeaders(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusNotModified, http.StatusTooManyRequests} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			unwanted := []string{"Cache-Control", "Age", "Set-Cookie", "Alt-Svc", "Strict-Transport-Security", "Accept-Ranges"}
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				for _, header := range unwanted {
+					w.Header().Set(header, "upstream")
+				}
+				w.Header().Set("Content-Security-Policy", "upstream")
+				w.Header().Set("X-Request-ID", "upstream")
+				w.Header().Set("Retry-After", "60")
+				w.WriteHeader(status)
+			}))
+			t.Cleanup(upstream.Close)
+			h := NewHexHandlerWithUpstreams(testProxy(), "http://proxy.test", upstream.URL, upstream.URL).Routes()
+			w := httptest.NewRecorder()
+			w.Header().Set("Content-Security-Policy", "sandbox")
+			w.Header().Set("X-Request-ID", "proxy")
+			h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/packages/testpkg", nil))
+			if w.Code != status || w.Header().Get("Retry-After") != "60" {
+				t.Fatalf("status %d, headers %v", w.Code, w.Header())
+			}
+			for _, header := range unwanted {
+				if w.Header().Get(header) != "" {
+					t.Errorf("forwarded %s", header)
+				}
+			}
+			if got := w.Header().Values("Content-Security-Policy"); len(got) != 1 || got[0] != "sandbox" {
+				t.Errorf("proxy CSP changed: %v", got)
+			}
+			if got := w.Header().Values("X-Request-ID"); len(got) != 1 || got[0] != "proxy" {
+				t.Errorf("proxy request ID changed: %v", got)
+			}
+		})
+	}
+}
+
+func TestHexRelayCooldownExemption(t *testing.T) {
+	exempt := buildHexSigned(buildHexPackage("exempt", []string{testVersion100, "2.0.0"}))
+	covered := buildHexSigned(buildHexPackage("covered", []string{testVersion100, "2.0.0"}))
+	times := hexAPIJSON(t, map[string]time.Duration{testVersion100: 7 * 24 * time.Hour, "2.0.0": time.Hour})
+	const freshness = "upstream freshness"
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/packages/exempt":
+			w.Header().Set("X-Hex-Freshness", freshness)
+			_, _ = w.Write(exempt)
+		case "/packages/covered":
+			w.Header().Set("X-Hex-Freshness", freshness)
+			_, _ = w.Write(covered)
+		case "/api/packages/covered":
+			_, _ = w.Write(times)
+		default:
+			t.Errorf("unexpected upstream request: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	proxy, _, _, _ := setupTestProxy(t)
+	proxy.CacheMetadata = true
+	proxy.MetadataTTL = time.Hour
+	proxy.Cooldown = &cooldown.Config{Default: "3d", Packages: map[string]string{"pkg:hex/exempt": "0"}}
+	h := NewHexHandlerWithUpstreams(proxy, "http://proxy.test", upstream.URL, upstream.URL).Routes()
+	w := getWith(t, h, "/packages/exempt", nil)
+	if w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), exempt) || w.Header().Get("X-Hex-Freshness") != freshness {
+		t.Fatalf("exempt package: status %d, headers %v", w.Code, w.Header())
+	}
+	w = getWith(t, h, "/packages/covered", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("covered package: status %d", w.Code)
+	}
+	if versions := hexVersions(t, w.Body.Bytes()); len(versions) != 1 || versions[0] != testVersion100 {
+		t.Errorf("filtered versions = %v", versions)
+	}
+	if w.Header().Get("X-Hex-Freshness") != "" {
+		t.Error("filtered package retained upstream freshness")
 	}
 }
 

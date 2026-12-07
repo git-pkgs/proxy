@@ -301,7 +301,24 @@ func extractProtobufBytes(data []byte, fieldNum protowire.Number) ([]byte, error
 func (h *HexHandler) proxyUpstream(w http.ResponseWriter, r *http.Request) {
 	r = r.Clone(r.Context())
 	r.Header.Set(headerAcceptEncoding, "identity")
-	h.proxy.ProxyUpstream(w, r, h.upstreamURL+r.URL.Path, []string{
+	resp, err := h.proxy.upstreamRequest(r, h.upstreamURL+r.URL.Path, []string{
 		"Accept", headerAcceptEncoding, "If-None-Match", "If-Modified-Since",
 	})
+	if err != nil {
+		h.proxy.relayUpstream(w, r, resp, err)
+		return
+	}
+	defer func() { _ = resp.Body.Close() }()
+	h.proxy.relayResponse(w, r, resp, copyHexRegistryHeaders)
+}
+
+func copyHexRegistryHeaders(dst, src http.Header) {
+	for _, header := range []string{
+		headerContentType, headerContentLength, headerContentEncoding, headerLastModified, headerETag,
+		"X-Hex-Freshness", "Retry-After", "Location", "WWW-Authenticate",
+	} {
+		if values := src.Values(header); len(values) > 0 {
+			dst[http.CanonicalHeaderKey(header)] = append([]string(nil), values...)
+		}
+	}
 }
