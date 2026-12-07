@@ -4,5 +4,6 @@
   "compatibility_date": "2026-12-07",
   "workers_dev": false,
   "preview_urls": false,
+  "build": { "command": "sh build.sh" },
   "observability": { "enabled": true, "traces": { "enabled": true } }
 }

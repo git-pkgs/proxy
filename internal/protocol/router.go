@@ -206,3 +206,18 @@ var metricNames = func() map[string]string {
 	names["debian"] = "debian"
 	return names
 }()
+
+// StaticDocuments renders the fixed registry documents for a public base URL.
+// Native checks the validator against its current configuration on each GET.
+func StaticDocuments(baseURL string) map[string]handler.StaticDocument {
+	docs := make(map[string]handler.StaticDocument)
+	b := bindings{proxy: handler.NewProxy(nil, nil, nil, nil, nil), cfg: config.Default(), baseURL: baseURL}
+	for _, reg := range registries {
+		if mux, ok := reg.build(b).(*handler.DocumentMux); ok {
+			for path, doc := range mux.Documents {
+				docs[reg.prefix+path] = doc
+			}
+		}
+	}
+	return docs
+}

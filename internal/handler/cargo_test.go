@@ -55,7 +55,7 @@ func TestCargoConfigEndpoint(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/config.json", nil)
 	w := httptest.NewRecorder()
 
-	h.handleConfig(w, req)
+	h.Routes().ServeHTTP(w, req)
 
 	if w.Code != http.StatusOK {
 		t.Errorf("status = %d, want %d", w.Code, http.StatusOK)

@@ -64,7 +64,7 @@ func TestConanPingV1(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/v1/ping", nil)
 	w := httptest.NewRecorder()
 
-	h.handlePing(w, req)
+	h.Routes().ServeHTTP(w, req)
 
 	if w.Code != http.StatusOK {
 		t.Errorf("status = %d, want %d", w.Code, http.StatusOK)
@@ -85,7 +85,7 @@ func TestConanPingV2(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/v2/ping", nil)
 	w := httptest.NewRecorder()
 
-	h.handlePing(w, req)
+	h.Routes().ServeHTTP(w, req)
 
 	if w.Code != http.StatusOK {
 		t.Errorf("status = %d, want %d", w.Code, http.StatusOK)

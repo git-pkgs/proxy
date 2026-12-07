@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -58,10 +59,12 @@ func NewCargoHandler(proxy *Proxy, proxyURL, indexURL, downloadURL string) *Carg
 // Routes returns the HTTP handler for cargo requests.
 // Mount this at /cargo on your router.
 func (h *CargoHandler) Routes() http.Handler {
-	mux := http.NewServeMux()
+	mux := NewDocumentMux()
 
 	// Config endpoint
-	mux.HandleFunc("GET /config.json", h.handleConfig)
+	var document bytes.Buffer
+	_ = json.NewEncoder(&document).Encode(CargoConfig{DL: cargo.DownloadTemplate(h.proxyURL)})
+	mux.HandleDocument("/config.json", http.Header{"Content-Type": {"application/json"}}, document.Bytes())
 
 	// Sparse index endpoints
 	// Crate names 1-2 chars: /1/{name} or /2/{name}
@@ -82,16 +85,6 @@ func (h *CargoHandler) Routes() http.Handler {
 type CargoConfig struct {
 	DL  string `json:"dl"`
 	API string `json:"api,omitempty"`
-}
-
-// handleConfig returns the registry configuration.
-func (h *CargoHandler) handleConfig(w http.ResponseWriter, r *http.Request) {
-	config := CargoConfig{
-		DL: cargo.DownloadTemplate(h.proxyURL),
-	}
-
-	w.Header().Set(headerContentType, "application/json")
-	_ = json.NewEncoder(w).Encode(config)
 }
 
 // handleIndex proxies the crate index from upstream.

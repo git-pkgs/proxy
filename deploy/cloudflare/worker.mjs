@@ -1,7 +1,8 @@
-import {forward, nativeRequest} from "./origin.mjs";
+import documents from "./build/documents.json" with {type: "json"};
+import {serve} from "./serve.mjs";
 
 export default {
   fetch(request, env) {
-    return forward(nativeRequest(request, env.NATIVE_ORIGIN));
+    return serve(request, env.NATIVE_ORIGIN, documents);
   }
 };

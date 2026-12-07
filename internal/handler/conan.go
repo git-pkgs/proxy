@@ -46,11 +46,12 @@ func NewConanHandlerWithUpstream(proxy *Proxy, proxyURL, upstreamURL string) *Co
 
 // Routes returns the HTTP handler for Conan requests.
 func (h *ConanHandler) Routes() http.Handler {
-	mux := http.NewServeMux()
+	mux := NewDocumentMux()
 
 	// Ping endpoint
-	mux.HandleFunc("GET /v1/ping", h.handlePing)
-	mux.HandleFunc("GET /v2/ping", h.handlePing)
+	capabilities := http.Header{"X-Conan-Server-Capabilities": {"revisions"}}
+	mux.HandleDocument("/v1/ping", capabilities, nil)
+	mux.HandleDocument("/v2/ping", capabilities, nil)
 
 	// Recipe and package file downloads, as built by the Conan 2 client
 	// (ClientV2Router.recipe_file and package_file). The v1 protocol hands out
@@ -63,12 +64,6 @@ func (h *ConanHandler) Routes() http.Handler {
 	mux.HandleFunc("GET /", h.proxyCached)
 
 	return mux
-}
-
-// handlePing responds to Conan ping requests.
-func (h *ConanHandler) handlePing(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("X-Conan-Server-Capabilities", "revisions")
-	w.WriteHeader(http.StatusOK)
 }
 
 // handleRecipeFile serves a recipe file, fetching and caching from upstream if needed.

@@ -103,6 +103,13 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Build and test the Worker registry documents
+        env:
+          PUBLIC_BASE_URL: https://packages.example
+        run: |
+          sh deploy/cloudflare/build.sh
+          node --test deploy/cloudflare/*.test.mjs
+
       - name: Build portable packages for wasip1
         env:
           GOOS: wasip1
