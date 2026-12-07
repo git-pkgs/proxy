@@ -64,8 +64,15 @@ func (h *HomebrewHandler) Routes() http.Handler {
 		if strings.HasPrefix(requestPath, "analytics/") {
 			acceptEncoding = "identity"
 		}
-		h.proxy.proxyCachedWithEncoding(w, r, upstreamURL, homebrewMetadataEcosystem, homebrewMetadataCacheKey(requestPath, r.URL.RawQuery), acceptEncoding, nil, "*/*")
+		h.proxy.proxyCachedWithEncoding(w, r, upstreamURL, homebrewMetadataEcosystem, h.metadataKey(requestPath, r.URL.RawQuery), acceptEncoding, nil, "*/*")
 	})
+}
+
+func (h *HomebrewHandler) metadataKey(requestPath, rawQuery string) string {
+	if strings.HasPrefix(requestPath, "formula/") {
+		return hashedCacheKey(h.apiUpstream, requestPath, rawQuery)
+	}
+	return homebrewMetadataCacheKey(requestPath, rawQuery)
 }
 
 func homebrewMetadataCacheKey(requestPath, rawQuery string) string {

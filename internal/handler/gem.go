@@ -62,7 +62,7 @@ func (h *GemHandler) Routes() http.Handler {
 	mux.HandleFunc("GET /info/{name}", h.handleCompactIndex)
 
 	// Quick index
-	mux.HandleFunc("GET /quick/Marshal.4.8/{filename}", h.proxyUpstream)
+	mux.HandleFunc("GET /quick/Marshal.4.8/{filename}", h.handleGemspec)
 
 	// API endpoints - use catch-all since {name}.json pattern isn't allowed
 	mux.HandleFunc("GET /api/v1/gems/", h.proxyUpstream)
@@ -206,6 +206,15 @@ func parseGemVersions(body []byte) (publishTimes, error) {
 
 func (h *GemHandler) publishTime(r *http.Request, name, version string) (time.Time, bool, bool, error) {
 	return h.proxy.lookupPublishTime(r.Context(), h.timedIndex(name), version, h.indexVersions)
+}
+
+func (h *GemHandler) handleGemspec(w http.ResponseWriter, r *http.Request) {
+	if !h.proxy.CacheMetadata || r.URL.RawQuery != "" || !strings.HasSuffix(r.PathValue("filename"), ".gemspec.rz") {
+		h.proxyUpstream(w, r)
+		return
+	}
+	target := h.upstreamURL + r.URL.Path
+	h.proxy.ProxyCached(w, r, target, "gem", hashedCacheKey(target), "*/*")
 }
 
 // proxyCached forwards a metadata request with caching.
