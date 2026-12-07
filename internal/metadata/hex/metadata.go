@@ -125,7 +125,7 @@ func Payload(signed []byte) ([]byte, error) {
 // in their order there.
 func ReleaseVersions(payload []byte) ([]string, error) {
 	var versions []string
-	_, err := FilterReleases(payload, nil, func(version string) {
+	err := walkReleases(payload, func(version string, _, _ int) {
 		versions = append(versions, version)
 	})
 	return versions, err
@@ -169,50 +169,48 @@ func UnsignedPackage(payload []byte) ([]byte, error) {
 // each release. Other fields are kept as they are.
 func FilterReleases(payload []byte, withheld map[string]bool, seen func(string)) ([]byte, error) {
 	var result []byte
-	data := payload
-
-	for len(data) > 0 {
-		num, wtype, n := protowire.ConsumeTag(data)
-		if n < 0 {
-			return nil, errors.New("invalid protobuf tag")
+	keepFrom := 0
+	err := walkReleases(payload, func(version string, start, end int) {
+		if seen != nil {
+			seen(version)
 		}
-
-		tagBytes := data[:n]
-		data = data[n:]
-
-		var fieldBytes []byte
-		switch wtype {
-		case protowire.BytesType:
-			v, vn := protowire.ConsumeBytes(data)
-			if vn < 0 {
-				return nil, errors.New("invalid protobuf bytes field")
-			}
-			fieldBytes = data[:vn]
-			data = data[vn:]
-
-			if num == 1 { // releases field
-				version := ReleaseVersion(v)
-				if seen != nil {
-					seen(version)
-				}
-				if withheld[version] {
-					continue
-				}
-			}
-		default:
-			vn := protowire.ConsumeFieldValue(num, wtype, data)
-			if vn < 0 {
-				return nil, fmt.Errorf("invalid protobuf field %d: %w", num, protowire.ParseError(vn))
-			}
-			fieldBytes = data[:vn]
-			data = data[vn:]
+		if withheld[version] {
+			result = append(result, payload[keepFrom:start]...)
+			keepFrom = end
 		}
-
-		result = append(result, tagBytes...)
-		result = append(result, fieldBytes...)
+	})
+	if err != nil {
+		return nil, err
 	}
+	return append(result, payload[keepFrom:]...), nil
+}
 
-	return result, nil
+func walkReleases(payload []byte, visit func(version string, start, end int)) error {
+	for start := 0; start < len(payload); {
+		num, wtype, n := protowire.ConsumeTag(payload[start:])
+		if n < 0 {
+			return errors.New("invalid protobuf tag")
+		}
+		value := payload[start+n:]
+		if wtype == protowire.BytesType {
+			field, size := protowire.ConsumeBytes(value)
+			if size < 0 {
+				return errors.New("invalid protobuf bytes field")
+			}
+			end := start + n + size
+			if num == 1 { // releases field
+				visit(ReleaseVersion(field), start, end)
+			}
+			start = end
+		} else {
+			size := protowire.ConsumeFieldValue(num, wtype, value)
+			if size < 0 {
+				return fmt.Errorf("invalid protobuf field %d: %w", num, protowire.ParseError(size))
+			}
+			start += n + size
+		}
+	}
+	return nil
 }
 
 // ReleaseVersion returns the version of a Release message, empty when it
