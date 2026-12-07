@@ -1,0 +1,8 @@
+{
+  "name": "package-proxy",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-07",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": true, "traces": { "enabled": true } }
+}
