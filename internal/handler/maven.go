@@ -49,6 +49,7 @@ type MavenHandler struct {
 	pluginPortalUpstreamURL string
 	proxyURL                string
 	repositories            map[string]mavenSource
+	routes                  map[string]string
 }
 
 // mavenSource is the repository a request is served from.
@@ -77,6 +78,38 @@ func (h *MavenHandler) WithRepositories(repositories map[string]string) *MavenHa
 		}
 	}
 	return h
+}
+
+// WithRoutes serves the groups under each groupId prefix from the named
+// repository it maps to, or answers 404 for "deny".
+// Example: {"com.example": "internal"}.
+func (h *MavenHandler) WithRoutes(routes map[string]string) *MavenHandler {
+	h.routes = routes
+	return h
+}
+
+// mavenRouteDeny is the route that refuses a group.
+const mavenRouteDeny = "deny"
+
+// MavenRoute returns the route of the longest groupId prefix that a
+// repository path, or a package spelled group/artifact, is under. Segments are split on '/' and '.', so
+// com/example/x, com.example/x and com//example/x all match "com.example".
+func MavenRoute(routes map[string]string, groupOrPath string) (string, bool) {
+	if len(routes) == 0 {
+		return "", false
+	}
+	// No prefix deeper than the deepest route can match.
+	depth := 0
+	for prefix := range routes {
+		depth = max(depth, strings.Count(prefix, ".")+1)
+	}
+	segments := strings.FieldsFunc(groupOrPath, func(r rune) bool { return r == '/' || r == '.' })
+	for n := min(len(segments), depth); n > 0; n-- {
+		if target, ok := routes[strings.Join(segments[:n], ".")]; ok {
+			return target, true
+		}
+	}
+	return "", false
 }
 
 // NewMavenHandler creates a new Maven repository handler.
@@ -128,6 +161,16 @@ func (h *MavenHandler) handleRequest(w http.ResponseWriter, r *http.Request) {
 	if urlPath == "" {
 		http.NotFound(w, r)
 		return
+	}
+	// A routed group is served by its repository alone, whichever
+	// repository was asked. "deny" is no repository.
+	if target, ok := MavenRoute(h.routes, urlPath); ok {
+		named, found := h.repositories[target]
+		if !found || (source.name != "" && source.name != target) {
+			http.NotFound(w, r)
+			return
+		}
+		source = named
 	}
 
 	filename := path.Base(urlPath)
