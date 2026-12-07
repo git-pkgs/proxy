@@ -196,6 +196,23 @@ func TestPyPISimplePackageKeepsHTMLDefault(t *testing.T) {
 	}
 }
 
+func TestPyPISimpleHTMLFiltersDisplayNamesAcrossMixedMarkup(t *testing.T) {
+	const kept = `<a href="/mirror/one" data-requires-python="&gt;=3.8">demo-1.0.tar.gz</a>`
+	const nested = `<a href="/mirror/two"><strong>demo-2.0.tar.gz</strong></a>`
+	const denied = `<a href="/mirror/three">demo-2.0.tar.gz</a>`
+	page := "<html>" + denied + kept + nested + denied + "</html>"
+	h, proxy := setupPyPIHandler(t, func(r *http.Request) (*http.Response, error) {
+		return pypiHTTPResponse(r, "text/html", page), nil
+	})
+	setTestDenylist(t, proxy, "pkg:pypi/demo@2.0")
+
+	w := httptest.NewRecorder()
+	h.Routes().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/simple/demo/", nil))
+	if want := "<html>" + kept + nested + "</html>"; w.Code != http.StatusOK || w.Body.String() != want {
+		t.Fatalf("got %d %q, want 200 %q", w.Code, w.Body.String(), want)
+	}
+}
+
 func TestPyPISimplePackageCachesRepresentationsSeparately(t *testing.T) {
 	hits := make(map[string]int)
 	h, proxy := setupPyPIHandler(t, func(r *http.Request) (*http.Response, error) {
