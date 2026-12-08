@@ -354,3 +354,11 @@ func TestComposerCachedReleaseDenied(t *testing.T) {
 		t.Errorf("status %d, want 403", w.Code)
 	}
 }
+
+func TestComposerMissingVersionReadsEachDocumentOnce(t *testing.T) {
+	u := setupComposerLookup(t, true, "1.0.0")
+	if w := u.get(t, "/files/v/p/2.0.0/2.0.0.zip"); w.Code != http.StatusNotFound {
+		t.Fatalf("archive status = %d", w.Code)
+	}
+	u.wantMetadataRequests(t, 2)
+}
