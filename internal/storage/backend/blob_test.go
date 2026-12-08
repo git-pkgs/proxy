@@ -194,6 +194,26 @@ func TestBlobDeleteRemovesEmptyDirectories(t *testing.T) {
 	assertReadsBack(t, b, kept, "content")
 }
 
+// A bucket at a filesystem root has a fileRoot ending in a separator, as
+// "/" does for file:///. The walk still starts there and stops at the root.
+func TestRemoveEmptyParentsUnderRootEndingInSeparator(t *testing.T) {
+	root := t.TempDir()
+	b := &Blob{fileRoot: root + string(filepath.Separator)}
+	leaf := filepath.Join(root, "npm", "pkg", "1.0.0")
+	if err := os.MkdirAll(leaf, dirPermissions); err != nil {
+		t.Fatal(err)
+	}
+
+	b.removeEmptyParents(leaf)
+
+	if _, err := os.Stat(filepath.Join(root, "npm")); !os.IsNotExist(err) {
+		t.Errorf("empty directories left behind (stat err %v)", err)
+	}
+	if _, err := os.Stat(root); err != nil {
+		t.Errorf("bucket root removed: %v", err)
+	}
+}
+
 // A fetch whose directories a concurrent Delete clears before it creates its
 // file still stores its object.
 func TestBlobStoreSurvivesConcurrentDelete(t *testing.T) {

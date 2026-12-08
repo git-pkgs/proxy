@@ -451,7 +451,13 @@ func (b *Blob) Delete(ctx context.Context, path string) error {
 // they are empty, stopping below fileRoot. os.Remove fails, harmlessly, on a
 // directory that holds anything, which ends the walk.
 func (b *Blob) removeEmptyParents(dir string) {
-	for dir != b.fileRoot && strings.HasPrefix(dir, b.fileRoot+string(filepath.Separator)) {
+	// A bucket at a filesystem root, such as file:///, has a fileRoot that
+	// already ends in a separator.
+	below := b.fileRoot
+	if !strings.HasSuffix(below, string(filepath.Separator)) {
+		below += string(filepath.Separator)
+	}
+	for dir != b.fileRoot && strings.HasPrefix(dir, below) {
 		if os.Remove(dir) != nil {
 			return
 		}
