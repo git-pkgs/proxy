@@ -64,7 +64,7 @@ func TestSimpleFiltersMatchVersionSpellings(t *testing.T) {
 	html.WriteString(`<a href="https://files.example/packages/aa/bb/newpkg-1.0-py3-none-any.whl">newpkg-1.0-py3-none-any.whl</a>`)
 	for _, out := range [][]byte{
 		RewriteSimpleHTML([]byte(html.String()), filtered, Options{}),
-		FilterSimpleHTMLLinks([]byte(html.String()), filtered),
+		FilterSimpleHTMLLinks([]byte(html.String()), filtered, Options{}),
 	} {
 		for _, f := range files {
 			if strings.Contains(string(out), f) {

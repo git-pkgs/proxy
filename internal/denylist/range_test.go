@@ -1,0 +1,140 @@
+package denylist
+
+import "testing"
+
+func TestRanges(t *testing.T) {
+	p, err := New([]Entry{
+		{PURL: "pkg:npm/%40scope/demo", Vers: "vers:npm/>=1.2.0|<1.4.0", Reason: "maintainer account compromised"},
+		{PURL: "pkg:npm/everything", Vers: "vers:npm/*"},
+		{PURL: "pkg:cargo/serde", Vers: "vers:cargo/>=2.0.0"},
+		{PURL: "pkg:pypi/My_Package", Vers: "vers:pypi/>=2.0|<3"},
+		{PURL: "pkg:gem/nokogiri", Vers: "vers:gem/>=1.16.0|<1.17"},
+		{PURL: "pkg:golang/example.com/mod", Vers: "vers:golang/>=v1.2.0|<v1.3.0"},
+		{PURL: "pkg:deb/debian/curl", Vers: "vers:deb/>=8.5.0-2|<8.6"},
+		{PURL: "pkg:conda/numpy?channel=conda-forge", Vers: "vers:conda/>=2"},
+		{PURL: "pkg:maven/com.example/lib", Vers: "vers:maven/>=1.0|<2.0|!=1.5"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{
+		"pkg:npm/%40scope/demo@1.2.0", "pkg:npm/@scope/demo@1.3.9",
+		// Prereleases are in a range by SemVer order, unlike npm's rules
+		// for dependency ranges.
+		"pkg:npm/%40scope/demo@1.3.0-beta.1", "pkg:npm/everything@0.0.1-rc.1", "pkg:npm/everything@999.0.0",
+		"pkg:cargo/serde@2.0.0", "pkg:cargo/serde@3.0.0-alpha",
+		"pkg:pypi/my-package@2.0", "pkg:pypi/my.package@2.5.0", "pkg:pypi/my-package@2.9rc1",
+		"pkg:gem/nokogiri@1.16.0", "pkg:gem/nokogiri@1.16.5-x86_64-linux",
+		"pkg:golang/example.com/mod@v1.2.5",
+		"pkg:deb/curl@8.5.0-3", "pkg:deb/ubuntu/curl@1:8.5.1-1",
+		"pkg:conda/numpy@2.1.0?channel=conda-forge",
+		"pkg:maven/com.example/lib@1.4",
+	} {
+		if !p.Denied(value) {
+			t.Errorf("not denied: %s", value)
+		}
+	}
+	for _, value := range []string{
+		"pkg:npm/%40scope/demo@1.1.9", "pkg:npm/%40scope/demo@1.4.0", "pkg:npm/demo@1.3.0",
+		// Not versions: npm's time map has these keys.
+		"pkg:npm/everything@created", "pkg:npm/everything@modified", "pkg:npm/everything",
+		"pkg:cargo/serde@1.9.9",
+		"pkg:pypi/my-package@1.9", "pkg:pypi/my-package@3.0",
+		// A platform gem is compared by its version: RubyGems would count
+		// 1.17.0-x86_64-linux as a prerelease of 1.17.0, inside <1.17.
+		"pkg:gem/nokogiri@1.15.9", "pkg:gem/nokogiri@1.17.0-x86_64-linux",
+		"pkg:golang/example.com/mod@v1.3.0",
+		"pkg:deb/curl@8.5.0-1", "pkg:deb/curl@8.6.0-1",
+		"pkg:conda/numpy@2.1.0?channel=defaults", "pkg:conda/numpy@1.26.4?channel=conda-forge",
+		"pkg:maven/com.example/lib@1.5", "pkg:maven/com.example/lib@2.0",
+	} {
+		if p.Denied(value) {
+			t.Errorf("unexpected denial: %s", value)
+		}
+	}
+	if reason, denied := p.Reason("pkg:npm/%40scope/demo@1.3.0"); !denied || reason != "maintainer account compromised" {
+		t.Errorf("Reason = %q, %t", reason, denied)
+	}
+	for _, pkg := range []string{"pkg:npm/@scope/demo", "pkg:pypi/my.package", "pkg:conda/numpy?channel=conda-forge"} {
+		if !p.Covers(pkg) {
+			t.Errorf("Covers(%s) = false", pkg)
+		}
+	}
+	if p.Covers("pkg:npm/demo") || p.Covers("pkg:conda/numpy") {
+		t.Error("Covers matched a package without entries")
+	}
+}
+
+// TestExactEntriesComeFirst checks that a version both an exact entry and a
+// range name reports the exact entry's reason.
+func TestExactEntriesComeFirst(t *testing.T) {
+	p, err := New([]Entry{
+		{PURL: "pkg:npm/demo", Vers: "vers:npm/>=1.0.0", Reason: "range"},
+		{PURL: "pkg:npm/demo@1.2.0", Reason: "exact"},
+		{PURL: "pkg:npm/demo", Vers: "vers:npm/>=1.1.0", Reason: "second range"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for value, want := range map[string]string{
+		"pkg:npm/demo@1.2.0": "exact",
+		"pkg:npm/demo@1.3.0": "range",
+	} {
+		if reason, _ := p.Reason(value); reason != want {
+			t.Errorf("Reason(%s) = %q, want %q", value, reason, want)
+		}
+	}
+}
+
+func TestInvalidRanges(t *testing.T) {
+	for _, entry := range []Entry{
+		{PURL: "pkg:npm/demo@1.0.0", Vers: "vers:npm/>=1.0.0"},
+		{PURL: "pkg:npm/demo", Vers: ">=1.0.0"},
+		{PURL: "pkg:npm/demo", Vers: "vers:npm/>="},
+		// Bounds that aren't versions of the scheme, such as a typo.
+		{PURL: "pkg:npm/demo", Vers: "vers:npm/>=1.0.0|garbage<"},
+		{PURL: "pkg:npm/demo", Vers: "vers:npm/>=1.2.0|<1.4.O"},
+		{PURL: "pkg:pypi/demo", Vers: "vers:pypi/!=foo"},
+		{PURL: "pkg:npm/demo", Vers: "vers:pypi/>=1.0"},
+		{PURL: "pkg:npm/demo?arch=x86", Vers: "vers:npm/>=1.0.0"},
+		{PURL: "pkg:npm/demo#src", Vers: "vers:npm/>=1.0.0"},
+		{PURL: "pkg:rubygems/rake", Vers: "vers:gem/>=13"},
+		{PURL: "pkg:deb/curl", Vers: "vers:deb/>=1:8.5.0"},
+		{PURL: "pkg:rpm/curl", Vers: "vers:rpm/<1:8.5.0"},
+	} {
+		t.Run(entry.PURL+" "+entry.Vers, func(t *testing.T) {
+			if _, err := New([]Entry{entry}); err == nil {
+				t.Fatal("invalid range accepted")
+			}
+		})
+	}
+}
+
+// TestRangeFingerprint checks that ranges are part of the fingerprint, so
+// that a reload changing only a range doesn't serve output the previous
+// ranges filtered, and that reasons are not.
+func TestRangeFingerprint(t *testing.T) {
+	fingerprint := func(entries ...Entry) string {
+		t.Helper()
+		p, err := New(entries)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.Fingerprint()
+	}
+	exact := Entry{PURL: "pkg:npm/demo@1.0.0"}
+	base := fingerprint(exact, Entry{PURL: "pkg:npm/demo", Vers: "vers:npm/>=1.2.0|<1.4.0"})
+	if got := fingerprint(exact, Entry{PURL: "pkg:npm/demo", Vers: "vers:npm/>=1.2.0|<1.4.0", Reason: "compromised"}); got != base {
+		t.Error("a reason changed the fingerprint")
+	}
+	for name, got := range map[string]string{
+		"exact only":    fingerprint(exact),
+		"other range":   fingerprint(exact, Entry{PURL: "pkg:npm/demo", Vers: "vers:npm/>=1.2.0|<1.5.0"}),
+		"other package": fingerprint(exact, Entry{PURL: "pkg:npm/demo2", Vers: "vers:npm/>=1.2.0|<1.4.0"}),
+		"range only":    fingerprint(Entry{PURL: "pkg:npm/demo", Vers: "vers:npm/>=1.2.0|<1.4.0"}),
+	} {
+		if got == base {
+			t.Errorf("%s has the fingerprint of a different policy", name)
+		}
+	}
+}

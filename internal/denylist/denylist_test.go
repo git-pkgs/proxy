@@ -17,13 +17,11 @@ func TestPolicy(t *testing.T) {
 			t.Errorf("unexpected denial: %s", value)
 		}
 	}
-	versions := p.Versions("pkg:pypi/my-package")
-	delete(versions, "1.0")
-	if !p.Denied("pkg:pypi/my-package@1.0") {
-		t.Fatal("caller mutated policy")
+	if !p.Covers("pkg:pypi/My.Package") || p.Covers("pkg:pypi/other") {
+		t.Error("Covers does not match the entries' packages")
 	}
 	var empty *Policy
-	if empty.Denied("pkg:npm/example@1") || empty.Versions("pkg:npm/example") != nil {
+	if empty.Denied("pkg:npm/example@1") || empty.Covers("pkg:npm/example") {
 		t.Fatal("nil policy must allow everything")
 	}
 }
@@ -136,7 +134,7 @@ func TestEcosystemSpellings(t *testing.T) {
 		}
 	}
 	// PyPI versions are kept in packaging's canonical form.
-	if !p.Versions("pkg:pypi/zope_interface")["6"] {
+	if !p.Covers("pkg:pypi/zope_interface") || !p.Denied("pkg:pypi/zope_interface@6.0.0") {
 		t.Error("pypi versions not found under another spelling")
 	}
 }
@@ -207,8 +205,8 @@ func TestPolicyReplace(t *testing.T) {
 	if reason, _ := p.Reason("pkg:npm/demo@2.0.0"); reason != "GHSA-aaaa-bbbb-cccc" {
 		t.Fatalf("reason = %q after Replace", reason)
 	}
-	if got := p.Versions("pkg:npm/demo"); len(got) != 1 || !got["2.0.0"] {
-		t.Fatalf("versions = %v, want 2.0.0 only", got)
+	if !p.Covers("pkg:npm/demo") || p.Covers("pkg:npm/other") {
+		t.Fatal("Covers does not follow the policy replaced with")
 	}
 	if !first.Denied("pkg:npm/demo@1.0.0") {
 		t.Fatal("Replace changed the policy it copied from")

@@ -307,7 +307,7 @@ func TestPyPISimpleJSONFiltersVersions(t *testing.T) {
 		`{"filename":"ruff-2.0.0.tar.gz","url":"https://files.pythonhosted.org/packages/cd/ruff-2.0.0.tar.gz"},` +
 		`{"filename":"ruff-2.0.0-py3-none-any.whl","url":"https://files.pythonhosted.org/packages/ef/ruff-2.0.0-py3-none-any.whl"}` +
 		`]}`
-	out, err := h.rewriteSimpleJSON([]byte(body), map[string]bool{"2.0.0": true, "3.0.0": true})
+	out, err := h.rewriteSimpleJSON("ruff", []byte(body), map[string]bool{"2.0.0": true, "3.0.0": true})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -61,7 +61,7 @@ func (s *Server) retentionResolvers(proxy *handler.Proxy) map[string]sourceResol
 
 // resolveDenylistSources returns entries with each Swift source repository
 // replaced by every registry identity the upstream lists for it, keeping the
-// version and the reason. An entry that can't be resolved is an error: left
+// version or range and the reason. An entry that can't be resolved is an error: left
 // out, it would let the version through.
 func resolveDenylistSources(ctx context.Context, h *handler.SwiftHandler, entries []denylist.Entry) ([]denylist.Entry, error) {
 	resolved := make([]denylist.Entry, 0, len(entries))
@@ -76,7 +76,7 @@ func resolveDenylistSources(ctx context.Context, h *handler.SwiftHandler, entrie
 			return nil, fmt.Errorf("resolving denylist package %q: %w", entry.PURL, err)
 		}
 		for _, identity := range identities {
-			resolved = append(resolved, denylist.Entry{PURL: identity.String(), Reason: entry.Reason})
+			resolved = append(resolved, denylist.Entry{PURL: identity.String(), Vers: entry.Vers, Reason: entry.Reason})
 		}
 	}
 	return resolved, nil

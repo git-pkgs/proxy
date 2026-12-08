@@ -109,14 +109,13 @@ func (h *PyPIHandler) handleSimplePackage(w http.ResponseWriter, r *http.Request
 	cacheKey := pypiSimpleCacheKey(name, accept)
 
 	// Rewritten pages go through the rewrite cache, keyed by the upstream
-	// page, its content type and the versions filtered out. Without cooldown
-	// the filtered versions are known up front, so a repeat request can be
-	// answered without reading the stored page.
+	// page, its content type and the versions cooldown filters out; the
+	// denylist is loaded at startup. Without cooldown nothing else varies,
+	// so a repeat request can be answered without reading the stored page.
 	cooldown := h.proxy.cooldownApplies("pypi", name)
 	if !cooldown {
-		denied := h.addDeniedVersions(name, nil)
 		if stored, contentType, ok := h.proxy.storedRewriteVariant("pypi", cacheKey, h.proxyURL, cacheKey, func(contentType string) []string {
-			return simpleRewriteVariant(contentType, denied)
+			return simpleRewriteVariant(contentType, nil)
 		}); ok {
 			ensureVaryAccept(w.Header())
 			serveRewrittenMetadataAs(w, r, stored, contentType)
@@ -149,23 +148,22 @@ func (h *PyPIHandler) handleSimplePackage(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
-	filteredVersions = h.addDeniedVersions(name, filteredVersions)
 
 	isJSON := isJSONMediaType(contentType)
 	digest := variantDigest(upstream.digest, upstream.body, simpleRewriteVariant(contentType, filteredVersions)...)
 	rewritten, err := h.proxy.cachedRewrite(r.Context(), "pypi", h.proxyURL, cacheKey, upstream.body, digest, func(body []byte) ([]byte, []string, error) {
 		if isJSON {
-			out, err := h.rewriteSimpleJSON(body, filteredVersions)
+			out, err := h.rewriteSimpleJSON(name, body, filteredVersions)
 			return out, nil, err
 		}
-		body = h.filterSimpleHTMLLinks(body, filteredVersions)
-		return h.rewriteSimpleHTML(body, filteredVersions), nil, nil
+		body = h.filterSimpleHTMLLinks(name, body, filteredVersions)
+		return h.rewriteSimpleHTML(name, body, filteredVersions), nil, nil
 	})
 	if err != nil {
 		if r.Context().Err() != nil {
 			return // the client left while waiting on a shared rewrite
 		}
-		if len(filteredVersions) != 0 {
+		if len(filteredVersions) != 0 || h.proxy.Denylist.Covers(canonicalPackagePURL("pypi", name)) {
 			h.proxy.Logger.Error("failed to filter pypi simple json", "package", name, "error", err)
 			http.Error(w, "failed to filter package metadata", http.StatusBadGateway)
 			return
@@ -182,18 +180,6 @@ func (h *PyPIHandler) handleSimplePackage(w http.ResponseWriter, r *http.Request
 	ensureVaryAccept(w.Header())
 	markStale(w, upstream.stale)
 	serveRewrittenMetadataAs(w, r, rewritten, contentType)
-}
-
-// addDeniedVersions adds the package's denylisted versions to filtered,
-// allocating it when there are any and it is nil.
-func (h *PyPIHandler) addDeniedVersions(name string, filtered map[string]bool) map[string]bool {
-	for version := range h.proxy.Denylist.Versions(canonicalPackagePURL("pypi", name)) {
-		if filtered == nil {
-			filtered = make(map[string]bool)
-		}
-		filtered[version] = true
-	}
-	return filtered
 }
 
 // simpleRewriteVariant returns what a simple page rewrite depends on besides
@@ -395,6 +381,19 @@ func (h *PyPIHandler) urlOptions() pypi.Options {
 	return pypi.Options{ProxyURL: h.proxyURL, DownloadURL: h.downloadURL}
 }
 
+// simpleOptions are urlOptions for name's simple page, which also leaves out
+// the versions the denylist names. The page lists name's files only, so
+// they are checked as name's whatever their filenames spell.
+func (h *PyPIHandler) simpleOptions(name string) pypi.Options {
+	o := h.urlOptions()
+	if h.proxy.Denylist.Covers(canonicalPackagePURL("pypi", name)) {
+		o.Denied = func(_, version string) bool {
+			return h.proxy.versionDenied("pypi", name, version)
+		}
+	}
+	return o
+}
+
 // metadataOptions add the policy the JSON API rewrite applies itself. The
 // callbacks log and record what it holds back.
 func (h *PyPIHandler) metadataOptions() pypi.Options {
@@ -413,16 +412,16 @@ func (h *PyPIHandler) metadataOptions() pypi.Options {
 	}
 }
 
-func (h *PyPIHandler) rewriteSimpleHTML(body []byte, filteredVersions map[string]bool) []byte {
-	return pypi.RewriteSimpleHTML(body, filteredVersions, h.urlOptions())
+func (h *PyPIHandler) rewriteSimpleHTML(name string, body []byte, filteredVersions map[string]bool) []byte {
+	return pypi.RewriteSimpleHTML(body, filteredVersions, h.simpleOptions(name))
 }
 
-func (h *PyPIHandler) filterSimpleHTMLLinks(body []byte, versions map[string]bool) []byte {
-	return pypi.FilterSimpleHTMLLinks(body, versions)
+func (h *PyPIHandler) filterSimpleHTMLLinks(name string, body []byte, versions map[string]bool) []byte {
+	return pypi.FilterSimpleHTMLLinks(body, versions, h.simpleOptions(name))
 }
 
-func (h *PyPIHandler) rewriteSimpleJSON(body []byte, filteredVersions map[string]bool) ([]byte, error) {
-	return pypi.RewriteSimpleJSON(body, filteredVersions, h.urlOptions())
+func (h *PyPIHandler) rewriteSimpleJSON(name string, body []byte, filteredVersions map[string]bool) ([]byte, error) {
+	return pypi.RewriteSimpleJSON(body, filteredVersions, h.simpleOptions(name))
 }
 
 // handleJSON serves the JSON API package metadata.

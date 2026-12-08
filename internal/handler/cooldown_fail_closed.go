@@ -13,7 +13,7 @@ func (p *Proxy) cooldownApplies(ecosystem, name string) bool {
 // served as upstream sent it.
 func (p *Proxy) mustFilterMetadata(ecosystem, name string) bool {
 	return p.cooldownApplies(ecosystem, name) ||
-		len(p.Denylist.Versions(canonicalPackagePURL(ecosystem, name))) != 0
+		p.Denylist.Covers(canonicalPackagePURL(ecosystem, name))
 }
 
 // writeCooldownLookupError answers a metadata request whose publish times

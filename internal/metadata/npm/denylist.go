@@ -3,19 +3,21 @@ package npm
 import "github.com/Masterminds/semver/v3"
 
 func (h *transformer) applyDenylistFiltering(metadata, versions map[string]any) {
-	denied := h.DeniedVersions
-	if len(denied) == 0 {
+	if h.Denied == nil {
 		return
 	}
 	times, _ := metadata["time"].(map[string]any)
-	for version := range denied {
-		delete(versions, version)
-		delete(times, version)
+	for _, m := range []map[string]any{versions, times} {
+		for version := range m {
+			if h.denied(version) {
+				delete(m, version)
+			}
+		}
 	}
 	tags, _ := metadata["dist-tags"].(map[string]any)
 	for tag, value := range tags {
 		version, _ := value.(string)
-		if !denied[version] {
+		if !h.denied(version) {
 			continue
 		}
 		delete(tags, tag)
@@ -28,6 +30,11 @@ func (h *transformer) applyDenylistFiltering(metadata, versions map[string]any) 
 			}
 		}
 	}
+}
+
+// denied reports whether the denylist names version.
+func (h *transformer) denied(version string) bool {
+	return h.Denied != nil && h.Denied(version)
 }
 
 func newestStableNPMVersion(versions map[string]any) string {

@@ -18,7 +18,7 @@ var packument []byte
 
 func TestRewriteCallbacks(t *testing.T) {
 	options := Options{ProxyURL: "https://proxy.example", Cooldown: &cooldown.Config{Default: "7d"},
-		DeniedVersions: map[string]bool{"2.0.0": true}, EvaluatedAt: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}
+		Denied: deny("2.0.0"), EvaluatedAt: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}
 	want, kept, err := Rewrite("@example/widgets", packument, options)
 	if err != nil {
 		t.Fatal(err)
@@ -44,10 +44,10 @@ func TestRewriteCallbacks(t *testing.T) {
 
 func TestRewriteHostedOverride(t *testing.T) {
 	options := Options{
-		ProxyURL:       "https://proxy.example",
-		Cooldown:       &cooldown.Config{Default: "7d"},
-		DeniedVersions: map[string]bool{"2.0.0": true},
-		EvaluatedAt:    time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC),
+		ProxyURL:    "https://proxy.example",
+		Cooldown:    &cooldown.Config{Default: "7d"},
+		Denied:      deny("2.0.0"),
+		EvaluatedAt: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC),
 		LocalVersions: []LocalVersion{{Version: "3.0.0", PublishedAt: "2030-01-01T00:00:00Z",
 			Entry: json.RawMessage(`{"version":"3.0.0","dist":{"tarball":"https://proxy.example/npm/@example%2Fwidgets/-/widgets-3.0.0.tgz","integrity":"sha512-local"}}`)}},
 	}
@@ -80,7 +80,7 @@ func TestRewriteHostedOverride(t *testing.T) {
 			t.Errorf("output lost %q", want)
 		}
 	}
-	if !bytes.Equal(packument, before) || !bytes.Equal(options.LocalVersions[0].Entry, localBefore) || len(options.DeniedVersions) != 1 || !options.DeniedVersions["2.0.0"] {
+	if !bytes.Equal(packument, before) || !bytes.Equal(options.LocalVersions[0].Entry, localBefore) {
 		t.Fatal("rewrite mutated its input")
 	}
 	again, _, err := Rewrite("@example/widgets", packument, options)
@@ -91,7 +91,7 @@ func TestRewriteHostedOverride(t *testing.T) {
 
 func TestVersionPolicyErrors(t *testing.T) {
 	options := Options{ProxyURL: "https://proxy.example", Cooldown: &cooldown.Config{Default: "7d"},
-		DeniedVersions: map[string]bool{"2.0.0": true}, EvaluatedAt: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}
+		Denied: deny("2.0.0"), EvaluatedAt: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}
 	for _, tc := range []struct {
 		specifier string
 		want      error
@@ -154,7 +154,7 @@ func TestRewriteVersionDocument(t *testing.T) {
 	if _, _, err := Rewrite("@example/widgets", body, options); err != nil || !slices.Equal(counts, []int{1}) {
 		t.Fatalf("version document reported %v, %v", counts, err)
 	}
-	options.DeniedVersions = map[string]bool{"1.0.0": true}
+	options.Denied = deny("1.0.0")
 	if _, _, err := Rewrite("@example/widgets", body, options); !errors.Is(err, ErrVersionDenied) {
 		t.Fatalf("denied version: %v", err)
 	}

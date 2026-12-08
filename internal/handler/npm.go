@@ -696,8 +696,7 @@ func (h *NPMHandler) npmVersionMetadataUsesFilteredPackument(packageName string)
 	if h.proxy.Cooldown != nil && h.proxy.Cooldown.Enabled() {
 		return true
 	}
-	return !h.proxy.Denylist.Empty() &&
-		len(h.proxy.Denylist.Versions(canonicalPackagePURL("npm", packageName))) != 0
+	return h.proxy.Denylist.Covers(canonicalPackagePURL("npm", packageName))
 }
 
 // rewriteNPMVersionFromPackument picks one version entry out of an already
@@ -723,6 +722,17 @@ func (h *NPMHandler) rewriteMetadataWithLocal(packageName string, body []byte, l
 	return out, kept, npmRewriteError(err)
 }
 
+// npmDenied returns the denylist check for packageName's versions, nil when
+// the denylist names none of them.
+func (h *NPMHandler) npmDenied(packageName string) func(version string) bool {
+	if !h.proxy.Denylist.Covers(canonicalPackagePURL("npm", packageName)) {
+		return nil
+	}
+	return func(version string) bool {
+		return h.proxy.versionDenied("npm", packageName, version)
+	}
+}
+
 // npmRewriteOptions gathers what a rewrite of packageName's metadata depends
 // on from the proxy: its URL, the cooldown and denylist policy, the time
 // cooldown is evaluated at, and the pushed versions to list. The callbacks
@@ -730,11 +740,11 @@ func (h *NPMHandler) rewriteMetadataWithLocal(packageName string, body []byte, l
 func (h *NPMHandler) npmRewriteOptions(packageName string, local []npmLocalEntry) npm.Options {
 	_, routed := h.routes.match(packageName)
 	return npm.Options{
-		ProxyURL:       h.proxyURL,
-		Cooldown:       h.proxy.cooldown(),
-		DeniedVersions: h.proxy.Denylist.Versions(canonicalPackagePURL("npm", packageName)),
-		EvaluatedAt:    time.Now(),
-		LocalVersions:  local,
+		ProxyURL:      h.proxyURL,
+		Cooldown:      h.proxy.cooldown(),
+		Denied:        h.npmDenied(packageName),
+		EvaluatedAt:   time.Now(),
+		LocalVersions: local,
 		// Logged once per document: a line per version flooded debug logs,
 		// since packages such as eslint list hundreds of versions and with
 		// cooldown on every request rewrites the document again.

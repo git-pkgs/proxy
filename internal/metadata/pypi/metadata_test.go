@@ -111,7 +111,7 @@ func TestRewriteSimpleHTMLAndJSON(t *testing.T) {
 	o := testOptions()
 	html := `<a href="https://files.example/packages/aa/demo-1.0.0.tar.gz#sha256=1">demo-1.0.0.tar.gz</a>
 <a href="https://files.example/packages/bb/demo-2.0.0.tar.gz#sha256=2">demo-2.0.0.tar.gz</a>`
-	got := string(RewriteSimpleHTML(FilterSimpleHTMLLinks([]byte(html), map[string]bool{"1.0.0": true}), map[string]bool{"1.0.0": true}, o))
+	got := string(RewriteSimpleHTML(FilterSimpleHTMLLinks([]byte(html), map[string]bool{"1.0.0": true}, o), map[string]bool{"1.0.0": true}, o))
 	if strings.Contains(got, "1.0.0") || !strings.Contains(got, `href="https://proxy.example/pypi/packages/packages/bb/demo-2.0.0.tar.gz#sha256=2"`) {
 		t.Errorf("simple HTML = %q", got)
 	}
