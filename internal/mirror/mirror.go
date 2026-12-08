@@ -14,6 +14,7 @@ import (
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/handler"
 	"github.com/git-pkgs/proxy/internal/storage"
+	"github.com/git-pkgs/registries"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -385,7 +386,7 @@ func (m *Mirror) recordResult(tracker *progressTracker, pv PackageVersion, resul
 func (m *Mirror) mirrorComposer(ctx context.Context, pv PackageVersion, tracker *progressTracker) {
 	// Packagist names are lowercase, and so are the paths Composer requests.
 	name := strings.ToLower(pv.Name)
-	v, err := m.versionFinder().FindVersion(ctx, pv.Ecosystem, name, pv.Version)
+	v, err := m.findRelease(ctx, pv, name)
 	if err != nil {
 		m.recordFailure(tracker, pv, err)
 		return
@@ -433,7 +434,7 @@ func (m *Mirror) mirrorFiles(ctx context.Context, pv PackageVersion, eco fileEco
 			return
 		}
 	}
-	v, err := m.versionFinder().FindVersion(ctx, sel.Ecosystem, sel.Name, sel.Version)
+	v, err := m.findRelease(ctx, sel, sel.Name)
 	if err != nil {
 		fail(fmt.Errorf("listing files: %w", err))
 		return
@@ -491,6 +492,13 @@ func fileDigest(integrity string) string {
 		return "sha256:" + sum
 	}
 	return ""
+}
+
+func (m *Mirror) findRelease(ctx context.Context, pv PackageVersion, name string) (registries.Version, error) {
+	if pv.release != nil && pv.release.Number == pv.Version {
+		return *pv.release, nil
+	}
+	return m.versionFinder().FindVersion(ctx, pv.Ecosystem, name, pv.Version)
 }
 
 // versionFinder finds versions where Versions lists them, so both come from
