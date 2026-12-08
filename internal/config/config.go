@@ -1946,7 +1946,7 @@ func (c *Config) validateComponents() error {
 		return err
 	}
 
-	if _, err := denylist.New(c.Denylist.Packages); err != nil {
+	if _, err := denylist.New(c.Denylist.Entries()); err != nil {
 		return err
 	}
 

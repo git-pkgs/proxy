@@ -163,7 +163,7 @@ func TestRefreshSkipsDeniedRelease(t *testing.T) {
 	m, fetcher := setupRefreshMirror(t, "tarball")
 	cacheNPM(t, m, "lodash", "4.17.20")
 	m.Versions = stubReleases{"npm/lodash": oldReleases("4.17.20", "4.17.21", "4.17.22")}
-	policy, err := denylist.New([]string{"pkg:npm/lodash@4.17.22"})
+	policy, err := denylist.New([]denylist.Entry{{PURL: "pkg:npm/lodash@4.17.22"}})
 	if err != nil {
 		t.Fatal(err)
 	}

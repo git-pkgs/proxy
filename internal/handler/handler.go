@@ -417,8 +417,8 @@ func (p *Proxy) HasCachedArtifact(ctx context.Context, ecosystem, name, version,
 	if err != nil {
 		return false, err
 	}
-	if p.Denylist.Denied(versionPURL) {
-		return false, fmt.Errorf("%w: %s", ErrVersionDenied, versionPURL)
+	if err := p.denial(versionPURL); err != nil {
+		return false, err
 	}
 	if p.StreamArtifacts {
 		return false, nil
@@ -500,8 +500,8 @@ func (p *Proxy) localArtifactMiss(versionPURL, filename string) error {
 
 // lookupCache looks up an artifact in the cache. Returns nil if not cached.
 func (p *Proxy) lookupCache(ctx context.Context, pkgPURL, versionPURL, filename string) (*CacheResult, error) {
-	if p.Denylist.Denied(versionPURL) {
-		return nil, fmt.Errorf("%w: %s", ErrVersionDenied, versionPURL)
+	if err := p.denial(versionPURL); err != nil {
+		return nil, err
 	}
 	if p.StreamArtifacts {
 		return nil, nil
@@ -2558,8 +2558,8 @@ func (p *Proxy) cacheStoredCopy(ctx context.Context, ecosystem, name, version, f
 	if err != nil {
 		return nil, err
 	}
-	if p.versionDenied(ecosystem, name, version) || p.Denylist.Denied(versionPURL) {
-		return nil, fmt.Errorf("%w: %s", ErrVersionDenied, versionPURL)
+	if err := p.denialAs(versionPURL, canonicalVersionPURL(ecosystem, name, version), versionPURL); err != nil {
+		return nil, err
 	}
 	key := artifactCoalesceKey(versionPURL, filename, upstreamURL, upstreamHash, "")
 	recheck := func() (artifacts.Artifact, string, bool) {

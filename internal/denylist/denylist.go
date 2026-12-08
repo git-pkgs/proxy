@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/git-pkgs/proxy/internal/metadata/pypi"
 	"github.com/git-pkgs/proxy/internal/packageurl"
@@ -13,7 +14,16 @@ import (
 
 // Policy is safe for concurrent reads. A nil policy allows every version.
 type Policy struct {
-	packages map[string]map[string]bool
+	// packages maps a package key to its denied versions and the reason
+	// each was denied, "" where the entry gives none.
+	packages map[string]map[string]string
+}
+
+// Entry is a denied version and, optionally, why it is denied, such as an
+// advisory ID or a link, which the proxy shows clients it refuses.
+type Entry struct {
+	PURL   string
+	Reason string
 }
 
 // handlerTypes are the PURL types handlers and the mirror check against the
@@ -53,12 +63,21 @@ func unmatchable(pkg *purl.PURL) string {
 // except a conda channel, which download URLs always name. An entry no
 // handler's PURL can equal is rejected too, rather than accepted and never
 // matched.
-func New(packages []string) (*Policy, error) {
-	if len(packages) == 0 {
+//
+// A reason must be a single line: it ends up in error responses and logs.
+// When entries for the same version give different reasons, the first
+// non-empty one is kept.
+func New(entries []Entry) (*Policy, error) {
+	if len(entries) == 0 {
 		return nil, nil
 	}
-	p := &Policy{packages: make(map[string]map[string]bool)}
-	for _, value := range packages {
+	p := &Policy{packages: make(map[string]map[string]string)}
+	for _, entry := range entries {
+		value := entry.PURL
+		reason := strings.TrimSpace(entry.Reason)
+		if strings.ContainsFunc(reason, unicode.IsControl) {
+			return nil, fmt.Errorf("invalid denylist reason for %q: control characters, such as line breaks, are not allowed", value)
+		}
 		pkg, err := purl.Parse(value)
 		if err != nil {
 			return nil, fmt.Errorf("invalid denylist package %q: %w", value, err)
@@ -75,19 +94,25 @@ func New(packages []string) (*Policy, error) {
 		if id.channel != "" {
 			key = id.channelKey()
 		}
-		if p.packages[key] == nil {
-			p.packages[key] = make(map[string]bool)
-		}
-		p.packages[key][id.version] = true
+		p.add(key, id.version, reason)
 		// Debian and RPM filenames leave the epoch out, so an entry with
 		// one also matches the version without it.
 		if pkg.Type == "deb" || pkg.Type == "rpm" {
 			if _, version, ok := strings.Cut(id.version, ":"); ok && version != "" {
-				p.packages[key][version] = true
+				p.add(key, version, reason)
 			}
 		}
 	}
 	return p, nil
+}
+
+func (p *Policy) add(key, version, reason string) {
+	if p.packages[key] == nil {
+		p.packages[key] = make(map[string]string)
+	}
+	if existing, ok := p.packages[key][version]; !ok || existing == "" {
+		p.packages[key][version] = reason
+	}
 }
 
 func allowedQualifiers(pkg *purl.PURL) bool {
@@ -101,12 +126,19 @@ func allowedQualifiers(pkg *purl.PURL) bool {
 
 // Denied reports whether a versioned PURL is denied.
 func (p *Policy) Denied(value string) bool {
+	_, denied := p.Reason(value)
+	return denied
+}
+
+// Reason reports whether a versioned PURL is denied and the reason its
+// entry gives, "" when it gives none.
+func (p *Policy) Reason(value string) (string, bool) {
 	if p == nil || len(p.packages) == 0 {
-		return false
+		return "", false
 	}
 	pkg, err := purl.Parse(value)
 	if err != nil {
-		return false
+		return "", false
 	}
 	id := identify(pkg)
 	versions := []string{id.version}
@@ -118,11 +150,16 @@ func (p *Policy) Denied(value string) bool {
 		}
 	}
 	for _, version := range versions {
-		if p.packages[id.key][version] || (id.channel != "" && p.packages[id.channelKey()][version]) {
-			return true
+		if reason, ok := p.packages[id.key][version]; ok {
+			return reason, true
+		}
+		if id.channel != "" {
+			if reason, ok := p.packages[id.channelKey()][version]; ok {
+				return reason, true
+			}
 		}
 	}
-	return false
+	return "", false
 }
 
 // Versions returns a caller-owned set of denied versions for a package PURL,

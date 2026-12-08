@@ -1523,6 +1523,24 @@ check, such as `pkg:rubygems/...` for `pkg:gem/...` or `pkg:crates/...` for
 `terraform`.
 An empty list disables the policy. Restart the proxy after changing the list.
 
+An entry can also be an object with the PURL and a reason, such as an advisory
+ID or a link, which the proxy adds to the `403` it answers for that version so
+developers don't have to ask the operator why it is blocked. Plain PURLs and
+objects can be mixed, and the reason is optional:
+
+```yaml
+denylist:
+  packages:
+    - "pkg:pypi/requests@2.31.0"
+    - purl: "pkg:npm/left-pad@1.3.0"
+      reason: "GHSA-xxxx-xxxx-xxxx, see https://example.com/advisory"
+```
+
+A refused download then answers
+`package version blocked by denylist: pkg:npm/left-pad@1.3.0 (reason: GHSA-xxxx-xxxx-xxxx, see https://example.com/advisory)`.
+The reason must fit on one line. Anyone who can reach the proxy can read it, so
+leave out anything that isn't meant for them.
+
 Names and versions are compared the way each ecosystem treats them:
 
 - PyPI names ignore case, and runs of `-`, `_` and `.` are equivalent (PEP 503),

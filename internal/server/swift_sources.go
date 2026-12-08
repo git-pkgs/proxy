@@ -61,22 +61,22 @@ func (s *Server) retentionResolvers(proxy *handler.Proxy) map[string]sourceResol
 
 // resolveDenylistSources returns entries with each Swift source repository
 // replaced by every registry identity the upstream lists for it, keeping the
-// version. An entry that can't be resolved is an error: left out, it would
-// let the version through.
-func resolveDenylistSources(ctx context.Context, h *handler.SwiftHandler, entries []string) ([]string, error) {
-	resolved := make([]string, 0, len(entries))
+// version and the reason. An entry that can't be resolved is an error: left
+// out, it would let the version through.
+func resolveDenylistSources(ctx context.Context, h *handler.SwiftHandler, entries []denylist.Entry) ([]denylist.Entry, error) {
+	resolved := make([]denylist.Entry, 0, len(entries))
 	for _, entry := range entries {
-		p, err := purl.Parse(entry)
+		p, err := purl.Parse(entry.PURL)
 		if err != nil || handler.SwiftSourcePURL(p) == "" {
 			resolved = append(resolved, entry)
 			continue
 		}
 		identities, err := h.ResolveSourcePURL(ctx, p)
 		if err != nil {
-			return nil, fmt.Errorf("resolving denylist package %q: %w", entry, err)
+			return nil, fmt.Errorf("resolving denylist package %q: %w", entry.PURL, err)
 		}
 		for _, identity := range identities {
-			resolved = append(resolved, identity.String())
+			resolved = append(resolved, denylist.Entry{PURL: identity.String(), Reason: entry.Reason})
 		}
 	}
 	return resolved, nil
@@ -116,7 +116,7 @@ func resolveRetentionSources(ctx context.Context, logger *slog.Logger, resolvers
 // once proxy can fetch metadata. An entry that can't be resolved is an
 // error, so neither starts with a denylist that lets its versions through.
 func ConfigureDenylist(cfg *config.Config, proxy *handler.Proxy) error {
-	entries := cfg.Denylist.Packages
+	entries := cfg.Denylist.Entries()
 	// Report a malformed entry before asking the upstream about any.
 	if _, err := denylist.New(entries); err != nil {
 		return fmt.Errorf("configuring denylist: %w", err)
