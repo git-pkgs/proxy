@@ -48,7 +48,8 @@ func (h *ContainerHandler) serveTagsList(w http.ResponseWriter, r *http.Request,
 	res := h.getListing(r.Context(), listing)
 	switch {
 	case res.relay != nil:
-		res.relay.writeWithHeaders(h.proxy, w, r, copyContainerTagsHeaders)
+		defer func() { _ = res.relay.Body.Close() }()
+		h.proxy.relayResponse(w, r, res.relay, copyContainerTagsHeaders)
 	case res.err != nil:
 		h.serveStaleTagsOrError(w, r, registryURL, res.doc, res.err)
 	default:
