@@ -176,6 +176,84 @@ func TestDistroEpochs(t *testing.T) {
 	}
 }
 
+// TestPolicyReplace checks that Replace swaps a policy's entries in place,
+// for every holder of the same *Policy, and that nil clears them.
+func TestPolicyReplace(t *testing.T) {
+	var p Policy
+	if !p.Empty() || p.Fingerprint() != "" || p.Denied("pkg:npm/demo@1.0.0") {
+		t.Fatal("zero policy must deny nothing")
+	}
+	first, err := New(purls("pkg:npm/demo@1.0.0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := New([]Entry{{PURL: "pkg:npm/demo@2.0.0", Reason: "GHSA-aaaa-bbbb-cccc"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	p.Replace(first)
+	if !p.Denied("pkg:npm/demo@1.0.0") || p.Denied("pkg:npm/demo@2.0.0") || p.Empty() {
+		t.Fatal("first policy not applied")
+	}
+	if p.Fingerprint() != first.Fingerprint() {
+		t.Fatal("fingerprint differs from the policy replaced with")
+	}
+
+	p.Replace(second)
+	if p.Denied("pkg:npm/demo@1.0.0") || !p.Denied("pkg:npm/demo@2.0.0") {
+		t.Fatal("second policy not applied")
+	}
+	if reason, _ := p.Reason("pkg:npm/demo@2.0.0"); reason != "GHSA-aaaa-bbbb-cccc" {
+		t.Fatalf("reason = %q after Replace", reason)
+	}
+	if got := p.Versions("pkg:npm/demo"); len(got) != 1 || !got["2.0.0"] {
+		t.Fatalf("versions = %v, want 2.0.0 only", got)
+	}
+	if !first.Denied("pkg:npm/demo@1.0.0") {
+		t.Fatal("Replace changed the policy it copied from")
+	}
+
+	p.Replace(nil)
+	if !p.Empty() || p.Fingerprint() != "" || p.Denied("pkg:npm/demo@2.0.0") {
+		t.Fatal("Replace(nil) must clear the policy")
+	}
+	var none *Policy
+	if !none.Empty() || none.Fingerprint() != "" {
+		t.Fatal("nil policy must be empty")
+	}
+}
+
+// TestPolicyFingerprint checks that the fingerprint depends on what a policy
+// denies, not on how or in which order its entries spell it.
+func TestPolicyFingerprint(t *testing.T) {
+	fingerprint := func(entries ...string) string {
+		t.Helper()
+		p, err := New(purls(entries...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.Fingerprint()
+	}
+	base := fingerprint("pkg:pypi/my_package@1.0", "pkg:npm/demo@1.0.0")
+	if base == "" {
+		t.Fatal("empty fingerprint for a non-empty policy")
+	}
+	if got := fingerprint("pkg:npm/demo@1.0.0", "pkg:pypi/My.Package@1.0", "pkg:npm/demo@1.0.0"); got != base {
+		t.Errorf("same versions, different spelling and order: %s != %s", got, base)
+	}
+	for _, other := range [][]string{
+		{"pkg:pypi/my_package@1.0"},
+		{"pkg:pypi/my_package@1.0", "pkg:npm/demo@1.0.1"},
+		{"pkg:pypi/my_package@1.0", "pkg:npm/demo@1.0.0", "pkg:npm/demo@2.0.0"},
+		{"pkg:pypi/my_package@1.0", "pkg:npm/demo2@1.0.0"},
+	} {
+		if got := fingerprint(other...); got == base {
+			t.Errorf("%v has the fingerprint of a different policy", other)
+		}
+	}
+}
+
 // purls returns entries without reasons for values.
 func purls(values ...string) []Entry {
 	entries := make([]Entry, len(values))

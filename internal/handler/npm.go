@@ -692,10 +692,8 @@ func (h *NPMHandler) npmVersionMetadataUsesFilteredPackument(packageName string)
 	if h.proxy.Cooldown != nil && h.proxy.Cooldown.Enabled() {
 		return true
 	}
-	if h.proxy.Denylist != nil {
-		return len(h.proxy.Denylist.Versions(canonicalPackagePURL("npm", packageName))) != 0
-	}
-	return false
+	return !h.proxy.Denylist.Empty() &&
+		len(h.proxy.Denylist.Versions(canonicalPackagePURL("npm", packageName))) != 0
 }
 
 // rewriteNPMVersionFromPackument picks one version entry out of an already

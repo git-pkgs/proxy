@@ -1,10 +1,16 @@
-// Package denylist implements an immutable, exact-version package policy.
+// Package denylist implements an exact-version package policy.
 package denylist
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"fmt"
+	"io"
+	"maps"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"unicode"
 
 	"github.com/git-pkgs/proxy/internal/metadata/pypi"
@@ -12,11 +18,52 @@ import (
 	"github.com/git-pkgs/purl"
 )
 
-// Policy is safe for concurrent reads. A nil policy allows every version.
+// Policy is safe for concurrent use. A nil policy allows every version.
+// Replace swaps in the entries of another policy, so a proxy can reload its
+// denylist while every handler keeps the same *Policy.
 type Policy struct {
+	rules atomic.Pointer[rules]
+}
+
+// rules are a policy's entries. They are never changed once built, so a
+// caller that loaded them reads one consistent set.
+type rules struct {
 	// packages maps a package key to its denied versions and the reason
 	// each was denied, "" where the entry gives none.
 	packages map[string]map[string]string
+	// fingerprint identifies the entries; see Policy.Fingerprint.
+	fingerprint string
+}
+
+// load returns the policy's current entries, or nil when it has none.
+func (p *Policy) load() *rules {
+	if p == nil {
+		return nil
+	}
+	return p.rules.Load()
+}
+
+// Replace makes p deny what next denies, and nothing when next is nil.
+// A lookup already running finishes with the entries it started with.
+func (p *Policy) Replace(next *Policy) {
+	p.rules.Store(next.load())
+}
+
+// Empty reports whether the policy denies nothing.
+func (p *Policy) Empty() bool {
+	r := p.load()
+	return r == nil || len(r.packages) == 0
+}
+
+// Fingerprint identifies the policy's entries: two policies have the same
+// fingerprint exactly when they deny the same versions. It is empty when the
+// policy denies nothing. Caches of output the policy filtered key on it, so
+// a replaced policy never serves what the previous one filtered.
+func (p *Policy) Fingerprint() string {
+	if r := p.load(); r != nil {
+		return r.fingerprint
+	}
+	return ""
 }
 
 // Entry is a denied version and, optionally, why it is denied, such as an
@@ -71,7 +118,7 @@ func New(entries []Entry) (*Policy, error) {
 	if len(entries) == 0 {
 		return nil, nil
 	}
-	p := &Policy{packages: make(map[string]map[string]string)}
+	denied := make(map[string]map[string]string)
 	for _, entry := range entries {
 		value := entry.PURL
 		reason := strings.TrimSpace(entry.Reason)
@@ -94,25 +141,51 @@ func New(entries []Entry) (*Policy, error) {
 		if id.channel != "" {
 			key = id.channelKey()
 		}
-		p.add(key, id.version, reason)
+		add(denied, key, id.version, reason)
 		// Debian and RPM filenames leave the epoch out, so an entry with
 		// one also matches the version without it.
 		if pkg.Type == "deb" || pkg.Type == "rpm" {
 			if _, version, ok := strings.Cut(id.version, ":"); ok && version != "" {
-				p.add(key, version, reason)
+				add(denied, key, version, reason)
 			}
 		}
 	}
+	p := &Policy{}
+	p.rules.Store(&rules{packages: denied, fingerprint: fingerprint(denied)})
 	return p, nil
 }
 
-func (p *Policy) add(key, version, reason string) {
-	if p.packages[key] == nil {
-		p.packages[key] = make(map[string]string)
+func add(denied map[string]map[string]string, key, version, reason string) {
+	if denied[key] == nil {
+		denied[key] = make(map[string]string)
 	}
-	if existing, ok := p.packages[key][version]; !ok || existing == "" {
-		p.packages[key][version] = reason
+	if existing, ok := denied[key][version]; !ok || existing == "" {
+		denied[key][version] = reason
 	}
+}
+
+// fingerprint hashes packages in sorted order, each field length-prefixed,
+// so the same entries always give the same fingerprint and different ones
+// never hash the same bytes. Reasons are left out: they don't change which
+// versions filtered output keeps.
+func fingerprint(packages map[string]map[string]string) string {
+	h := sha256.New()
+	var length []byte
+	write := func(field string) {
+		length = binary.AppendUvarint(length[:0], uint64(len(field)))
+		_, _ = h.Write(length)
+		_, _ = io.WriteString(h, field)
+	}
+	for _, key := range slices.Sorted(maps.Keys(packages)) {
+		write(key)
+		versions := slices.Sorted(maps.Keys(packages[key]))
+		length = binary.AppendUvarint(length[:0], uint64(len(versions)))
+		_, _ = h.Write(length)
+		for _, version := range versions {
+			write(version)
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func allowedQualifiers(pkg *purl.PURL) bool {
@@ -133,7 +206,8 @@ func (p *Policy) Denied(value string) bool {
 // Reason reports whether a versioned PURL is denied and the first reason
 // the entries that match it give, "" when none gives one.
 func (p *Policy) Reason(value string) (string, bool) {
-	if p == nil || len(p.packages) == 0 {
+	r := p.load()
+	if r == nil || len(r.packages) == 0 {
 		return "", false
 	}
 	pkg, err := purl.Parse(value)
@@ -159,7 +233,7 @@ func (p *Policy) Reason(value string) (string, bool) {
 	var denied bool
 	for _, version := range versions {
 		for _, key := range keys {
-			if reason, ok := p.packages[key][version]; ok {
+			if reason, ok := r.packages[key][version]; ok {
 				if reason != "" {
 					return reason, true
 				}
@@ -173,7 +247,8 @@ func (p *Policy) Reason(value string) (string, bool) {
 // Versions returns a caller-owned set of denied versions for a package PURL,
 // PyPI's in pypi.CanonicalVersion's form.
 func (p *Policy) Versions(packagePURL string) map[string]bool {
-	if p == nil || len(p.packages) == 0 {
+	r := p.load()
+	if r == nil || len(r.packages) == 0 {
 		return nil
 	}
 	pkg, err := purl.Parse(packagePURL)
@@ -182,11 +257,11 @@ func (p *Policy) Versions(packagePURL string) map[string]bool {
 	}
 	id := identify(pkg)
 	result := make(map[string]bool)
-	for version := range p.packages[id.key] {
+	for version := range r.packages[id.key] {
 		result[version] = true
 	}
 	if id.channel != "" {
-		for version := range p.packages[id.channelKey()] {
+		for version := range r.packages[id.channelKey()] {
 			result[version] = true
 		}
 	}

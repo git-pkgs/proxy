@@ -20,7 +20,7 @@ func (e *DeniedError) Error() string {
 func (e *DeniedError) Unwrap() error { return ErrVersionDenied }
 
 func (p *Proxy) versionDenied(ecosystem, name, version string) bool {
-	if p.Denylist == nil {
+	if p.Denylist.Empty() {
 		return false
 	}
 	return p.Denylist.Denied(canonicalVersionPURL(ecosystem, name, version))

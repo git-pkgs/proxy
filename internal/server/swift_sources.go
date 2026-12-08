@@ -20,11 +20,11 @@ import (
 // and GHSA name it (pkg:swift/github.com/apple/swift-nio), as well as by its
 // registry identity. The proxy stores and compares registry identities, so
 // source repositories are resolved through the upstream's /identifiers: for
-// the denylist at startup, which fails when one can't be, and for retention
+// the denylist at startup and on reload, which fail when one can't be, and for retention
 // before each sweep, which leaves Swift unswept until all are.
 
 // sourceResolveTimeout bounds resolving the denylist's source repositories at
-// startup.
+// startup and on reload.
 const sourceResolveTimeout = time.Minute
 
 // sourceResolver resolves a package PURL that names a package by its source
@@ -115,22 +115,32 @@ func resolveRetentionSources(ctx context.Context, logger *slog.Logger, resolvers
 // repositories through the upstream first. serve and proxy mirror call it
 // once proxy can fetch metadata. An entry that can't be resolved is an
 // error, so neither starts with a denylist that lets its versions through.
+// proxy keeps the *denylist.Policy it is given here for good, so views of it
+// made later share it and ReloadDenylist can replace its entries.
 func ConfigureDenylist(cfg *config.Config, proxy *handler.Proxy) error {
-	entries := cfg.Denylist.Entries()
+	policy, err := resolveDenylist(cfg, proxy, cfg.Denylist.Entries())
+	if err != nil {
+		return fmt.Errorf("configuring denylist: %w", err)
+	}
+	if proxy.Denylist == nil {
+		proxy.Denylist = new(denylist.Policy)
+	}
+	proxy.Denylist.Replace(policy)
+	return nil
+}
+
+// resolveDenylist builds the policy denying entries, with Swift source
+// repositories resolved through cfg's Swift upstream.
+func resolveDenylist(cfg *config.Config, proxy *handler.Proxy, entries []denylist.Entry) (*denylist.Policy, error) {
 	// Report a malformed entry before asking the upstream about any.
 	if _, err := denylist.New(entries); err != nil {
-		return fmt.Errorf("configuring denylist: %w", err)
+		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), sourceResolveTimeout)
 	defer cancel()
 	entries, err := resolveDenylistSources(ctx, handler.NewSwiftHandler(proxy, cfg.BaseURL, cfg.Upstream.Swift), entries)
 	if err != nil {
-		return fmt.Errorf("configuring denylist: %w", err)
+		return nil, err
 	}
-	policy, err := denylist.New(entries)
-	if err != nil {
-		return fmt.Errorf("configuring denylist: %w", err)
-	}
-	proxy.Denylist = policy
-	return nil
+	return denylist.New(entries)
 }
