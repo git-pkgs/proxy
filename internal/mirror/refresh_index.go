@@ -2,6 +2,7 @@ package mirror
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -384,7 +385,24 @@ func (ix refreshIndexes) readDocument(ctx context.Context, url string) ([]byte, 
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("%s: upstream returned %d", url, resp.StatusCode)
 	}
-	return ix.m.proxy.ReadMetadata(resp.Body)
+	return ix.readDocumentBody(resp)
+}
+
+func (ix refreshIndexes) readDocumentBody(resp *http.Response) ([]byte, error) {
+	encoding := strings.Join(resp.Header.Values("Content-Encoding"), ",")
+	switch strings.ToLower(strings.TrimSpace(encoding)) {
+	case "", "identity":
+		return ix.m.proxy.ReadMetadata(resp.Body)
+	case "gzip", "x-gzip":
+		r, err := gzip.NewReader(resp.Body)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = r.Close() }()
+		return ix.m.proxy.ReadMetadata(r)
+	default:
+		return nil, fmt.Errorf("unsupported content encoding %q", encoding)
+	}
 }
 
 func (ix refreshIndexes) storedDocument(ctx context.Context, entry *database.MetadataCacheEntry) ([]byte, bool) {
