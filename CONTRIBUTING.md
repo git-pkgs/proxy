@@ -142,12 +142,15 @@ func (h *NewRegistryHandler) Routes() http.Handler {
 }
 ```
 
-3. **Mount handler** in `internal/server/server.go`:
+3. **Register the handler** in `internal/protocol/router.go` with its configuration key and URL prefix:
 
 ```go
-newHandler := handler.NewNewRegistryHandler(proxy, s.cfg.BaseURL)
-mux.Handle("/newregistry/", http.StripPrefix("/newregistry", newHandler.Routes()))
+{"newregistry", "/newregistry", func(b bindings) http.Handler {
+    return handler.NewNewRegistryHandler(b.proxy, b.baseURL).Routes()
+}},
 ```
+
+Add the key to `config.DisableableEcosystems` so operators can turn the registry off.
 
 4. **Add tests** in `internal/handler/newregistry_test.go`
 
