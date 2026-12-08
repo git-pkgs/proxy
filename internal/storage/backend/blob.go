@@ -85,6 +85,11 @@ type Blob struct {
 	// fileRoot is the directory backing a file:// bucket, empty for cloud
 	// backends. Used only to clear sidecars an earlier version wrote.
 	fileRoot string
+
+	// dirs keeps Delete from removing empty directories while Store is
+	// creating its object's directories and temporary file in them. Store
+	// holds it shared, Delete exclusively, and only on a file:// bucket.
+	dirs sync.RWMutex
 }
 
 // Option configures OpenBucket.
@@ -363,23 +368,26 @@ func (b *Blob) Store(ctx context.Context, path string, r io.Reader) (int64, stri
 }
 
 // newWriterAttempts bounds how often newWriter retries a writer whose
-// directory a concurrent Delete removed.
+// directory another process's Delete removed.
 const newWriterAttempts = 3
 
 // newWriter opens a writer for path. On a file:// bucket, fileblob creates
-// the object's directories and then its temporary file in them, and a Delete
-// clearing the empty directories above another object can remove one of
-// them in between. The temporary file keeps them from then on, so opening
-// again succeeds unless that keeps happening. The writer opens the file
-// eagerly there, so that this happens here rather than on the first write,
-// once the reader can no longer be replayed; fileblob stores no content type
-// anyway.
+// the object's directories and then its temporary file in them, which keeps
+// them from being removed from then on. A Delete clearing the empty
+// directories above another object must not remove one of them in between:
+// dirs keeps that from happening in this process, and for another process
+// sharing the directory newWriter opens again when a directory vanished.
+// The writer opens the file eagerly there, so that this happens here rather
+// than on the first write, once the reader can no longer be replayed;
+// fileblob stores no content type anyway.
 func (b *Blob) newWriter(ctx context.Context, path string, opts *blob.WriterOptions) (*blob.Writer, error) {
 	if b.fileRoot == "" {
 		return b.bucket.NewWriter(ctx, path, opts)
 	}
 	eager := *opts
 	eager.DisableContentTypeDetection = true
+	b.dirs.RLock()
+	defer b.dirs.RUnlock()
 	for attempt := 1; ; attempt++ {
 		w, err := b.bucket.NewWriter(ctx, path, &eager)
 		if err == nil || attempt == newWriterAttempts || !dirVanished(err) {
@@ -390,7 +398,9 @@ func (b *Blob) newWriter(ctx context.Context, path string, opts *blob.WriterOpti
 
 // dirVanished reports whether creating a directory or file failed because a
 // directory on its path was removed meanwhile. Linux reports ENOENT. Darwin
-// reports EINVAL when mkdir runs in a directory being removed.
+// reports EINVAL when mkdir runs in a directory being removed. Windows
+// reports ERROR_ACCESS_DENIED, which a real permission error reports too, so
+// it is not retried there.
 func dirVanished(err error) bool {
 	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.EINVAL)
 }
@@ -433,16 +443,17 @@ func (b *Blob) Exists(ctx context.Context, path string) (bool, error) {
 // Delete removes the object at path. On a file:// bucket it also removes the
 // directories above the object that it leaves empty, up to the bucket root,
 // since fileblob leaves directories behind. Without that every evicted
-// package would keep its package and version directories for good. A fetch
-// creating its directory in one of them concurrently can lose it, and Store
-// retries for that.
+// package would keep its package and version directories for good. See
+// newWriter for a Store creating its directories in one of them meanwhile.
 func (b *Blob) Delete(ctx context.Context, path string) error {
 	err := b.bucket.Delete(ctx, path)
 	if err != nil && !isNotExist(err) {
 		return fmt.Errorf("deleting object: %w", err)
 	}
 	if p := b.localPath(path); p != "" {
+		b.dirs.Lock()
 		b.removeEmptyParents(filepath.Dir(p))
+		b.dirs.Unlock()
 	}
 	return nil
 }

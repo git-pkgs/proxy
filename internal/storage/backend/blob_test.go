@@ -214,11 +214,30 @@ func TestRemoveEmptyParentsUnderRootEndingInSeparator(t *testing.T) {
 	}
 }
 
-// A fetch whose directories a concurrent Delete clears before it creates its
-// file still stores its object.
+// A fetch storing an object while a concurrent Delete clears the empty
+// directories above another one still stores its object.
 func TestBlobStoreSurvivesConcurrentDelete(t *testing.T) {
 	dir := t.TempDir()
 	b := openFileBlob(t, dir)
+	storeDuringDeletes(t, b, b)
+}
+
+// The same holds for a Delete by another process sharing the directory, which
+// the lock in this one does not hold back. Windows reports that race as
+// ERROR_ACCESS_DENIED, which Store cannot tell from a real permission error.
+func TestBlobStoreSurvivesDeleteByAnotherProcess(t *testing.T) {
+	if runtime.GOOS == osWindows {
+		t.Skip("Windows reports a directory being removed as access denied")
+	}
+	dir := t.TempDir()
+	storeDuringDeletes(t, openFileBlob(t, dir), openFileBlob(t, dir))
+}
+
+// storeDuringDeletes has deleter delete objects while store stores siblings
+// in the same version directory, so each delete may clear directories the
+// store is creating.
+func storeDuringDeletes(t *testing.T, store, deleter *Blob) {
+	t.Helper()
 	ctx := context.Background()
 
 	const rounds = 300
@@ -227,24 +246,24 @@ func TestBlobStoreSurvivesConcurrentDelete(t *testing.T) {
 	for i := range rounds {
 		victim := fmt.Sprintf("npm/pkg/1.0.0/%016x/pkg.tgz", 2*i)
 		fetched := fmt.Sprintf("npm/pkg/1.0.0/%016x/pkg.tgz", 2*i+1)
-		if _, _, err := b.Store(ctx, victim, strings.NewReader("content")); err != nil {
+		if _, _, err := store.Store(ctx, victim, strings.NewReader("content")); err != nil {
 			t.Fatalf("Store(%q): %v", victim, err)
 		}
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			if err := b.Delete(ctx, victim); err != nil {
+			if err := deleter.Delete(ctx, victim); err != nil {
 				errs <- fmt.Errorf("Delete(%q): %w", victim, err)
 			}
 		}()
 		go func() {
 			defer wg.Done()
-			if _, _, err := b.Store(ctx, fetched, strings.NewReader("content")); err != nil {
+			if _, _, err := store.Store(ctx, fetched, strings.NewReader("content")); err != nil {
 				errs <- fmt.Errorf("Store(%q): %w", fetched, err)
 			}
 		}()
 		wg.Wait()
-		if err := b.Delete(ctx, fetched); err != nil {
+		if err := store.Delete(ctx, fetched); err != nil {
 			t.Fatalf("Delete(%q): %v", fetched, err)
 		}
 	}
