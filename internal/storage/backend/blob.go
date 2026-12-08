@@ -393,15 +393,25 @@ func (b *Blob) newWriter(ctx context.Context, path string, opts *blob.WriterOpti
 		if err == nil || attempt == newWriterAttempts || !dirVanished(err) {
 			return w, err
 		}
+		time.Sleep(time.Duration(attempt) * newWriterBackoff)
 	}
 }
 
+// newWriterBackoff is how long newWriter waits before its first retry, and
+// it waits that much longer before each further one, so that a directory
+// another process is removing is gone by then.
+const newWriterBackoff = 10 * time.Millisecond
+
 // dirVanished reports whether creating a directory or file failed because a
 // directory on its path was removed meanwhile. Linux reports ENOENT. Darwin
-// reports EINVAL when mkdir runs in a directory being removed. Windows
-// reports ERROR_ACCESS_DENIED, which a real permission error reports too, so
-// it is not retried there.
+// reports EINVAL when mkdir runs in a directory being removed, and Windows
+// ERROR_ACCESS_DENIED while the directory is pending deletion. A real
+// permission error reports that too, and is retried as well, at the cost of
+// the backoff.
 func dirVanished(err error) bool {
+	if runtime.GOOS == osWindows && errors.Is(err, fs.ErrPermission) {
+		return true
+	}
 	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.EINVAL)
 }
 

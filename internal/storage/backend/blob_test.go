@@ -223,12 +223,8 @@ func TestBlobStoreSurvivesConcurrentDelete(t *testing.T) {
 }
 
 // The same holds for a Delete by another process sharing the directory, which
-// the lock in this one does not hold back. Windows reports that race as
-// ERROR_ACCESS_DENIED, which Store cannot tell from a real permission error.
+// the lock in this one does not hold back.
 func TestBlobStoreSurvivesDeleteByAnotherProcess(t *testing.T) {
-	if runtime.GOOS == osWindows {
-		t.Skip("Windows reports a directory being removed as access denied")
-	}
 	dir := t.TempDir()
 	storeDuringDeletes(t, openFileBlob(t, dir), openFileBlob(t, dir))
 }
