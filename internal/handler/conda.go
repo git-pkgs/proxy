@@ -204,7 +204,8 @@ func refuseUnfilteredRepodata(w http.ResponseWriter) {
 	http.Error(w, "only repodata.json is served while cooldown is enabled", http.StatusNotFound)
 }
 
-// handleRepodata filters the compressed index directly from storage when cached.
+// handleRepodata filters repodata as a stream. A stored index can be
+// revalidated by ETag without buffering the decompressed document.
 func (h *CondaHandler) handleRepodata(w http.ResponseWriter, r *http.Request) {
 	if !h.cooldownEnabled() {
 		h.proxyCached(w, r)
@@ -221,11 +222,11 @@ func (h *CondaHandler) handleRepodata(w http.ResponseWriter, r *http.Request) {
 	cacheKey := h.metadataCacheKey(r.URL.Path)
 	now := time.Now()
 	res := h.repodata(r.Context(), cacheKey, upstreamURL, false)
-	if streamRepodataDirectly(res.err) {
+	body, encoding, err := h.openRepodata(r.Context(), cacheKey, upstreamURL, &res)
+	if streamRepodataDirectly(err) {
 		h.streamRepodata(w, r, upstreamURL)
 		return
 	}
-	body, encoding, err := h.openRepodata(r.Context(), cacheKey, upstreamURL, &res)
 	if err != nil {
 		p.writeMetadataFetchError(w, err)
 		return
@@ -254,8 +255,10 @@ func (h *CondaHandler) repodata(ctx context.Context, key, url string, refresh bo
 	}
 	var res metadataResult
 	if refresh {
-		entry, _ := p.DB.GetMetadataCache("conda", key)
-		res = p.fetchStoredMetadata(ctx, "conda", key, url, "*/*", "gzip", nil, entry)
+		p.Logger.Info("cooldown: cached metadata lacks the version, fetching it again", "ecosystem", "conda", "url", url)
+		entry, _ := p.storedMetadataEntryState(ctx, "conda", key, "gzip", "")
+		flightKey := storedMetadataKey("conda", key, url, "*/*", "gzip")
+		res = p.storedMetadataMiss(ctx, flightKey, "conda", key, url, "*/*", "gzip", nil, "", entry)
 		if res.stale {
 			res.err = res.upstreamErr
 		}
@@ -284,8 +287,11 @@ func (h *CondaHandler) openRepodata(ctx context.Context, key, url string, res *m
 		}
 		res.digest = res.entry.ContentDigest.String
 		body, err = p.openMetadataEntry(ctx, "conda", key, res.entry)
+		if err != nil {
+			return nil, "", notStored("opening repodata: ", err)
+		}
 	}
-	return body, res.entry.ContentEncoding.String, err
+	return body, res.entry.ContentEncoding.String, nil
 }
 
 // streamRepodata filters repodata.json as it streams from upstream, without
@@ -484,11 +490,12 @@ func (h *CondaHandler) publishTime(r *http.Request, channel, arch, filename stri
 	// The index is built once for the downloads joining it, so a client
 	// that hangs up doesn't fail the others.
 	ctx := context.WithoutCancel(r.Context())
-	build := func(res metadataResult) (map[string]time.Time, error) {
-		if streamRepodataDirectly(res.err) {
+	build := func(res *metadataResult) (map[string]time.Time, error) {
+		body, encoding, err := h.openRepodata(ctx, cacheKey, upstreamURL, res)
+		if streamRepodataDirectly(err) {
+			res.digest = "" // The stream can differ from the stored copy.
 			return h.streamRepodataIndex(ctx, upstreamURL)
 		}
-		body, encoding, err := h.openRepodata(ctx, cacheKey, upstreamURL, &res)
 		if err != nil {
 			return nil, err
 		}

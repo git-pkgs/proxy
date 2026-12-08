@@ -3,6 +3,7 @@ package handler
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -348,6 +349,47 @@ func TestCondaStreamsLargeCachedIndexForCooldown(t *testing.T) {
 			}
 			if calls.Load() != 1 {
 				t.Errorf("registry requests = %d, want 1", calls.Load())
+			}
+		})
+	}
+}
+
+func TestCondaStreamsRepodataAfterFailedCacheRepair(t *testing.T) {
+	c := condaCooldownCase(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c.metadata(w, r, map[string]time.Time{
+			cooldownOldVersion:    time.Now().Add(-30 * 24 * time.Hour),
+			cooldownRecentVersion: time.Now(),
+		})
+	}))
+	defer upstream.Close()
+	for _, tt := range []struct {
+		name     string
+		storeErr error
+	}{
+		{"cannot store replacement", errors.New("write failed")},
+		{"cannot reopen replacement", nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p, _, store, _ := setupTestProxy(t)
+			p.CacheMetadata = true
+			p.MetadataTTL = time.Hour
+			p.Cooldown = &cooldown.Config{Default: "7d"}
+			h := c.handler(p, upstream.URL)
+			const path = "/conda-forge/noarch/repodata.json"
+			if w := getWith(t, h, path, nil); w.Code != http.StatusOK {
+				t.Fatalf("warming cache: %d %s", w.Code, w.Body.String())
+			}
+			c.seedCachedArtifact(t, p, cooldownRecentVersion)
+			store.openErr = errors.New("cannot open cached object")
+			store.storeErr = tt.storeErr
+
+			w := getWith(t, h, path, nil)
+			if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "demo-"+cooldownOldVersion) || strings.Contains(w.Body.String(), "demo-"+cooldownRecentVersion) {
+				t.Errorf("filtered repodata: %d %s", w.Code, w.Body.String())
+			}
+			if w := getWith(t, h, c.path(cooldownRecentVersion), nil); w.Code != http.StatusNotFound {
+				t.Errorf("download in cooldown: %d %s", w.Code, w.Body.String())
 			}
 		})
 	}

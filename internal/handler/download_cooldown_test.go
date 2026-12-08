@@ -411,7 +411,7 @@ func TestPublishIndexBuildsOncePerDocument(t *testing.T) {
 	proxy, _, _, _ := setupTestProxy(t)
 	proxy.CacheMetadata = true
 	builds := 0
-	build := func(res metadataResult) (map[string]bool, error) {
+	build := func(res *metadataResult) (map[string]bool, error) {
 		builds++
 		return map[string]bool{string(res.body): true}, nil
 	}
