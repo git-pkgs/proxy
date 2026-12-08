@@ -58,19 +58,42 @@ var (
 func RewriteSimpleHTML(body []byte, filteredVersions map[string]bool, o Options) []byte {
 	if len(filteredVersions) > 0 {
 		filteredVersions = canonicalVersions(filteredVersions)
-		body = simpleLinkRe.ReplaceAllFunc(body, func(match []byte) []byte {
-			innerMatch := simpleLinkTextRe.FindSubmatch(match)
-			if len(innerMatch) < minSubmatchParts {
+		withheld := func(label []byte) bool {
+			_, version := FilenameIdentity(strings.TrimSpace(string(label)))
+			return version != "" && filteredVersions[CanonicalVersion(version)]
+		}
+		if hasWithheldLabel(body, withheld) {
+			body = simpleLinkRe.ReplaceAllFunc(body, func(match []byte) []byte {
+				parts := simpleLinkTextRe.FindSubmatch(match)
+				if len(parts) >= minSubmatchParts && withheld(parts[1]) {
+					return nil
+				}
 				return match
-			}
-			_, version := FilenameIdentity(strings.TrimSpace(string(innerMatch[1])))
-			if version != "" && filteredVersions[CanonicalVersion(version)] {
-				return nil
-			}
-			return match
-		})
+			})
+		}
 	}
 	return RewriteDownloadHrefs(body, o)
+}
+
+// The href filter usually removes all withheld files before this pass.
+// Only match whole anchors if their display text could remove another link.
+func hasWithheldLabel(body []byte, withheld func([]byte) bool) bool {
+	const closeTag = "</a>"
+	for pos := 0; pos < len(body); {
+		offset := bytes.Index(body[pos:], []byte(closeTag))
+		if offset < 0 {
+			break
+		}
+		end := pos + offset
+		// simpleLinkTextRe starts at the first > after the preceding <.
+		start := bytes.LastIndexByte(body[:end], '<') + 1
+		_, label, ok := bytes.Cut(body[start:end], []byte(">"))
+		if ok && len(label) > 0 && withheld(label) {
+			return true
+		}
+		pos = end + len(closeTag)
+	}
+	return false
 }
 
 // RewriteDownloadHrefs points href attributes for files on the download host
