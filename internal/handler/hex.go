@@ -58,13 +58,15 @@ func (h *HexHandler) Routes() http.Handler {
 	// Package tarballs (cache these)
 	mux.HandleFunc("GET /tarballs/{filename}", h.handleDownload)
 
-	// Registry resources (cached for offline)
-	mux.HandleFunc("GET /names", h.proxyCached)
-	mux.HandleFunc("GET /versions", h.proxyCached)
+	// Registry freshness signatures must accompany both 200 and 304 responses.
+	mux.HandleFunc("GET /names", h.proxyUpstream)
+	mux.HandleFunc("GET /versions", h.proxyUpstream)
 	mux.HandleFunc("GET /packages/{name}", h.handlePackages)
 
 	// Public keys
 	mux.HandleFunc("GET /public_key", h.proxyUpstream)
+	mux.HandleFunc("GET /keys/intermediate", h.proxyUpstream)
+	mux.HandleFunc("GET /keys/signing", h.proxyUpstream)
 
 	return mux
 }
@@ -106,7 +108,7 @@ const hexAPIURL = "https://hex.pm"
 func (h *HexHandler) handlePackages(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if name == "" || !h.proxy.cooldownApplies("hex", name) {
-		h.proxyCached(w, r)
+		h.proxyUpstream(w, r)
 		return
 	}
 
@@ -295,13 +297,28 @@ func extractProtobufBytes(data []byte, fieldNum protowire.Number) ([]byte, error
 	return hex.BytesField(data, fieldNum)
 }
 
-// proxyCached forwards a request with metadata caching.
-func (h *HexHandler) proxyCached(w http.ResponseWriter, r *http.Request) {
-	cacheKey := strings.TrimPrefix(r.URL.Path, "/")
-	h.proxy.ProxyCached(w, r, h.upstreamURL+r.URL.Path, "hex", cacheKey, "*/*")
-}
-
 // proxyUpstream forwards a request to hex.pm without caching.
 func (h *HexHandler) proxyUpstream(w http.ResponseWriter, r *http.Request) {
-	h.proxy.ProxyUpstream(w, r, h.upstreamURL+r.URL.Path, []string{"Accept"})
+	r = r.Clone(r.Context())
+	r.Header.Set(headerAcceptEncoding, "identity")
+	resp, err := h.proxy.upstreamRequest(r, h.upstreamURL+r.URL.Path, []string{
+		"Accept", headerAcceptEncoding, "If-None-Match", "If-Modified-Since",
+	})
+	if err != nil {
+		h.proxy.relayUpstream(w, r, resp, err)
+		return
+	}
+	defer func() { _ = resp.Body.Close() }()
+	h.proxy.relayResponse(w, r, resp, copyHexRegistryHeaders)
+}
+
+func copyHexRegistryHeaders(dst, src http.Header) {
+	for _, header := range []string{
+		headerContentType, headerContentLength, headerContentEncoding, headerLastModified, headerETag,
+		"X-Hex-Freshness", "Retry-After", "Location", "WWW-Authenticate",
+	} {
+		if values := src.Values(header); len(values) > 0 {
+			dst[http.CanonicalHeaderKey(header)] = append([]string(nil), values...)
+		}
+	}
 }
