@@ -1,15 +1,22 @@
 package handler
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/git-pkgs/proxy/internal/metrics/prom"
 	"github.com/git-pkgs/registries/fetch"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
 func TestSimpleRootCachesEachRepresentation(t *testing.T) {
@@ -28,6 +35,8 @@ func TestSimpleRootCachesEachRepresentation(t *testing.T) {
 	p.CacheMetadata = true
 	p.MetadataTTL = time.Hour
 	p.MetadataMaxSize = 4
+	hits := prom.CacheHits.WithLabelValues("pypi", prom.CacheKindMetadata)
+	before := testutil.ToFloat64(hits)
 	for range 2 {
 		for _, accept := range []string{pypiLegacyHTML, pypiSimpleJSON} {
 			w := httptest.NewRecorder()
@@ -42,6 +51,9 @@ func TestSimpleRootCachesEachRepresentation(t *testing.T) {
 				t.Fatalf("root %s = %d %q %v", accept, w.Code, w.Body.String(), w.Header())
 			}
 		}
+	}
+	if got := testutil.ToFloat64(hits) - before; got != 2 {
+		t.Errorf("metadata hits = %v, want 2", got)
 	}
 	if counts[pypiLegacyHTML] != 1 || counts[pypiSimpleJSON] != 1 {
 		t.Errorf("registry GETs by Accept = %v", counts)
@@ -102,5 +114,244 @@ func TestSimpleRootServesIndexBeyondStorageLimit(t *testing.T) {
 		if w.Code != http.StatusOK || w.Body.String() != body || count != i {
 			t.Fatalf("request %d: status %d, bytes %d, registry GETs %d", i, w.Code, w.Body.Len(), count)
 		}
+	}
+}
+
+func simpleRootRequest(routes http.Handler, accept string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodGet, "/simple/", nil)
+	req.Header.Set("Accept", accept)
+	w := httptest.NewRecorder()
+	routes.ServeHTTP(w, req)
+	return w
+}
+
+func TestSimpleRootRevalidation(t *testing.T) {
+	for _, accept := range []string{pypiLegacyHTML, pypiSimpleJSON} {
+		t.Run(accept, func(t *testing.T) { testSimpleRootRevalidation(t, accept) })
+	}
+}
+
+func testSimpleRootRevalidation(t *testing.T, accept string) {
+	t.Helper()
+	const modified = "Mon, 01 Dec 2025 12:00:00 GMT"
+	body := `{"projects":[{"name":"demo"}]}`
+	if accept == pypiLegacyHTML {
+		body = `<a href="/simple/demo/">demo</a>`
+	}
+	state := http.StatusOK
+	calls := 0
+	h, p := setupPyPIHandler(t, func(r *http.Request) (*http.Response, error) {
+		calls++
+		if calls > 1 && state != http.StatusBadGateway {
+			if accept == pypiSimpleJSON && r.Header.Get("If-None-Match") != `"v1"` {
+				t.Errorf("conditional headers = %v", r.Header)
+			}
+			if accept == pypiLegacyHTML && r.Header.Get("If-Modified-Since") != modified {
+				t.Errorf("conditional headers = %v", r.Header)
+			}
+		}
+		if state == 0 {
+			return nil, errors.New("registry offline")
+		}
+		resp := pypiHTTPResponse(r, accept, body)
+		resp.StatusCode = state
+		if accept == pypiSimpleJSON {
+			resp.Header.Set(headerETag, `"v1"`)
+		} else {
+			resp.Header.Set(headerLastModified, modified)
+		}
+		resp.Header.Set("X-PyPI-Last-Serial", "42")
+		return resp, nil
+	})
+	p.CacheMetadata = true
+	p.MetadataTTL = time.Hour
+	routes := h.Routes()
+	first := simpleRootRequest(routes, accept)
+	key := hashedCacheKey("simple-root", h.upstreamURL+"/simple/", accept)
+	check := func(w *httptest.ResponseRecorder, stale bool) {
+		t.Helper()
+		if w.Code != http.StatusOK || w.Body.String() != first.Body.String() || w.Header().Get("X-PyPI-Last-Serial") != "42" || (w.Header().Get("Warning") == staleWarning) != stale {
+			t.Fatalf("response = %d %q %v, want original listing (stale=%v)", w.Code, w.Body.String(), w.Header(), stale)
+		}
+	}
+	expireMetadata(t, p.DB, "pypi", key)
+	state = http.StatusNotModified
+	check(simpleRootRequest(routes, accept), false)
+	check(simpleRootRequest(routes, accept), false)
+	if calls != 2 {
+		t.Fatalf("GETs after revalidation and fresh hit = %d, want 2", calls)
+	}
+	expireMetadata(t, p.DB, "pypi", key)
+	state = http.StatusServiceUnavailable
+	check(simpleRootRequest(routes, accept), true)
+	state = 0
+	check(simpleRootRequest(routes, accept), true)
+	state = http.StatusForbidden
+	if w := simpleRootRequest(routes, accept); w.Code != state {
+		t.Errorf("registry denial = %d, want %d", w.Code, state)
+	}
+	state = http.StatusBadGateway
+	if w := simpleRootRequest(routes, accept); w.Code != state {
+		t.Errorf("after denial: status = %d, want %d", w.Code, state)
+	}
+
+}
+
+func TestSimpleRootConcurrentFill(t *testing.T) {
+	for _, across := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replicas=%t", across), func(t *testing.T) {
+			testSimpleRootConcurrentFill(t, across)
+		})
+	}
+}
+
+func testSimpleRootConcurrentFill(t *testing.T, across bool) {
+	t.Helper()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			close(started)
+		}
+		w.Header().Set(headerContentType, pypiSimpleJSON)
+		w.Header().Set("X-PyPI-Last-Serial", "43")
+		_, _ = io.WriteString(w, `{"projects":[`)
+		w.(http.Flusher).Flush()
+		<-release
+		_, _ = io.WriteString(w, `{"name":"demo"}]}`)
+	}))
+	t.Cleanup(upstream.Close)
+	var first, second *Proxy
+	if across {
+		first, second, _ = sharedInstances(t)
+	} else {
+		first, _, _, _ = setupTestProxy(t)
+		second = first
+	}
+	for _, p := range []*Proxy{first, second} {
+		p.MetadataTTL = time.Hour
+		p.CacheMetadata = true
+		p.HTTPClient = upstream.Client()
+	}
+	start := func(p *Proxy, ctx context.Context) <-chan *httptest.ResponseRecorder {
+		ch := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			w := httptest.NewRecorder()
+			req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/simple/", nil)
+			req.Header.Set("Accept", pypiSimpleJSON)
+			NewPyPIHandlerWithUpstreams(p, "http://proxy.test", upstream.URL, "").Routes().ServeHTTP(w, req)
+			ch <- w
+		}()
+		return ch
+	}
+	a := start(first, t.Context())
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("registry GET did not start")
+	}
+	waits := testutil.ToFloat64(prom.FetchLeaseWaits.WithLabelValues(prom.CacheKindMetadata))
+	b := start(second, t.Context())
+	if across {
+		waitForLeaseWaits(t, prom.CacheKindMetadata, waits)
+	} else {
+		// A canceled waiter must leave while the upstream body is still streaming.
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		defer cancel()
+		if got := <-start(second, ctx); got.Code == http.StatusOK {
+			t.Fatal("canceled waiter got a listing")
+		}
+	}
+	unblock()
+	for _, ch := range []<-chan *httptest.ResponseRecorder{a, b} {
+		w := <-ch
+		if w.Code != http.StatusOK || w.Body.String() != `{"projects":[{"name":"demo"}]}` || w.Header().Get("X-PyPI-Last-Serial") != "43" {
+			t.Fatalf("listing = %d %q %v", w.Code, w.Body.String(), w.Header())
+		}
+	}
+	if got := calls.Load(); got != 1 {
+		t.Errorf("registry GETs = %d, want 1", got)
+	}
+}
+
+func TestSimpleRootRetries304WithCorruptCache(t *testing.T) {
+	var validators []string
+	var corrupt func()
+	h, p := setupPyPIHandler(t, func(r *http.Request) (*http.Response, error) {
+		tag := r.Header.Get("If-None-Match")
+		validators = append(validators, tag)
+		resp := pypiHTTPResponse(r, pypiSimpleJSON, `{"projects":[]}`)
+		resp.Header.Set(headerETag, `"v1"`)
+		if tag != "" {
+			corrupt()
+			resp.StatusCode = http.StatusNotModified
+		}
+		return resp, nil
+	})
+	p.CacheMetadata = true
+	p.MetadataTTL = time.Hour
+	routes := h.Routes()
+	first := simpleRootRequest(routes, pypiSimpleJSON)
+	key := hashedCacheKey("simple-root", h.upstreamURL+"/simple/", pypiSimpleJSON)
+	expireMetadata(t, p.DB, "pypi", key)
+	entry, err := p.DB.GetMetadataCache("pypi", key)
+	if err != nil || entry == nil {
+		t.Fatalf("root cache entry = %v, %v", entry, err)
+	}
+	corrupt = func() {
+		if _, _, err := p.Storage.Store(t.Context(), entry.StoragePath, strings.NewReader("ETag: \"v1\"\r\n\r\nwrong body")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recovered := simpleRootRequest(routes, pypiSimpleJSON)
+	if recovered.Code != http.StatusOK || recovered.Body.String() != first.Body.String() || !slices.Equal(validators, []string{"", `"v1"`, ""}) {
+		t.Fatalf("recovery = %d %q, validators %q", recovered.Code, recovered.Body, validators)
+	}
+}
+
+func TestSimpleRootUpdatesHeadersOnRevalidation(t *testing.T) {
+	const accept = pypiSimpleJSON
+	var calls int
+	h, p := setupPyPIHandler(t, func(r *http.Request) (*http.Response, error) {
+		calls++
+		resp := pypiHTTPResponse(r, accept, `{"projects":[]}`)
+		resp.Header.Set(headerETag, `"index"`)
+		resp.Header.Set("X-PyPI-Last-Serial", "45")
+		switch calls {
+		case 1:
+			resp.Header.Set("X-PyPI-Last-Serial", "44")
+		case 2:
+			if r.Header.Get("If-None-Match") != `"index"` {
+				t.Error("missing validator")
+			}
+			resp.StatusCode = http.StatusNotModified
+		case 3:
+			if r.Header.Get("If-None-Match") != "" {
+				t.Error("retry was conditional")
+			}
+			resp.Header.Set("Cache-Control", "public, must-revalidate")
+		default:
+			return nil, errors.New("registry offline")
+		}
+		return resp, nil
+	})
+	p.CacheMetadata = true
+	p.MetadataTTL = time.Hour
+	routes := h.Routes()
+	simpleRootRequest(routes, accept)
+	key := hashedCacheKey("simple-root", h.upstreamURL+"/simple/", accept)
+	expireMetadata(t, p.DB, "pypi", key)
+	for range 2 {
+		w := simpleRootRequest(routes, accept)
+		if w.Code != http.StatusOK || w.Header().Get("X-PyPI-Last-Serial") != "45" || calls != 3 {
+			t.Fatalf("response = %d %v, GETs = %d", w.Code, w.Header(), calls)
+		}
+	}
+	expireMetadata(t, p.DB, "pypi", key)
+	if w := simpleRootRequest(routes, accept); w.Code != http.StatusBadGateway {
+		t.Errorf("offline with must-revalidate = %d", w.Code)
 	}
 }
