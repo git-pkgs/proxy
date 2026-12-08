@@ -92,6 +92,13 @@ func TestReleaseVersions(t *testing.T) {
 	}
 }
 
+func TestReleaseVersionsRejectsTruncatedFieldAfterRelease(t *testing.T) {
+	got, err := ReleaseVersions(append(pkg("1.0.0"), truncatedFixed32()...))
+	if err == nil || !slices.Equal(got, []string{"1.0.0"}) {
+		t.Fatalf("ReleaseVersions = %v, %v; want first version and an error", got, err)
+	}
+}
+
 func TestFilterReleasesKeepsOtherFields(t *testing.T) {
 	var seen []string
 	got, err := FilterReleases(pkg("1.0.0", "2.0.0", "3.0.0"),
