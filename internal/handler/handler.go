@@ -294,8 +294,9 @@ type Proxy struct {
 
 	// inFlightMeta does the same for metadata misses. Keyed by
 	// metadataCoalesceKey.
-	metaMu       sync.Mutex
-	inFlightMeta map[string]*inflightMetadata
+	metaMu          sync.Mutex
+	inFlightMeta    map[string]*inflightMetadata
+	simpleRootFills sync.Map
 
 	// metaDetachSlots caps the metadata fetches that keep running after
 	// their caller went away (see coalesceMetadata). Guarded by metaMu

@@ -65,7 +65,7 @@ func TestWithCooldownCopiesProxyFields(t *testing.T) {
 		switch name {
 		case "Cooldown", "ShortestCooldown", "LongestCooldown", "shared":
 			continue
-		case "fetchMu", "inFlight", "detachSlots", "metaMu", "inFlightMeta", "metaDetachSlots", "refreshing", "refreshes", "publishIndexes", "cooldownWatch", "viewCooldown":
+		case "fetchMu", "inFlight", "detachSlots", "metaMu", "inFlightMeta", "simpleRootFills", "metaDetachSlots", "refreshing", "refreshes", "publishIndexes", "cooldownWatch", "viewCooldown":
 			if !after.IsZero() {
 				t.Errorf("view field %s is not empty", name)
 			}

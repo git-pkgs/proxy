@@ -8,10 +8,12 @@ import (
 	"io"
 	"net/http"
 	"net/textproto"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/git-pkgs/proxy/internal/database"
+	"github.com/git-pkgs/proxy/internal/metrics"
 )
 
 // The root index can exceed the metadata buffer. Keep its response headers
@@ -28,44 +30,200 @@ func (h *PyPIHandler) simpleRootResponse(client *http.Request, target, accept st
 		return p.HTTPClient.Do(req)
 	}
 	key := hashedCacheKey("simple-root", target, accept)
-	entry, _ := p.DB.GetMetadataCache("pypi", key)
-	if entry != nil && entry.FetchedAt.Valid && time.Since(entry.FetchedAt.Time) < p.MetadataTTL {
-		if resp, err := h.openSimpleRoot(ctx, key, entry); err == nil {
-			p.recordMetadataRead(entry)
-			return resp, nil
-		}
+	if cached, _ := h.freshSimpleRoot(ctx, key); cached != nil {
+		return cached, nil
 	}
-	resp, err := p.HTTPClient.Do(req)
-	if err != nil || resp.StatusCode != http.StatusOK || client.Method == http.MethodHead || !cacheableSimpleRoot(resp) {
+	// Only configured upstreams and negotiated root representations have gates.
+	gates := &p.sharedProxy().simpleRootFills
+	value, _ := gates.LoadOrStore(key, make(chan struct{}, 1))
+	gate := value.(chan struct{})
+	select {
+	case gate <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return h.fillSimpleRoot(req, key, client.Method == http.MethodHead, func() { <-gate })
+}
+
+func (h *PyPIHandler) freshSimpleRoot(ctx context.Context, key string) (*http.Response, *database.MetadataCacheEntry) {
+	entry, _ := h.proxy.DB.GetMetadataCache("pypi", key)
+	if entry == nil || !entry.FetchedAt.Valid || time.Since(entry.FetchedAt.Time) >= h.proxy.MetadataTTL {
+		return nil, entry
+	}
+	cached, err := h.openSimpleRoot(ctx, key, entry)
+	if err != nil {
+		return nil, entry
+	}
+	h.proxy.recordStreamedMetadataHit("pypi", entry)
+	return cached, entry
+}
+
+func (h *PyPIHandler) fillSimpleRoot(req *http.Request, key string, head bool, unlockLocal func()) (*http.Response, error) {
+	ctx := req.Context()
+	p := h.proxy
+	cached, entry := h.freshSimpleRoot(ctx, key)
+	if cached != nil {
+		unlockLocal()
+		return cached, nil
+	}
+
+	fresh := func() bool {
+		cached, entry = h.freshSimpleRoot(ctx, key)
+		return cached != nil
+	}
+	unlockLease, outcome, err := p.awaitFetchLease(ctx, metrics.CacheKindMetadata, key, fresh)
+	if err != nil {
+		unlockLocal()
+		return nil, err
+	}
+	release := func(failed bool) {
+		unlockLease(failed)
+		unlockLocal()
+	}
+	if outcome == leaseStored || (p.fetchLeasesEnabled() && fresh()) {
+		release(false)
+		return cached, nil
+	}
+	p.recordMetadataCacheMiss("pypi")
+	if entry != nil {
+		cached, _ = h.openSimpleRoot(ctx, key, entry)
+	}
+	resp, stale, err := h.revalidateSimpleRoot(req, key, entry, cached, outcome == leaseFailed)
+	if resp == cached || err != nil || resp.StatusCode != http.StatusOK || head || outcome == leaseFailed {
+		release(stale || err != nil || (resp != nil && shouldServeStaleManifest(resp.StatusCode)))
 		return resp, err
 	}
-	limit := p.MetadataStreamMaxSize
-	if limit <= 0 {
-		limit = defaultMetadataStreamMaxSize
-	}
-	if resp.ContentLength > limit {
-		return resp, nil
-	}
-	var headers bytes.Buffer
-	if err := resp.Header.Write(&headers); err != nil {
-		return resp, nil
-	}
-	headers.WriteString("\r\n")
-	if headers.Len() > http.DefaultMaxHeaderBytes {
-		return resp, nil
-	}
-	resp.Body = h.cacheSimpleRoot(ctx, key, target, &headers, resp.Body, limit)
+	h.storeSimpleRoot(req, key, resp, release)
 	return resp, nil
 }
 
-func (h *PyPIHandler) cacheSimpleRoot(ctx context.Context, key, target string, headers io.Reader, upstream io.ReadCloser, limit int64) io.ReadCloser {
+func (h *PyPIHandler) storeSimpleRoot(req *http.Request, key string, resp *http.Response, release func(bool)) {
+	limit := h.proxy.MetadataStreamMaxSize
+	if limit <= 0 {
+		limit = defaultMetadataStreamMaxSize
+	}
+	if resp.ContentLength > limit || !cacheableSimpleRoot(resp) {
+		release(false)
+		return
+	}
+	var headers bytes.Buffer
+	if err := resp.Header.Write(&headers); err != nil {
+		release(false)
+		return
+	}
+	headers.WriteString("\r\n")
+	if headers.Len() > http.DefaultMaxHeaderBytes {
+		release(false)
+		return
+	}
+	resp.Body = h.cacheSimpleRoot(req.Context(), key, req.URL.String(), &headers, resp.Body, limit, release)
+}
+
+// Read validators from the stored headers so existing root entries can be revalidated.
+func (h *PyPIHandler) revalidateSimpleRoot(req *http.Request, key string, entry *database.MetadataCacheEntry, cached *http.Response, failedElsewhere bool) (*http.Response, bool, error) {
+	p := h.proxy
+	ctx := req.Context()
+	if cached == nil {
+		resp, err := p.HTTPClient.Do(req)
+		return resp, false, err
+	}
+	if etag := cached.Header.Get(headerETag); etag != "" {
+		req.Header.Set("If-None-Match", etag)
+	}
+	if modified := cached.Header.Get(headerLastModified); modified != "" {
+		req.Header.Set("If-Modified-Since", modified)
+	}
+
+	var resp *http.Response
+	var err error
+	if !failedElsewhere {
+		resp, err = p.HTTPClient.Do(req)
+	}
+	stale := failedElsewhere || err != nil || shouldServeStaleManifest(resp.StatusCode)
+	confirmed := resp != nil && resp.StatusCode == http.StatusNotModified && unchangedSimpleRootHeaders(cached, resp)
+	if (confirmed || stale && allowsStaleSimpleRoot(cached.Header)) && ctx.Err() == nil && p.storedCopyConfirmed(ctx, entry, true) {
+		if stale {
+			cached.Header.Add("Warning", staleWarning)
+		} else {
+			confirmed, err = p.DB.RefreshMetadataCache("pypi", key, entry.ContentDigest.String, time.Now())
+		}
+		if stale || (confirmed && err == nil) {
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+			p.recordStreamedMetadataHit("pypi", entry)
+			return cached, stale, nil
+		}
+	}
+	_ = cached.Body.Close()
+	if resp != nil && resp.StatusCode == http.StatusNotModified {
+		if !cacheableSimpleRoot(resp) {
+			h.discardSimpleRoot(key, entry)
+		}
+		_ = resp.Body.Close()
+	}
+	if failedElsewhere || (resp != nil && resp.StatusCode == http.StatusNotModified) {
+		req.Header.Del("If-None-Match")
+		req.Header.Del("If-Modified-Since")
+		resp, err = p.HTTPClient.Do(req)
+	}
+	if resp != nil && supersedesSimpleRoot(resp) {
+		h.discardSimpleRoot(key, entry)
+	}
+	return resp, false, err
+}
+
+// The stored headers travel with the body. Fetch a new copy if the 304 changes them.
+func unchangedSimpleRootHeaders(cached, confirmation *http.Response) bool {
+	if !cacheableSimpleRoot(confirmation) {
+		return false
+	}
+	for _, name := range []string{headerETag, headerLastModified, "X-PyPI-Last-Serial", headerContentType, headerContentEncoding, "Vary", "Cache-Control"} {
+		if values := confirmation.Header.Values(name); len(values) > 0 && !slices.Equal(values, cached.Header.Values(name)) {
+			return false
+		}
+	}
+	return true
+}
+
+func allowsStaleSimpleRoot(headers http.Header) bool {
+	for _, directive := range strings.Split(strings.Join(headers.Values("Cache-Control"), ","), ",") {
+		name, _, _ := strings.Cut(directive, "=")
+		switch strings.ToLower(strings.TrimSpace(name)) {
+		case "must-revalidate", "proxy-revalidate", "s-maxage":
+			return false
+		}
+	}
+	return true
+}
+
+func supersedesSimpleRoot(resp *http.Response) bool {
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return !cacheableSimpleRoot(resp)
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusGone:
+		return true
+	default:
+		return false
+	}
+}
+
+// A denial or a private replacement rules out serving the previous public listing on a later outage.
+func (h *PyPIHandler) discardSimpleRoot(key string, entry *database.MetadataCacheEntry) {
+	if err := h.proxy.DB.DiscardMetadataCache("pypi", key, entry.StoragePath, entry.ContentDigest.String); err != nil {
+		h.proxy.Logger.Warn("failed to discard PyPI root index", "key", key, "error", err)
+	}
+}
+
+func (h *PyPIHandler) cacheSimpleRoot(ctx context.Context, key, target string, headers io.Reader, upstream io.ReadCloser, limit int64, release func(bool)) io.ReadCloser {
 	r, w := io.Pipe()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		defer func() { _ = r.Close() }()
 		data := io.MultiReader(headers, &limitedBody{r: r, left: limit})
-		_, _ = h.proxy.storeMetadataBlob(ctx, "pypi", key, metadataStoragePath("pypi", key), data, &upstreamMetadata{url: target})
+		_, err := h.proxy.storeMetadataBlob(ctx, "pypi", key, metadataStoragePath("pypi", key), data, &upstreamMetadata{url: target})
+		release(err != nil)
 	}()
 	return &simpleRootBody{ReadCloser: upstream, cache: w, done: done}
 }
