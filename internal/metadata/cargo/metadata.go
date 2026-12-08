@@ -3,7 +3,6 @@
 package cargo
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -61,37 +60,49 @@ func (o Options) cooldownEnabled() bool {
 // Filter leaves out of a sparse index the entries the denylist names and
 // those cooldown holds back, by their pubtime. Entries without a readable
 // pubtime are kept. Each kept line ends in a newline. Lines that aren't JSON
-// entries are left out and reported to o.OnInvalidEntry. The error is one
-// reading the index; the lines read before it are returned.
+// entries are left out and reported to o.OnInvalidEntry.
 func Filter(body []byte, o Options) ([]byte, error) {
 	if !o.Filters() {
 		return body, nil
 	}
 	cooldownEnabled := o.cooldownEnabled()
-	out := make([]byte, 0, len(body))
-	scanner := bufio.NewScanner(bytes.NewReader(body))
-	// Entries with many dependencies can exceed Scanner's default token
-	// limit; no line is longer than the body.
-	scanner.Buffer(nil, len(body)+1)
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		var entry Entry
-		if err := json.Unmarshal(line, &entry); err != nil {
-			if o.OnInvalidEntry != nil {
-				o.OnInvalidEntry(err)
+	var out []byte
+	unchanged := 0
+	for raw := range bytes.Lines(body) {
+		line := bytes.TrimSuffix(raw, []byte("\n"))
+		line = bytes.TrimSuffix(line, []byte("\r"))
+		keep := o.keepLine(line, cooldownEnabled)
+		if out == nil {
+			if keep && bytes.Equal(raw[len(line):], []byte("\n")) {
+				unchanged += len(raw)
+				continue
 			}
-			continue
+			out = make([]byte, unchanged, len(body))
+			copy(out, body[:unchanged])
 		}
-		if o.Denied != nil && o.Denied(entry.Name, entry.Version) {
-			continue
+		if keep {
+			out = append(out, line...)
+			out = append(out, '\n')
 		}
-		if cooldownEnabled && o.withheld(entry) {
-			continue
-		}
-		out = append(out, line...)
-		out = append(out, '\n')
 	}
-	return out, scanner.Err()
+	if out == nil {
+		return body, nil
+	}
+	return out, nil
+}
+
+func (o Options) keepLine(line []byte, cooldownEnabled bool) bool {
+	var entry Entry
+	if err := json.Unmarshal(line, &entry); err != nil {
+		if o.OnInvalidEntry != nil {
+			o.OnInvalidEntry(err)
+		}
+		return false
+	}
+	if o.Denied != nil && o.Denied(entry.Name, entry.Version) {
+		return false
+	}
+	return !cooldownEnabled || !o.withheld(entry)
 }
 
 // withheld reports whether cooldown holds back entry, telling

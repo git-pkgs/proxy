@@ -141,6 +141,23 @@ func TestFilterLeavesOutInvalidEntries(t *testing.T) {
 	}
 }
 
+func TestFilterNormalizesIndexLines(t *testing.T) {
+	first := line("serde", "1.0.0", "")
+	second := line("serde", "1.1.0", "")
+	denied := line("serde", "2.0.0", "")
+	opts := Options{Denied: func(_, version string) bool { return version == "2.0.0" }}
+	for _, input := range []string{
+		first + "\n" + second + "\r\n",
+		first + "\r\n" + denied + "\n" + second,
+		denied + "\n" + first + "\n" + second + "\r",
+	} {
+		out, err := Filter([]byte(input), opts)
+		if want := first + "\n" + second + "\n"; err != nil || string(out) != want {
+			t.Fatalf("Filter(%q) = %q, %v; want %q", input, out, err, want)
+		}
+	}
+}
+
 func TestFilterKeepsLongEntries(t *testing.T) {
 	entry := `{"name":"demo","vers":"2.0.0","extra":"` + strings.Repeat("x", 70<<10) + `"}` + "\n"
 	out, err := Filter([]byte(entry), Options{Cooldown: &policy{}, EvaluatedAt: evaluatedAt})
