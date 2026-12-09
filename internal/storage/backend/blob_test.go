@@ -1017,6 +1017,24 @@ func TestBlobStoreFailedCopyLeavesNoDirectories(t *testing.T) {
 	}
 }
 
+// A Store that fails because its parent is an object leaves that object in
+// place: the cleanup removes only directories.
+func TestBlobStoreFailedUnderObjectKeepsObject(t *testing.T) {
+	dir := t.TempDir()
+	b := openFileBlob(t, dir)
+	ctx := context.Background()
+	const parent = "npm/pkg/1.0.0/pkg.tgz"
+	if _, _, err := b.Store(ctx, parent, strings.NewReader("content")); err != nil {
+		t.Fatalf("Store(%q): %v", parent, err)
+	}
+
+	if _, _, err := b.Store(ctx, parent+"/child", strings.NewReader("child")); err == nil {
+		t.Fatal("Store under an object succeeded")
+	}
+
+	assertReadsBack(t, b, parent, "content")
+}
+
 // Storing a small object must not allocate a large copy buffer: a Go version
 // list under cooldown stores one small .info file per version.
 func TestBlobStoreSmallObjectAllocatesLittle(t *testing.T) {

@@ -468,8 +468,9 @@ func (b *Blob) removeEmptyDirs(path string) {
 }
 
 // removeEmptyParents removes dir and then each directory above it while
-// they are empty, stopping below fileRoot. os.Remove fails, harmlessly, on a
-// directory that holds anything, which ends the walk.
+// they are empty, stopping below fileRoot. Rmdir fails, harmlessly, on a
+// directory that holds anything and on anything not a directory, such as an
+// object a failed Store named as its parent, which ends the walk.
 func (b *Blob) removeEmptyParents(dir string) {
 	// A bucket at a filesystem root, such as file:///, has a fileRoot that
 	// already ends in a separator.
@@ -478,7 +479,7 @@ func (b *Blob) removeEmptyParents(dir string) {
 		below += string(filepath.Separator)
 	}
 	for dir != b.fileRoot && strings.HasPrefix(dir, below) {
-		if os.Remove(dir) != nil {
+		if syscall.Rmdir(dir) != nil {
 			return
 		}
 		dir = filepath.Dir(dir)
