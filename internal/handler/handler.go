@@ -586,40 +586,48 @@ func (p *Proxy) resolveArtifact(ctx context.Context, ecosystem, name, version st
 	return info, nil
 }
 
-func (p *Proxy) fetchAndCache(ctx context.Context, ecosystem, name, version, filename, pkgPURL, versionPURL string, info *fetch.ArtifactInfo) (artifacts.Artifact, string, error) {
-	// Reuse the resolution used for an unnamed cache lookup. Named requests
-	// still resolve only on a cache miss, inside the coalesced fetch.
-	if info == nil {
-		var err error
-		info, err = p.resolveArtifact(ctx, ecosystem, name, version)
-		if err != nil {
-			return artifacts.Artifact{}, "", err
+func (p *Proxy) fetchAndCache(ctx context.Context, r *preparedRequest) (artifacts.Artifact, string, error) {
+	upstreamURL := r.DownloadURL
+	if upstreamURL == "" {
+		// An unnamed request already resolved the filename before the cache lookup.
+		info := r.info
+		if info == nil {
+			var err error
+			info, err = p.resolveArtifact(ctx, r.Ecosystem, r.Name, r.Version)
+			if err != nil {
+				return artifacts.Artifact{}, "", err
+			}
 		}
+		upstreamURL = info.URL
 	}
 
-	if err := p.upstreamHeld(info.URL); err != nil {
+	if err := p.upstreamHeld(upstreamURL); err != nil {
 		return artifacts.Artifact{}, "", err
 	}
 	p.Logger.Info("fetching from upstream",
-		"ecosystem", ecosystem, "name", name, "version", version, "url", info.URL)
+		"ecosystem", r.Ecosystem, "name", r.Name, "version", r.Version, "url", upstreamURL)
 
-	// Fetch from upstream with timing
+	var artifact *fetch.Artifact
+	var upstreamHash, declared string
+	var err error
 	fetchStart := time.Now()
-	artifact, err := p.Fetcher.Fetch(ctx, info.URL)
-	fetchDuration := time.Since(fetchStart)
-
+	if r.DownloadURL == "" {
+		artifact, err = p.Fetcher.Fetch(ctx, upstreamURL)
+	} else {
+		upstreamHash, declared = r.upstreamHash, r.declared
+		artifact, err = p.fetchUpstream(ctx, upstreamURL, r.Headers)
+	}
+	metrics.RecordUpstreamFetch(r.Ecosystem, time.Since(fetchStart))
 	if err != nil {
-		metrics.RecordUpstreamFetch(ecosystem, fetchDuration)
-		metrics.RecordUpstreamError(ecosystem, "fetch_failed", metrics.FailureDetail{
-			PURL: versionPURL, Filename: filename, URL: info.URL, Err: err})
+		metrics.RecordUpstreamError(r.Ecosystem, "fetch_failed", metrics.FailureDetail{
+			PURL: r.versionPURL, Filename: r.Filename, URL: upstreamURL, Err: err})
 		if errors.Is(err, fetch.ErrNotFound) {
 			return artifacts.Artifact{}, "", ErrUpstreamNotFound
 		}
 		return artifacts.Artifact{}, "", fmt.Errorf("fetching from upstream: %w", err)
 	}
-	metrics.RecordUpstreamFetch(ecosystem, fetchDuration)
 
-	return p.storeFetched(ctx, ecosystem, name, version, filename, pkgPURL, versionPURL, info.URL, "", "", artifact)
+	return p.storeFetched(ctx, r.Ecosystem, r.Name, r.Version, r.Filename, r.pkgPURL, r.versionPURL, upstreamURL, upstreamHash, declared, artifact)
 }
 
 // storeArtifact writes a fetched artifact to storage, verifies it against
@@ -2608,18 +2616,17 @@ func (p *Proxy) refetchArtifactFromURL(ctx context.Context, ecosystem, name, ver
 	if err != nil {
 		return nil, err
 	}
+	req := ArtifactRequest{Ecosystem: ecosystem, Name: name, Version: version, Filename: filename, DownloadURL: downloadURL}
 	// Streaming never serves a cached copy, and a denied version is refused
 	// there.
 	if p.StreamArtifacts || p.versionDenied(ecosystem, name, version) || p.Denylist.Denied(versionPURL) {
-		return p.StreamAcquire(ctx, ArtifactRequest{
-			Ecosystem: ecosystem, Name: name, Version: version, Filename: filename, DownloadURL: downloadURL,
-		})
+		return p.StreamAcquire(ctx, req)
 	}
 	metrics.RecordArtifactCacheMiss(ecosystem)
 	key := artifactCoalesceKey(versionPURL, filename, downloadURL, "", "")
 	noRecheck := func() (artifacts.Artifact, string, bool) { return artifacts.Artifact{}, "", false }
 	result, err := p.coalesceFetch(ctx, key, noRecheck, func(fetchCtx context.Context) (artifacts.Artifact, string, error) {
-		return p.fetchAndCacheFromURL(fetchCtx, ecosystem, name, version, filename, pkgPURL, versionPURL, downloadURL, nil, "", "")
+		return p.fetchAndCache(fetchCtx, &preparedRequest{ArtifactRequest: req, pkgPURL: pkgPURL, versionPURL: versionPURL})
 	})
 	if err == nil || errors.Is(err, ErrUpstreamNotFound) || errors.Is(err, ErrArtifactBlocked) || ctx.Err() != nil {
 		return result, err
@@ -2651,28 +2658,6 @@ func (p *Proxy) discardStaleArtifact(pkgPURL, versionPURL, filename, upstreamHas
 	if err := p.DB.DiscardArtifact(versionPURL, filename, record.StoragePath); err != nil {
 		p.Logger.Warn("failed to clear artifact cache record", "purl", versionPURL, "filename", filename, "error", err)
 	}
-}
-
-func (p *Proxy) fetchAndCacheFromURL(ctx context.Context, ecosystem, name, version, filename, pkgPURL, versionPURL, downloadURL string, headers http.Header, upstreamHash, declared string) (artifacts.Artifact, string, error) {
-	if err := p.upstreamHeld(downloadURL); err != nil {
-		return artifacts.Artifact{}, "", err
-	}
-	p.Logger.Info("fetching from upstream",
-		"ecosystem", ecosystem, "name", name, "version", version, "url", downloadURL)
-
-	fetchStart := time.Now()
-	artifact, err := p.fetchUpstream(ctx, downloadURL, headers)
-	metrics.RecordUpstreamFetch(ecosystem, time.Since(fetchStart))
-	if err != nil {
-		metrics.RecordUpstreamError(ecosystem, "fetch_failed", metrics.FailureDetail{
-			PURL: versionPURL, Filename: filename, URL: downloadURL, Err: err})
-		if errors.Is(err, fetch.ErrNotFound) {
-			return artifacts.Artifact{}, "", ErrUpstreamNotFound
-		}
-		return artifacts.Artifact{}, "", fmt.Errorf("fetching from upstream: %w", err)
-	}
-
-	return p.storeFetched(ctx, ecosystem, name, version, filename, pkgPURL, versionPURL, downloadURL, upstreamHash, declared, artifact)
 }
 
 type upstreamLastModifiedKey struct{}

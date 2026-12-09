@@ -161,7 +161,7 @@ func (p *Proxy) fetchKey(r *preparedRequest) (string, func() (artifacts.Artifact
 				return p.cachedArtifactRecord(r.pkgPURL, r.versionPURL, r.Filename, "")
 			},
 			func(fetchCtx context.Context) (artifacts.Artifact, string, error) {
-				return p.fetchAndCache(fetchCtx, r.Ecosystem, r.Name, r.Version, r.Filename, r.pkgPURL, r.versionPURL, r.info)
+				return p.fetchAndCache(fetchCtx, r)
 			}
 	}
 	// The caller running the fetch discards a stale entry under the key,
@@ -172,7 +172,7 @@ func (p *Proxy) fetchKey(r *preparedRequest) (string, func() (artifacts.Artifact
 		},
 		func(fetchCtx context.Context) (artifacts.Artifact, string, error) {
 			p.discardStaleArtifact(r.pkgPURL, r.versionPURL, r.Filename, r.upstreamHash)
-			return p.fetchAndCacheFromURL(fetchCtx, r.Ecosystem, r.Name, r.Version, r.Filename, r.pkgPURL, r.versionPURL, r.DownloadURL, r.Headers, r.upstreamHash, r.declared)
+			return p.fetchAndCache(fetchCtx, r)
 		}
 }
 
