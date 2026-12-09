@@ -133,6 +133,7 @@ type Entry struct {
 // versionRange is a denied range of a package's versions.
 type versionRange struct {
 	versions *vers.Range
+	order    int // the entry's position in the list
 	// raw is the range as the entry gives it, for the fingerprint.
 	raw string
 	// scheme is the scheme the range was written under, which a version
@@ -194,7 +195,7 @@ func New(entries []Entry) (*Policy, error) {
 	}
 	denied := make(map[string]map[string]string)
 	ranges := make(map[string][]versionRange)
-	for _, entry := range entries {
+	for i, entry := range entries {
 		value := entry.PURL
 		reason := strings.TrimSpace(entry.Reason)
 		if strings.ContainsFunc(reason, unicode.IsControl) {
@@ -205,7 +206,7 @@ func New(entries []Entry) (*Policy, error) {
 			return nil, fmt.Errorf("invalid denylist package %q: %w", value, err)
 		}
 		if entry.Vers != "" {
-			if err := addRange(ranges, pkg, entry.Vers, reason); err != nil {
+			if err := addRange(ranges, pkg, entry.Vers, reason, i); err != nil {
 				return nil, fmt.Errorf("invalid denylist range %q for %q: %w", entry.Vers, value, err)
 			}
 			continue
@@ -243,7 +244,7 @@ func add(denied map[string]map[string]string, key, version, reason string) {
 }
 
 // addRange adds a VERS range of the versions of pkg, a package PURL.
-func addRange(ranges map[string][]versionRange, pkg *purl.PURL, versRange, reason string) error {
+func addRange(ranges map[string][]versionRange, pkg *purl.PURL, versRange, reason string, order int) error {
 	if pkg.Version != "" {
 		return errors.New("a range entry's PURL names the package without a version")
 	}
@@ -272,7 +273,7 @@ func addRange(ranges map[string][]versionRange, pkg *purl.PURL, versRange, reaso
 			return errors.New("download filenames leave the epoch out, so a range can't name one")
 		}
 	}
-	entry := versionRange{raw: versRange, scheme: r.Scheme, reason: reason}
+	entry := versionRange{order: order, raw: versRange, scheme: r.Scheme, reason: reason}
 	if r.Scheme == "npm" || r.Scheme == "cargo" {
 		// npm and Cargo leave prereleases out of a range unless a bound
 		// is a prerelease of the same version, which suits picking a
@@ -418,19 +419,33 @@ func (r *rules) rangeReason(id identity) (string, bool) {
 		if base, _, ok := strings.Cut(version, "-"); ok && base != "" {
 			version = base
 		}
+	case id.typ == "cran":
+		// CRAN binaries are cached under the version qualified by
+		// platform and R version (1.2.3_windows_4.3), which a range
+		// would compare as another version. CRAN versions have no "_".
+		if base, _, ok := strings.Cut(version, "_"); ok && base != "" {
+			version = base
+		}
 	}
 	keys := []string{id.key}
 	if id.channel != "" {
 		keys = append(keys, id.channelKey())
 	}
+	// The first matching entry in the list gives the reason, whether it
+	// names a channel or not.
+	var match *versionRange
 	for _, key := range keys {
-		for _, vr := range r.ranges[key] {
-			if vr.contains(version) {
-				return vr.reason, true
+		for i, vr := range r.ranges[key] {
+			if (match == nil || vr.order < match.order) && vr.contains(version) {
+				match = &r.ranges[key][i]
+				break
 			}
 		}
 	}
-	return "", false
+	if match == nil {
+		return "", false
+	}
+	return match.reason, true
 }
 
 // Covers reports whether any entry, an exact version or a range, names a

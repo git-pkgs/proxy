@@ -1676,7 +1676,9 @@ include prereleases by SemVer order, unlike an npm or Cargo dependency range:
 every version. A version the scheme can't parse, such as a Docker tag like
 `latest`, is never in a range. Debian and RPM ranges can't name an epoch,
 since download filenames leave it out; versions are compared without theirs.
-A RubyGems range compares a platform gem by its version, without the platform.
+A RubyGems range compares a platform gem by its version, without the platform,
+and a CRAN range compares a binary by its release version, without the
+platform and R version it is cached under.
 Names are compared as for exact entries, above.
 
 ### APT version pinning

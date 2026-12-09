@@ -138,3 +138,44 @@ func TestRangeFingerprint(t *testing.T) {
 		}
 	}
 }
+
+// TestRangeReasonFollowsListOrder checks that the first matching range in
+// the list gives the reason, whether or not it names a conda channel.
+func TestRangeReasonFollowsListOrder(t *testing.T) {
+	p, err := New([]Entry{
+		{PURL: "pkg:conda/numpy?channel=conda-forge", Vers: "vers:conda/>=2", Reason: "first"},
+		{PURL: "pkg:conda/numpy", Vers: "vers:conda/>=2", Reason: "second"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for value, want := range map[string]string{
+		"pkg:conda/numpy@2.1.0?channel=conda-forge": "first",
+		"pkg:conda/numpy@2.1.0?channel=defaults":    "second",
+	} {
+		if reason, _ := p.Reason(value); reason != want {
+			t.Errorf("Reason(%s) = %q, want %q", value, reason, want)
+		}
+	}
+}
+
+// TestCRANRangeIgnoresBinaryQualifier checks that a cached CRAN binary,
+// whose version carries the platform and R version, is compared by its
+// release version.
+func TestCRANRangeIgnoresBinaryQualifier(t *testing.T) {
+	p, err := New([]Entry{{PURL: "pkg:cran/demo", Vers: "vers:cran/<1.2.3"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for value, want := range map[string]bool{
+		"pkg:cran/demo@1.2.2":             true,
+		"pkg:cran/demo@1.2.2_windows_4.3": true,
+		"pkg:cran/demo@1.2.3":             false,
+		"pkg:cran/demo@1.2.3_windows_4.3": false,
+		"pkg:cran/demo@1.2.4_macosx_4.4":  false,
+	} {
+		if got := p.Denied(value); got != want {
+			t.Errorf("Denied(%s) = %t, want %t", value, got, want)
+		}
+	}
+}

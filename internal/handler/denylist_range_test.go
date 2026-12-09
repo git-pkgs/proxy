@@ -130,3 +130,27 @@ func TestDenylistRangeBlocksDownloadWithReason(t *testing.T) {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
 }
+
+// TestCRANDenylistRangeBinaries checks that a range compares CRAN binaries
+// by their release version, cached under a qualified one or not.
+func TestCRANDenylistRangeBinaries(t *testing.T) {
+	proxy, db, store, _ := setupTestProxy(t)
+	seedPackageWithPURL(t, db, store, "cran", "dplyr", "1.1.0_windows_4.3", "dplyr_1.1.0.zip", "cran binary")
+	seedPackageWithPURL(t, db, store, "cran", "dplyr", "1.0.0_windows_4.3", "dplyr_1.0.0.zip", "older binary")
+	setTestDenylistEntries(t, proxy, denylist.Entry{PURL: "pkg:cran/dplyr", Vers: "vers:cran/>=1.1.0"})
+	srv := httptest.NewServer(NewCRANHandler(proxy, "http://localhost").Routes())
+	defer srv.Close()
+	for path, want := range map[string]int{
+		"/bin/windows/contrib/4.3/dplyr_1.1.0.zip": http.StatusForbidden,
+		"/bin/windows/contrib/4.3/dplyr_1.0.0.zip": http.StatusOK,
+	} {
+		resp, err := http.Get(srv.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("GET %s: status %d, want %d", path, resp.StatusCode, want)
+		}
+	}
+}
