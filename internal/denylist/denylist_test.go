@@ -228,3 +228,27 @@ func TestReasonMustBeOneLine(t *testing.T) {
 		}
 	}
 }
+
+// TestReasonAcrossMatchingEntries checks that an entry without a reason
+// doesn't hide the reason of another entry that matches the same PURL.
+func TestReasonAcrossMatchingEntries(t *testing.T) {
+	p, err := New([]Entry{
+		{PURL: "pkg:conda/scipy@1.0"},
+		{PURL: "pkg:conda/scipy@1.0?channel=conda-forge", Reason: "conda-forge build"},
+		{PURL: "pkg:gem/nokogiri@1.16.0-x86_64-linux"},
+		{PURL: "pkg:gem/nokogiri@1.16.0", Reason: "every platform"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ value, reason string }{
+		{"pkg:conda/conda-forge%2Fscipy@1.0", "conda-forge build"},
+		{"pkg:conda/bioconda%2Fscipy@1.0", ""},
+		{"pkg:gem/nokogiri@1.16.0-x86_64-linux", "every platform"},
+	} {
+		reason, denied := p.Reason(tc.value)
+		if !denied || reason != tc.reason {
+			t.Errorf("Reason(%s) = %q, %t; want %q, true", tc.value, reason, denied, tc.reason)
+		}
+	}
+}

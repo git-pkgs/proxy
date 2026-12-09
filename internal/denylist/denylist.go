@@ -130,8 +130,8 @@ func (p *Policy) Denied(value string) bool {
 	return denied
 }
 
-// Reason reports whether a versioned PURL is denied and the reason its
-// entry gives, "" when it gives none.
+// Reason reports whether a versioned PURL is denied and the first reason
+// the entries that match it give, "" when none gives one.
 func (p *Policy) Reason(value string) (string, bool) {
 	if p == nil || len(p.packages) == 0 {
 		return "", false
@@ -149,17 +149,25 @@ func (p *Policy) Reason(value string) (string, bool) {
 			versions = append(versions, base)
 		}
 	}
+	keys := []string{id.key}
+	if id.channel != "" {
+		keys = append(keys, id.channelKey())
+	}
+	// More than one entry can match, such as one for every conda channel and
+	// one for a single channel. An entry without a reason doesn't hide the
+	// reason another gives.
+	var denied bool
 	for _, version := range versions {
-		if reason, ok := p.packages[id.key][version]; ok {
-			return reason, true
-		}
-		if id.channel != "" {
-			if reason, ok := p.packages[id.channelKey()][version]; ok {
-				return reason, true
+		for _, key := range keys {
+			if reason, ok := p.packages[key][version]; ok {
+				if reason != "" {
+					return reason, true
+				}
+				denied = true
 			}
 		}
 	}
-	return "", false
+	return "", denied
 }
 
 // Versions returns a caller-owned set of denied versions for a package PURL,
