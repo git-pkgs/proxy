@@ -19,3 +19,19 @@ func TestEcosystemRoutesCanBeTurnedOff(t *testing.T) {
 		}
 	}
 }
+
+// Every ecosystem a named repository can be configured with has a handler,
+// and a route to mount it at.
+func TestRepositoryRoutesCoverConfig(t *testing.T) {
+	for _, eco := range config.RepositoryEcosystems {
+		if _, ok := repositoryRegistries[eco.Key]; !ok {
+			t.Errorf("upstream.repositories accepts %s, which has no repository handler", eco.Key)
+		}
+		if !slices.ContainsFunc(registries, func(reg registry) bool { return reg.key == eco.Key }) {
+			t.Errorf("upstream.repositories accepts %s, which has no route", eco.Key)
+		}
+	}
+	if len(repositoryRegistries) != len(config.RepositoryEcosystems) {
+		t.Errorf("%d repository handlers for %d configurable ecosystems", len(repositoryRegistries), len(config.RepositoryEcosystems))
+	}
+}

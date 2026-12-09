@@ -21,6 +21,8 @@ func TestDecodeDoubleEscapedPath(t *testing.T) {
 		{"/maven/com/example/x/1.0%252Bbuild/x-1.0%252Bbuild.jar", "/maven/com/example/x/1.0%2Bbuild/x-1.0%2Bbuild.jar"},
 		{"/v2/library/alpine/manifests/3.1%2539", "/v2/library/alpine/manifests/3.1%39"},
 		{"/cooldown/strict/gem/gems/rails-7.0.%2530.gem", "/cooldown/strict/gem/gems/rails-7.0.%30.gem"},
+		{"/repo/corp/pypi/packages/ab/cd/demo-1.0%252Blocal.tar.gz", "/repo/corp/pypi/packages/ab/cd/demo-1.0%2Blocal.tar.gz"},
+		{"/cooldown/strict/repo/corp/cargo/crates/demo/1.0.0%252Bb/download", "/cooldown/strict/repo/corp/cargo/crates/demo/1.0.0%2Bb/download"},
 		{"/rpm/a%2520b.rpm", "/rpm/a%20b.rpm"},
 	} {
 		wantPath, wantRaw := seen(tt.once)
@@ -48,6 +50,7 @@ func TestDecodeDoubleEscapedPathLeavesOthersAlone(t *testing.T) {
 		"/git/up/team%252Frepo.git/info/refs",
 		"/composer/files/acme/lib/dev-fix%252F42/abc123.zip",
 		"/cooldown/strict/composer/files/acme/lib/dev-fix%252F42/abc123.zip",
+		"/repo/corp/generic/files/a%252Bb",
 		// Not package routes: a version may hold a literal "%2B".
 		"/pkg/npm/example/1.0%252B",
 		"/api/package/npm/example/1.0%252B",

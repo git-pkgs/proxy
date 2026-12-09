@@ -362,6 +362,7 @@ func (s *Server) serve(listener net.Listener) error {
 
 	// Mount protocol handlers
 	gitHandler := s.mountProtocolHandlers(r, proxy)
+	s.mountRepositories(r, proxy, s.cfg.BaseURL)
 	if err := s.mountCooldownProfiles(r, proxy); err != nil {
 		return err
 	}

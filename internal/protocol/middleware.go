@@ -53,12 +53,8 @@ func escapedOnce(path string) (*url.URL, bool) {
 	if !hasPercentEscape(path) || strings.ContainsAny(path, "?#") {
 		return nil, false
 	}
-	route := path
-	if rest, ok := strings.CutPrefix(route, "/cooldown/"); ok {
-		_, rest, _ = strings.Cut(rest, "/")
-		route = "/" + rest
-	}
-	switch Ecosystem(route) {
+	route := packageRoute(path)
+	switch routeEcosystem(route) {
 	case "other", "generic", "git":
 		return nil, false
 	}

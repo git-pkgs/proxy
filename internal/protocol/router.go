@@ -162,6 +162,41 @@ func Mount(r chi.Router, proxy *handler.Proxy, cfg *config.Config, baseURL strin
 	}
 }
 
+// repositoryRegistries build the handlers a named repository of
+// upstream.repositories serves, by ecosystem key. They cover
+// config.RepositoryEcosystems.
+var repositoryRegistries = map[string]func(proxy *handler.Proxy, baseURL, name string, repo config.RepositoryUpstreams) http.Handler{
+	"cargo": func(proxy *handler.Proxy, baseURL, name string, repo config.RepositoryUpstreams) http.Handler {
+		return handler.NewCargoHandler(proxy, baseURL, repo["cargo"], repo["cargo_download"]).
+			ForRepository(name).Routes()
+	},
+	"pypi": func(proxy *handler.Proxy, baseURL, name string, repo config.RepositoryUpstreams) http.Handler {
+		return handler.NewPyPIHandlerWithUpstreams(proxy, baseURL, repo["pypi"], repo["pypi_download"]).
+			ForRepository(name).Routes()
+	},
+}
+
+// MountRepository installs the routes of the named repository of
+// upstream.repositories at the ecosystems' usual prefixes, with the path
+// checks Mount applies. baseURL is where r is served, /repo/{name} included.
+// An ecosystem the repository names no upstream for isn't routed, and one
+// disabled_ecosystems turns off answers as it does in Mount.
+func MountRepository(r chi.Router, proxy *handler.Proxy, cfg *config.Config, name, baseURL string) {
+	repo := cfg.Upstream.Repositories[name]
+	r = r.With(sandboxUpstreamContent, rejectQueryInPath, rejectDoubleEscapedPath, rejectDotSegments)
+	for _, reg := range registries {
+		build, ok := repositoryRegistries[reg.key]
+		if _, named := repo[reg.key]; !ok || !named {
+			continue
+		}
+		if cfg.EcosystemDisabled(reg.key) {
+			r.Mount(reg.prefix, ecosystemTurnedOff(reg.key))
+			continue
+		}
+		r.Mount(reg.prefix, http.StripPrefix(reg.prefix, build(proxy, baseURL, name, repo)))
+	}
+}
+
 // ecosystemTurnedOff answers every request with 404, so clients treat the
 // ecosystem as absent rather than failing.
 func ecosystemTurnedOff(key string) http.Handler {
@@ -185,10 +220,28 @@ func Container(proxy *handler.Proxy, cfg *config.Config, baseURL string) *handle
 
 // Ecosystem returns the existing traffic metric label for a package path.
 func Ecosystem(path string) string {
-	if rest, ok := strings.CutPrefix(path, "/cooldown/"); ok {
-		_, rest, _ = strings.Cut(rest, "/")
-		path = "/" + rest
+	return routeEcosystem(packageRoute(path))
+}
+
+// packageRoute returns a package path below the prefixes that serve the
+// package routes again: a cooldown profile's /cooldown/{profile}/, then a
+// named repository's /repo/{name}/, which can follow it.
+func packageRoute(path string) string {
+	return cutNamedPrefix(cutNamedPrefix(path, "/cooldown/"), "/repo/")
+}
+
+// cutNamedPrefix removes prefix and the name segment after it from path.
+func cutNamedPrefix(path, prefix string) string {
+	rest, ok := strings.CutPrefix(path, prefix)
+	if !ok {
+		return path
 	}
+	_, rest, _ = strings.Cut(rest, "/")
+	return "/" + rest
+}
+
+// routeEcosystem is Ecosystem for a path packageRoute has cut.
+func routeEcosystem(path string) string {
 	segment, _, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
 	if name, ok := metricNames[segment]; ok {
 		return name

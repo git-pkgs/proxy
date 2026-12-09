@@ -1252,6 +1252,60 @@ and `HEAD` is answered from cache. Timestamped SNAPSHOT files
 This field has no environment variable, as with the other named upstream maps.
 `PROXY_UPSTREAM_MAVEN` still sets `upstream.maven`.
 
+### Named repositories
+
+```yaml
+upstream:
+  repositories:
+    corp:
+      cargo: "https://cargo.corp.example/index"
+      cargo_download: "https://cargo.corp.example/crates"
+      pypi: "https://pypi.corp.example"
+      pypi_download: "https://files.corp.example"
+```
+
+Most ecosystems have one upstream URL, so a second registry can't be served
+next to the default one. Each entry in `upstream.repositories` is served at
+`/repo/{name}/`, with the ecosystems it configures under their usual paths
+and fetched from its upstreams alone. For the `corp` repository above:
+
+| Client | Path |
+|--------|------|
+| Cargo registry | `sparse+https://your-proxy.example/repo/corp/cargo/` |
+| pip index | `https://your-proxy.example/repo/corp/pypi/simple/` |
+
+An entry takes the keys `upstream` itself takes for an ecosystem. So far
+these are `cargo` with `cargo_download`, and `pypi` with `pypi_download`;
+an entry sets both keys of an ecosystem, since the defaults point at the
+public registry. Any other key stops the proxy at startup, and so does a
+repository name with anything but lowercase letters, digits, hyphens and
+underscores. `cargo_download` serves crates at `{name}/{name}-{version}.crate`,
+as `static.crates.io` does. An ecosystem the entry doesn't configure isn't
+served under its prefix, and one `disabled_ecosystems` turns off is turned off
+there too.
+
+`upstream.repositories` is meant to become the one shape for named upstreams.
+The maps that name upstreams today (`debian_repositories`,
+`maven_repositories`, `apk`, `helm` and others) can move into it as entries
+for their ecosystem, so new ones should not add another map.
+
+A repository's metadata and files are cached under its name and a hash of its
+upstream URLs, so the same name and version in another registry never shares
+a cache entry, and pointing a repository at different URLs stops serving
+what the old ones sent. The default upstreams keep their cache identities.
+The denylist applies by package URL in every repository. For cooldown, a
+repository reads publish times from its own index every time rather than
+from those stored per package version, which belong to the default upstream,
+and versions it holds back are not listed on the package page.
+
+[Cooldown profiles](#cooldown-profiles) apply to repositories too:
+`/cooldown/3d/repo/corp/cargo/` serves the `corp` repository under the `3d`
+policy. Credentials for a repository's upstreams go in `upstream.auth` like
+any other (see [URL matching](#url-matching)). `proxy mirror`, the mirror
+API and the upstreams page don't know named repositories yet.
+
+This field has no environment variable, as with the other named upstream maps.
+
 ## Authentication
 
 Configure authentication for private upstream registries. The same authentication-aware client is used for metadata and artifact downloads, and credentials can reference environment variables using `${VAR_NAME}` syntax.

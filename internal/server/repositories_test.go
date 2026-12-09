@@ -1,0 +1,305 @@
+package server
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/git-pkgs/proxy/internal/config"
+)
+
+// A named repository serves its own registry next to the default one, and
+// what the two send for the same name and version stays apart in the cache.
+// It runs on SQLite, and on Postgres when PROXY_DATABASE_URL is set.
+func TestNamedRepositoriesThroughServerStart(t *testing.T) {
+	driver := os.Getenv("PROXY_TEST_REPOSITORIES")
+	if driver == "" {
+		for _, driver := range []string{"sqlite", "postgres"} {
+			t.Run(driver, func(t *testing.T) {
+				if driver == "postgres" && os.Getenv("PROXY_DATABASE_URL") == "" {
+					t.Skip("PROXY_DATABASE_URL not set")
+				}
+				cmd := exec.Command(os.Args[0], "-test.run=^TestNamedRepositoriesThroughServerStart$")
+				cmd.Env = append(os.Environ(), "PROXY_TEST_REPOSITORIES="+driver)
+				if output, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("repository server: %v\n%s", err, output)
+				}
+			})
+		}
+		return
+	}
+	runNamedRepositories(t, driver)
+}
+
+func runNamedRepositories(t *testing.T, driver string) {
+	public, publicCounts := repositoryTestUpstream(t, "public", 5*24*time.Hour)
+	corp, corpCounts := repositoryTestUpstream(t, "corp", 24*time.Hour)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	cfg := config.Default()
+	cfg.BaseURL = "http://" + listener.Addr().String()
+	if driver == "postgres" {
+		cfg.Database.Driver = "postgres"
+		cfg.Database.URL = freshPostgresDatabase(t, os.Getenv("PROXY_DATABASE_URL"))
+	} else {
+		cfg.Database.Path = filepath.Join(t.TempDir(), "cache.db")
+	}
+	cfg.Storage.URL = "file://" + t.TempDir()
+	cfg.CacheMetadata = true
+	cfg.MetadataTTL = "1h"
+	cfg.Upstream.AllowLoopback = true
+	cfg.Upstream.Cargo = public.URL + "/cargo"
+	cfg.Upstream.CargoDownload = public.URL + "/crates"
+	cfg.Upstream.PyPI = public.URL + "/pypi"
+	cfg.Upstream.PyPIDownload = public.URL + "/files"
+	cfg.Upstream.Repositories = map[string]config.RepositoryUpstreams{
+		"corp": {
+			"cargo": corp.URL + "/cargo", "cargo_download": corp.URL + "/crates",
+			"pypi": corp.URL + "/pypi", "pypi_download": corp.URL + "/files",
+		},
+		"crates-only": {"cargo": corp.URL + "/cargo", "cargo_download": corp.URL + "/crates"},
+	}
+	cfg.Cooldown = config.CooldownConfig{Profiles: map[string]config.CooldownConfig{"3d": {Default: "3d"}}}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), BuildInfo{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.Start(listener) }()
+	client := &http.Client{Timeout: 5 * time.Second}
+	defer func() {
+		client.CloseIdleConnections()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := s.Shutdown(ctx); err != nil {
+			t.Error(err)
+		}
+		if err := <-done; !errors.Is(err, http.ErrServerClosed) {
+			t.Error(err)
+		}
+	}()
+	get := func(path string) (int, string) {
+		t.Helper()
+		resp, err := client.Get(cfg.BaseURL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, string(body)
+	}
+
+	t.Run("metadata", func(t *testing.T) {
+		assertRepositoryMetadata(t, cfg.BaseURL, get)
+	})
+	t.Run("artifacts", func(t *testing.T) {
+		assertRepositoryArtifacts(t, get, publicCounts, corpCounts)
+	})
+	t.Run("cooldown profile", func(t *testing.T) {
+		assertRepositoryCooldownProfile(t, cfg.BaseURL, get)
+	})
+	t.Run("routing", func(t *testing.T) {
+		assertRepositoryRouting(t, get)
+	})
+}
+
+// assertRepositoryCooldownProfile checks /cooldown/{profile}/repo/{name}/:
+// the profile's policy applies to the repository's registry.
+func assertRepositoryCooldownProfile(t *testing.T, baseURL string, get func(string) (int, string)) {
+	t.Helper()
+	status, body := get("/cooldown/3d/repo/corp/cargo/de/mo/demo")
+	if status != http.StatusOK || !strings.Contains(body, `"vers":"1.0.0"`) || strings.Contains(body, `"vers":"2.0.0"`) ||
+		!strings.Contains(body, `"source":"corp"`) {
+		t.Fatalf("cooldown profile over a repository: status %d, body %s", status, body)
+	}
+	status, body = get("/cooldown/3d/repo/corp/cargo/config.json")
+	if status != http.StatusOK || !strings.Contains(body, baseURL+"/cooldown/3d/repo/corp/cargo/crates/") {
+		t.Fatalf("profile repository download URL: %s", body)
+	}
+	// The public 2.0.0 is older than the profile's cooldown, the corp
+	// one isn't: the publish time stored for the first must not let the
+	// second through.
+	if status, body := get("/cooldown/3d/cargo/crates/demo/2.0.0/download"); status != http.StatusOK || body != "public crate demo-2.0.0" {
+		t.Fatalf("public download outside the cooldown: status %d, body %q", status, body)
+	}
+	if status, _ := get("/cooldown/3d/repo/corp/cargo/crates/demo/2.0.0/download"); status != http.StatusNotFound {
+		t.Fatalf("corp download inside the profile's cooldown: status %d", status)
+	}
+}
+
+func assertRepositoryRouting(t *testing.T, get func(string) (int, string)) {
+	t.Helper()
+	for _, tc := range []struct {
+		path   string
+		status int
+	}{
+		{"/repo/crates-only/cargo/config.json", http.StatusOK},
+		{"/repo/crates-only/pypi/simple/demo/", http.StatusNotFound},
+		{"/repo/corp/npm/demo", http.StatusNotFound},
+		{"/repo/unknown/cargo/config.json", http.StatusNotFound},
+		{"/repo/corp/ui/", http.StatusNotFound},
+	} {
+		if status, _ := get(tc.path); status != tc.status {
+			t.Errorf("%s: status %d, want %d", tc.path, status, tc.status)
+		}
+	}
+}
+
+func assertRepositoryMetadata(t *testing.T, baseURL string, get func(string) (int, string)) {
+	t.Helper()
+	for _, tc := range []struct{ path, source string }{
+		{"/cargo/de/mo/demo", "public"},
+		{"/repo/corp/cargo/de/mo/demo", "corp"},
+		{"/cargo/de/mo/demo", "public"},
+		{"/repo/corp/cargo/de/mo/demo", "corp"},
+	} {
+		status, body := get(tc.path)
+		if status != http.StatusOK || !strings.Contains(body, `"source":"`+tc.source+`"`) {
+			t.Fatalf("%s: status %d, body %s", tc.path, status, body)
+		}
+	}
+	_, body := get("/repo/corp/cargo/config.json")
+	if !strings.Contains(body, baseURL+"/repo/corp/cargo/crates/") {
+		t.Fatalf("Cargo download URL lost the repository: %s", body)
+	}
+	for _, tc := range []struct{ path, source, link string }{
+		{"/pypi/simple/demo/", "public", baseURL + "/pypi/packages/packages/ab/cd/"},
+		{"/repo/corp/pypi/simple/demo/", "corp", baseURL + "/repo/corp/pypi/packages/packages/ab/cd/"},
+		{"/pypi/simple/demo/", "public", baseURL + "/pypi/packages/packages/ab/cd/"},
+	} {
+		status, body := get(tc.path)
+		if status != http.StatusOK || !strings.Contains(body, "data-source=\""+tc.source+"\"") || !strings.Contains(body, tc.link) {
+			t.Fatalf("%s: status %d, body %s", tc.path, status, body)
+		}
+	}
+}
+
+func assertRepositoryArtifacts(t *testing.T, get func(string) (int, string), publicCounts, corpCounts func(string) int) {
+	t.Helper()
+	// The simple page links files.example/packages/ab/... as
+	// {proxy}/pypi/packages/packages/ab/..., fetched from pypi_download.
+	const wheel = "packages/ab/cd/demo-1.0.0-py3-none-any.whl"
+	for range 2 {
+		for _, tc := range []struct{ path, want string }{
+			{"/cargo/crates/demo/1.0.0/download", "public crate demo-1.0.0"},
+			{"/repo/corp/cargo/crates/demo/1.0.0/download", "corp crate demo-1.0.0"},
+			{"/pypi/packages/" + wheel, "public wheel demo-1.0.0"},
+			{"/repo/corp/pypi/packages/" + wheel, "corp wheel demo-1.0.0"},
+		} {
+			if status, body := get(tc.path); status != http.StatusOK || body != tc.want {
+				t.Fatalf("%s: status %d, body %q, want %q", tc.path, status, body, tc.want)
+			}
+		}
+	}
+	for name, count := range map[string]int{
+		"public crate": publicCounts("/crates/demo/demo-1.0.0.crate"),
+		"corp crate":   corpCounts("/crates/demo/demo-1.0.0.crate"),
+		"public wheel": publicCounts("/files/" + wheel),
+		"corp wheel":   corpCounts("/files/" + wheel),
+		"corp index":   corpCounts("/cargo/de/mo/demo"),
+	} {
+		if count != 1 {
+			t.Errorf("%s fetched %d times, want 1", name, count)
+		}
+	}
+}
+
+// repositoryTestUpstream serves a Cargo sparse index and a PyPI index whose
+// metadata and files name source, so a test can tell which registry an
+// answer came from. 1.0.0 was published ten days ago, 2.0.0 age ago.
+func repositoryTestUpstream(t *testing.T, source string, age time.Duration) (*httptest.Server, func(string) int) {
+	t.Helper()
+	var mu sync.Mutex
+	counts := make(map[string]int)
+	published := map[string]time.Time{
+		"1.0.0": time.Now().Add(-10 * 24 * time.Hour).UTC(),
+		"2.0.0": time.Now().Add(-age).UTC(),
+	}
+	wheel := "/files/packages/ab/cd/demo-1.0.0-py3-none-any.whl"
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		counts[r.URL.Path]++
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/cargo/de/mo/demo":
+			for _, version := range []string{"1.0.0", "2.0.0"} {
+				_, _ = fmt.Fprintf(w, "{\"name\":\"demo\",\"vers\":%q,\"deps\":[],\"features\":{},\"yanked\":false,\"pubtime\":%q,\"source\":%q}\n",
+					version, published[version].Format(time.RFC3339), source)
+			}
+		case "/crates/demo/demo-1.0.0.crate", "/crates/demo/demo-2.0.0.crate":
+			_, _ = io.WriteString(w, source+" crate "+strings.TrimSuffix(pathBase(r.URL.Path), ".crate"))
+		case "/pypi/simple/demo/":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = fmt.Fprintf(w, "<html><body><a data-source=%q href=\"%s%s\">demo-1.0.0-py3-none-any.whl</a></body></html>",
+				source, "http://"+r.Host, wheel)
+		case "/pypi/pypi/demo/json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"info":{"name":"demo"},"releases":{"1.0.0":[{"filename":"demo-1.0.0-py3-none-any.whl","upload_time_iso_8601":%q}]}}`,
+				published["1.0.0"].Format(time.RFC3339))
+		case wheel:
+			_, _ = io.WriteString(w, source+" wheel demo-1.0.0")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	return upstream, func(path string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return counts[path]
+	}
+}
+
+func pathBase(p string) string {
+	return p[strings.LastIndex(p, "/")+1:]
+}
+
+// freshPostgresDatabase creates an empty database next to the one serverURL
+// names and returns its URL, so the test doesn't see rows other tests left
+// in the shared one. It is dropped when the test ends.
+func freshPostgresDatabase(t *testing.T, serverURL string) string {
+	t.Helper()
+	admin, err := sql.Open("postgres", serverURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Close() })
+	name := fmt.Sprintf("proxy_repositories_%d", time.Now().UnixNano())
+	if _, err := admin.Exec("CREATE DATABASE " + name); err != nil {
+		t.Fatalf("CREATE DATABASE: %v", err)
+	}
+	t.Cleanup(func() {
+		if _, err := admin.Exec("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)"); err != nil {
+			t.Errorf("DROP DATABASE: %v", err)
+		}
+	})
+	u, err := url.Parse(serverURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.Path = "/" + name
+	return u.String()
+}
