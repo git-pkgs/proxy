@@ -214,16 +214,16 @@ func TestPolicyReplace(t *testing.T) {
 		t.Fatal("Replace changed the policy it copied from")
 	}
 
-	generation := p.Generation()
+	generation := p.Snapshot().Generation
 	p.Replace(nil)
-	if p.Generation() == generation {
+	if p.Snapshot().Generation == generation {
 		t.Fatal("Replace left the generation unchanged")
 	}
 	if !p.Empty() || p.Fingerprint() != "" || p.Denied("pkg:npm/demo@2.0.0") {
 		t.Fatal("Replace(nil) must clear the policy")
 	}
 	var none *Policy
-	if !none.Empty() || none.Fingerprint() != "" || none.Generation() != 0 {
+	if !none.Empty() || none.Fingerprint() != "" || none.Snapshot() != (Snapshot{}) {
 		t.Fatal("nil policy must be empty")
 	}
 }
@@ -308,6 +308,66 @@ func TestReasonMustBeOneLine(t *testing.T) {
 		if _, err := New([]Entry{{PURL: "pkg:npm/demo@1.0.0", Reason: reason}}); err == nil {
 			t.Errorf("reason %q accepted", reason)
 		}
+	}
+}
+
+// TestSnapshotUnderConcurrentReplace checks that a snapshot's fingerprint
+// and generation always belong to the same Replace, however a Replace and
+// the read interleave: the entries alternate, so the generation tells which
+// fingerprint a snapshot must have.
+func TestSnapshotUnderConcurrentReplace(t *testing.T) {
+	var policies [2]*Policy
+	for i, entry := range []string{"pkg:npm/demo@1.0.0", "pkg:npm/demo@2.0.0"} {
+		policy, err := New(purls(entry))
+		if err != nil {
+			t.Fatal(err)
+		}
+		policies[i] = policy
+	}
+	var p Policy
+	p.Replace(policies[1]) // generation 1 holds policies[1]
+
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+				p.Replace(policies[i%2]) // generation i+2 holds policies[i%2]
+			}
+		}
+	}()
+	for range 200000 {
+		s := p.Snapshot()
+		if want := policies[s.Generation%2].Fingerprint(); s.Fingerprint != want {
+			close(stop)
+			<-done
+			t.Fatalf("generation %d has fingerprint %s, want %s", s.Generation, s.Fingerprint, want)
+		}
+	}
+	close(stop)
+	<-done
+
+	// Concurrent Replace calls each raise the generation.
+	const replacers = 8
+	start := p.Snapshot().Generation
+	finished := make(chan struct{})
+	for range replacers {
+		go func() {
+			for range 1000 {
+				p.Replace(policies[0])
+			}
+			finished <- struct{}{}
+		}()
+	}
+	for range replacers {
+		<-finished
+	}
+	if got := p.Snapshot().Generation - start; got != replacers*1000 {
+		t.Fatalf("generation rose by %d, want %d", got, replacers*1000)
 	}
 }
 

@@ -211,15 +211,17 @@ func rewriteCacheKeyForDigest(ecosystem, proxyURL, name, digest string) string {
 // cached only while current holds, was filtered by the denylist its key
 // names: a reload in between leaves its output uncached.
 func (p *Proxy) rewriteKey(ecosystem, proxyURL, name, digest string, in []byte) (key string, current func() bool) {
-	generation := p.Denylist.Generation()
-	current = func() bool { return p.Denylist.Generation() == generation }
+	// The fingerprint keyed by and the generation checked come from one
+	// snapshot, so they name the same entries.
+	snapshot := p.Denylist.Snapshot()
+	current = func() bool { return p.Denylist.Snapshot().Generation == snapshot.Generation }
 	if digest != "" {
 		key = rewriteCacheKeyForDigest(ecosystem, proxyURL, name, digest)
 	} else {
 		key = rewriteCacheKey(ecosystem, proxyURL, name, in)
 	}
-	if fingerprint := p.Denylist.Fingerprint(); fingerprint != "" {
-		key += "\x00denylist:" + fingerprint
+	if snapshot.Fingerprint != "" {
+		key += "\x00denylist:" + snapshot.Fingerprint
 	}
 	return key, current
 }
