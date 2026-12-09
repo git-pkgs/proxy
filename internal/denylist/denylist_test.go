@@ -214,12 +214,16 @@ func TestPolicyReplace(t *testing.T) {
 		t.Fatal("Replace changed the policy it copied from")
 	}
 
+	generation := p.Generation()
 	p.Replace(nil)
+	if p.Generation() == generation {
+		t.Fatal("Replace left the generation unchanged")
+	}
 	if !p.Empty() || p.Fingerprint() != "" || p.Denied("pkg:npm/demo@2.0.0") {
 		t.Fatal("Replace(nil) must clear the policy")
 	}
 	var none *Policy
-	if !none.Empty() || none.Fingerprint() != "" {
+	if !none.Empty() || none.Fingerprint() != "" || none.Generation() != 0 {
 		t.Fatal("nil policy must be empty")
 	}
 }

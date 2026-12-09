@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -76,5 +77,69 @@ func TestDenylistReplaceRefiltersCachedMetadata(t *testing.T) {
 	}
 	if got := upstreamCalls.Load(); got != 1 {
 		t.Errorf("upstream calls = %d, want 1: cached metadata should be filtered again, not fetched", got)
+	}
+}
+
+// TestRewriteDuringDenylistReplaceIsNotCached checks that a rewrite during
+// which the denylist is replaced is served but not cached: its output may
+// come from another denylist than the one its cache key names. The reload
+// here goes from a denylist back to the same one, so the key is the same
+// before and after.
+func TestRewriteDuringDenylistReplaceIsNotCached(t *testing.T) {
+	proxy, db, _, _ := setupTestProxy(t)
+	proxy.CacheMetadata = true
+	proxy.MetadataTTL = time.Hour
+	proxy.SetMetadataRewriteCacheSize(1 << 20)
+	proxy.Denylist = new(denylist.Policy)
+	denied, err := denylist.New([]denylist.Entry{{PURL: "pkg:npm/demo@2.0.0"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy.Denylist.Replace(denied)
+	reload := func() {
+		proxy.Denylist.Replace(nil)
+		proxy.Denylist.Replace(denied)
+	}
+
+	body := []byte(`{"name":"demo"}`)
+	proxy.cacheMetadataBlob(t.Context(), "npm", "demo", metadataStoragePath("npm", "demo"), &upstreamMetadata{body: body})
+	entry, err := db.GetMetadataCache("npm", "demo")
+	if err != nil || entry == nil {
+		t.Fatalf("metadata row = %+v, %v", entry, err)
+	}
+	digest := entry.ContentDigest.String
+
+	cases := map[string]func(during func()) (rewrittenMetadata, error){
+		"in memory": func(during func()) (rewrittenMetadata, error) {
+			return proxy.cachedRewrite(t.Context(), "npm", "http://proxy", "demo", body, digest, func(b []byte) ([]byte, []string, error) {
+				during()
+				return b, nil, nil
+			})
+		},
+		"streamed": func(during func()) (rewrittenMetadata, error) {
+			return proxy.streamedRewrite(t.Context(), "npm", "http://proxy", "demo", entry, func(_ func() (io.ReadCloser, error), w io.Writer) error {
+				during()
+				_, err := w.Write(body)
+				return err
+			})
+		},
+	}
+	for name, rewrite := range cases {
+		t.Run(name, func(t *testing.T) {
+			key, _ := proxy.rewriteKey("npm", "http://proxy", "demo", digest, nil)
+			if _, err := rewrite(reload); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := proxy.rewrites.get(key); ok {
+				t.Fatal("a rewrite made across a reload was cached")
+			}
+			if _, err := rewrite(func() {}); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := proxy.rewrites.get(key); !ok {
+				t.Fatal("a rewrite under one denylist was not cached")
+			}
+			proxy.SetMetadataRewriteCacheSize(1 << 20)
+		})
 	}
 }

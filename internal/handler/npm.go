@@ -351,7 +351,6 @@ func (h *NPMHandler) serveStreamedPackument(w http.ResponseWriter, r *http.Reque
 		return false
 	}
 	fullRequired := h.packumentValidator() != nil
-	options := h.npmRewriteOptions(packageName, nil)
 	var rewritten rewrittenMetadata
 	err, fetchErr := h.readStoredPackument(r.Context(), upstreamURL, accept, metadataCacheKey, func(entry *database.MetadataCacheEntry) (err error) {
 		rewritten, err = h.proxy.streamedRewrite(r.Context(), "npm", h.proxyURL, metadataCacheKey, entry, func(open func() (io.ReadCloser, error), out io.Writer) error {
@@ -366,6 +365,9 @@ func (h *NPMHandler) serveStreamedPackument(w http.ResponseWriter, r *http.Reque
 			if fullRequired && scan.Abbreviated() {
 				return npm.ErrNotStreamable
 			}
+			// Read the denylist only now, after streamedRewrite has keyed
+			// the cache entry by it.
+			options := h.npmRewriteOptions(packageName, nil)
 			return readStored(open, func(in io.Reader) error {
 				_, err := npm.RewriteStream(packageName, scan, in, out, options)
 				return err
@@ -498,7 +500,6 @@ func (h *NPMHandler) streamedVersionMetadata(ctx context.Context, packageName, s
 		return rewrittenMetadata{}, errInMemory
 	}
 	fullRequired := h.packumentValidator() != nil
-	options := h.npmRewriteOptions(packageName, nil)
 	var m rewrittenMetadata
 	err, fetchErr := h.readStoredPackument(ctx, packumentURL, accept, cacheKey, func(entry *database.MetadataCacheEntry) (err error) {
 		m, err = h.proxy.streamedRewrite(ctx, "npm", h.proxyURL, metadataCacheKey, entry, func(open func() (io.ReadCloser, error), out io.Writer) error {
@@ -513,6 +514,9 @@ func (h *NPMHandler) streamedVersionMetadata(ctx context.Context, packageName, s
 			if fullRequired && scan.Abbreviated() {
 				return npm.ErrNotStreamable
 			}
+			// Read the denylist only now, after streamedRewrite has keyed
+			// the cache entry by it.
+			options := h.npmRewriteOptions(packageName, nil)
 			return readStored(open, func(in io.Reader) error {
 				version, err := npm.VersionStream(packageName, specifier, scan, in, options)
 				if err != nil {

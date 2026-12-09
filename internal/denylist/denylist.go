@@ -23,6 +23,10 @@ import (
 // denylist while every handler keeps the same *Policy.
 type Policy struct {
 	rules atomic.Pointer[rules]
+	// generation counts Replace calls. It is raised after the entries are
+	// stored, so a caller that reads it before reading the entries, and finds
+	// it unchanged after, read the entries of one policy throughout.
+	generation atomic.Uint64
 }
 
 // rules are a policy's entries. They are never changed once built, so a
@@ -47,6 +51,18 @@ func (p *Policy) load() *rules {
 // A lookup already running finishes with the entries it started with.
 func (p *Policy) Replace(next *Policy) {
 	p.rules.Store(next.load())
+	p.generation.Add(1)
+}
+
+// Generation changes with every Replace. A cache of output the policy
+// filtered reads it before it reads the policy, and keeps the output only if
+// it is unchanged after: otherwise the output may come from other entries than
+// the ones its key was made from. It is zero for a nil policy.
+func (p *Policy) Generation() uint64 {
+	if p == nil {
+		return 0
+	}
+	return p.generation.Load()
 }
 
 // Empty reports whether the policy denies nothing.
