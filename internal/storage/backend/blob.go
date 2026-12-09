@@ -327,8 +327,15 @@ func (b *Blob) clearLegacySidecar(key string) {
 	}
 }
 
-func (b *Blob) Store(ctx context.Context, path string, r io.Reader) (int64, string, error) {
+func (b *Blob) Store(ctx context.Context, path string, r io.Reader) (size int64, hash string, err error) {
 	b.clearLegacySidecar(path)
+	defer func() {
+		// fileblob removes its temporary file, but not the directories it
+		// created for it.
+		if err != nil {
+			b.removeEmptyDirs(path)
+		}
+	}()
 
 	// Compute hash while writing
 	h := sha256.New()
@@ -352,7 +359,7 @@ func (b *Blob) Store(ctx context.Context, path string, r io.Reader) (int64, stri
 	// call, however small the object, so the copy uses a pooled buffer.
 	buffer := storeCopyBuffers.Get().(*[]byte)
 	defer storeCopyBuffers.Put(buffer)
-	size, err := io.CopyBuffer(struct{ io.Writer }{w}, tee, *buffer)
+	size, err = io.CopyBuffer(struct{ io.Writer }{w}, tee, *buffer)
 	if err != nil {
 		abort()
 		_ = w.Close()
@@ -363,33 +370,29 @@ func (b *Blob) Store(ctx context.Context, path string, r io.Reader) (int64, stri
 		return 0, "", fmt.Errorf("closing writer: %w", err)
 	}
 
-	hash := hex.EncodeToString(h.Sum(nil))
-	return size, hash, nil
+	return size, hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // newWriterAttempts bounds how often newWriter retries a writer whose
 // directory another process's Delete removed.
 const newWriterAttempts = 3
 
-// newWriter opens a writer for path. On a file:// bucket, fileblob creates
-// the object's directories and then its temporary file in them, which keeps
-// them from being removed from then on. A Delete clearing the empty
-// directories above another object must not remove one of them in between:
-// dirs keeps that from happening in this process, and for another process
-// sharing the directory newWriter opens again when a directory vanished.
-// The writer opens the file eagerly there, so that this happens here rather
-// than on the first write, once the reader can no longer be replayed;
-// fileblob stores no content type anyway.
+// newWriterBackoff is the wait before the first retry, growing linearly.
+const newWriterBackoff = 10 * time.Millisecond
+
+// newWriter opens a writer for path. On a file:// bucket it opens the file
+// eagerly, so that a directory that vanished fails the open before any of
+// the reader is consumed, and retries that for a Delete by another process.
 func (b *Blob) newWriter(ctx context.Context, path string, opts *blob.WriterOptions) (*blob.Writer, error) {
 	if b.fileRoot == "" {
 		return b.bucket.NewWriter(ctx, path, opts)
 	}
 	eager := *opts
 	eager.DisableContentTypeDetection = true
-	b.dirs.RLock()
-	defer b.dirs.RUnlock()
 	for attempt := 1; ; attempt++ {
+		b.dirs.RLock()
 		w, err := b.bucket.NewWriter(ctx, path, &eager)
+		b.dirs.RUnlock()
 		if err == nil || attempt == newWriterAttempts || !dirVanished(err) {
 			return w, err
 		}
@@ -397,17 +400,9 @@ func (b *Blob) newWriter(ctx context.Context, path string, opts *blob.WriterOpti
 	}
 }
 
-// newWriterBackoff is how long newWriter waits before its first retry, and
-// it waits that much longer before each further one, so that a directory
-// another process is removing is gone by then.
-const newWriterBackoff = 10 * time.Millisecond
-
-// dirVanished reports whether creating a directory or file failed because a
-// directory on its path was removed meanwhile. Linux reports ENOENT. Darwin
-// reports EINVAL when mkdir runs in a directory being removed, and Windows
-// ERROR_ACCESS_DENIED while the directory is pending deletion. A real
-// permission error reports that too, and is retried as well, at the cost of
-// the backoff.
+// dirVanished reports whether an error is how the OS reports a directory on
+// the path removed meanwhile: ENOENT on Linux, EINVAL on Darwin and
+// ERROR_ACCESS_DENIED on Windows.
 func dirVanished(err error) bool {
 	if runtime.GOOS == osWindows && errors.Is(err, fs.ErrPermission) {
 		return true
@@ -452,20 +447,24 @@ func (b *Blob) Exists(ctx context.Context, path string) (bool, error) {
 
 // Delete removes the object at path. On a file:// bucket it also removes the
 // directories above the object that it leaves empty, up to the bucket root,
-// since fileblob leaves directories behind. Without that every evicted
-// package would keep its package and version directories for good. See
-// newWriter for a Store creating its directories in one of them meanwhile.
+// since fileblob leaves directories behind.
 func (b *Blob) Delete(ctx context.Context, path string) error {
 	err := b.bucket.Delete(ctx, path)
 	if err != nil && !isNotExist(err) {
 		return fmt.Errorf("deleting object: %w", err)
 	}
+	b.removeEmptyDirs(path)
+	return nil
+}
+
+// removeEmptyDirs removes the empty directories above path on a file://
+// bucket.
+func (b *Blob) removeEmptyDirs(path string) {
 	if p := b.localPath(path); p != "" {
 		b.dirs.Lock()
 		b.removeEmptyParents(filepath.Dir(p))
 		b.dirs.Unlock()
 	}
-	return nil
 }
 
 // removeEmptyParents removes dir and then each directory above it while

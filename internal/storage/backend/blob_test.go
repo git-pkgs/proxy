@@ -993,6 +993,30 @@ func TestBlobStoreFailedCopyLeavesNoObject(t *testing.T) {
 	}
 }
 
+// A Store that fails leaves none of the directories it created behind on a
+// file:// bucket.
+func TestBlobStoreFailedCopyLeavesNoDirectories(t *testing.T) {
+	dir := t.TempDir()
+	b := openFileBlob(t, dir)
+	readErr := errors.New("connection reset")
+
+	_, _, err := b.Store(context.Background(), "npm/lodash/4.17.21/0123456789abcdef/lodash.tgz", &failingReader{
+		data: []byte(strings.Repeat("partial", 1024)),
+		err:  readErr,
+	})
+	if !errors.Is(err, readErr) {
+		t.Fatalf("Store error = %v, want %v", err, readErr)
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("failed Store left %d entries in the bucket root, first %q", len(entries), entries[0].Name())
+	}
+}
+
 // Storing a small object must not allocate a large copy buffer: a Go version
 // list under cooldown stores one small .info file per version.
 func TestBlobStoreSmallObjectAllocatesLittle(t *testing.T) {
