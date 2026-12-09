@@ -267,6 +267,9 @@ type Rules struct {
 	// CompareVersions. Where it sets KeepLatestImages, it is how many of the
 	// newest images of each repository keep their blobs. Zero keeps none.
 	KeepLatest int
+	// Metadata is how long the records of a version stay after its files
+	// were evicted and it was last requested. Zero keeps them.
+	Metadata time.Duration
 }
 
 // Pending reports whether the ecosystem key has package rules still to be

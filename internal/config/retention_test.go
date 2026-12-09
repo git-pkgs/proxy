@@ -99,6 +99,41 @@ func TestRetentionKeepLatest(t *testing.T) {
 	}
 }
 
+// metadata is read from the config file, is off by default, and needs no
+// ecosystem to support retention.
+func TestRetentionMetadata(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	content := "storage:\n  retention:\n    metadata: \"90d\"\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate() with only metadata = %v, want nil", err)
+	}
+	rules, err := cfg.RetentionRules(retention.NewRegistry())
+	if err != nil {
+		t.Fatalf("RetentionRules() error = %v", err)
+	}
+	if rules.Metadata != 90*retentionDay {
+		t.Errorf("Metadata = %v, want 90d", rules.Metadata)
+	}
+	if got := rules.MinPositive(); got != 0 {
+		t.Errorf("MinPositive() = %v, want 0: metadata must not clear files", got)
+	}
+
+	rules, err = Default().RetentionRules(retentionTestRegistry())
+	if err != nil {
+		t.Fatalf("RetentionRules() error = %v", err)
+	}
+	if rules.Metadata != 0 {
+		t.Errorf("Metadata = %v by default, want 0", rules.Metadata)
+	}
+}
+
 func TestRetentionRulesErrors(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -113,6 +148,8 @@ func TestRetentionRulesErrors(t *testing.T) {
 		{"overflowing days", func(r *RetentionConfig) { r.Default = "1e9d" }, "out of range"},
 		{"zero sweep interval", func(r *RetentionConfig) { r.SweepInterval = "0s" }, "must be at least 1m0s"},
 		{"sweep interval below a minute", func(r *RetentionConfig) { r.SweepInterval = "30s" }, "must be at least 1m0s"},
+		{"bad metadata period", func(r *RetentionConfig) { r.Metadata = "quarterly" }, "storage.retention.metadata"},
+		{"negative metadata period", func(r *RetentionConfig) { r.Metadata = "-90d" }, "must not be negative"},
 		{"bad sweep interval", func(r *RetentionConfig) { r.SweepInterval = "often" }, "sweep_interval"},
 		{"unknown ecosystem", func(r *RetentionConfig) { r.Ecosystems = map[string]string{"nmp": "1d"} }, "unknown ecosystem"},
 		{"ecosystem not registered", func(r *RetentionConfig) { r.Ecosystems = map[string]string{"oci": "14d"} },
@@ -174,6 +211,7 @@ func TestValidateRetention(t *testing.T) {
 func TestRetentionEnvOverrides(t *testing.T) {
 	t.Setenv("PROXY_STORAGE_RETENTION_DEFAULT", "21d")
 	t.Setenv("PROXY_STORAGE_RETENTION_SWEEP_INTERVAL", "1h")
+	t.Setenv("PROXY_STORAGE_RETENTION_METADATA", "180d")
 
 	cfg := Default()
 	cfg.LoadFromEnv()
@@ -183,6 +221,9 @@ func TestRetentionEnvOverrides(t *testing.T) {
 	}
 	if got := cfg.ParseRetentionSweepInterval(); got != time.Hour {
 		t.Errorf("ParseRetentionSweepInterval() = %v, want 1h", got)
+	}
+	if cfg.Storage.Retention.Metadata != "180d" {
+		t.Errorf("Retention.Metadata = %q, want 180d", cfg.Storage.Retention.Metadata)
 	}
 }
 

@@ -649,6 +649,11 @@ type RetentionConfig struct {
 	// KeepLatest is how many of the highest cached versions of each package
 	// are never evicted by age, in the ecosystems that support it. Default: 0.
 	KeepLatest int `json:"keep_latest" yaml:"keep_latest"`
+
+	// Metadata deletes the records of versions whose files have all been
+	// evicted and that were not requested for this long, and then packages
+	// left without versions. Empty or "0" keeps them. Default: off.
+	Metadata string `json:"metadata" yaml:"metadata"`
 }
 
 // GradleConfig configures Gradle-specific features.
@@ -1724,6 +1729,7 @@ func (c *Config) LoadFromEnv() {
 	c.setEnvBool(&c.Storage.CacheArtifacts, "PROXY_STORAGE_CACHE_ARTIFACTS")
 	setEnvString(&c.Storage.Retention.Default, "PROXY_STORAGE_RETENTION_DEFAULT")
 	setEnvString(&c.Storage.Retention.SweepInterval, "PROXY_STORAGE_RETENTION_SWEEP_INTERVAL")
+	setEnvString(&c.Storage.Retention.Metadata, "PROXY_STORAGE_RETENTION_METADATA")
 	setEnvString(&c.Database.Driver, "PROXY_DATABASE_DRIVER")
 	setEnvString(&c.Database.Path, "PROXY_DATABASE_PATH")
 	setEnvString(&c.Database.URL, "PROXY_DATABASE_URL")
