@@ -39,7 +39,3 @@ func (h *HelmHandler) addOCIRegistry(rawURL, prefix string) {
 	}
 	h.ociRegistries = append(h.ociRegistries, helmOCIRegistry{Host: u.Host, Prefix: prefix})
 }
-
-func (h *HelmHandler) ociChartProxyURL(reference string) string {
-	return helm.OCIProxyReference(h.proxyURL, h.ociRegistries, reference)
-}

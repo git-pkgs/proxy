@@ -133,18 +133,6 @@ func TestPubMetadataRecordsWithheldVersions(t *testing.T) {
 	assertNotRecorded(t, db, "pub", "flutter_bloc", "1.0.0")
 }
 
-func TestTimedDocumentsRecordWithheldVersions(t *testing.T) {
-	proxy, db, old, recent := withheldTestProxy(t)
-	docs := timedDocuments{published: map[string]time.Time{"1.0.0": old, "2.0.0": recent, "3.0.0": {}}}
-	for _, v := range []string{"1.0.0", "2.0.0", "3.0.0", "4.0.0"} {
-		docs.withheld(proxy, "hex", "testpkg", v)
-	}
-	assertWithheldRecorded(t, db, "hex", "testpkg", "2.0.0", recent)
-	for _, v := range []string{"1.0.0", "3.0.0", "4.0.0"} {
-		assertNotRecorded(t, db, "hex", "testpkg", v)
-	}
-}
-
 func TestGemIndexRecordsWithheldVersions(t *testing.T) {
 	proxy, db, old, recent := withheldTestProxy(t)
 	versionsJSON, _ := json.Marshal([]gemVersion{

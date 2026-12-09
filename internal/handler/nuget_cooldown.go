@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -374,14 +373,4 @@ func (h *NuGetHandler) expandNuGetPageTimes(ctx context.Context, index *nugetTim
 // registration index at indexPath links to.
 func (h *NuGetHandler) nugetRegistrationPagePath(indexPath, link string) (string, error) {
 	return h.metadataOptions().RegistrationPagePath(indexPath, link)
-}
-
-func (h *NuGetHandler) nugetProxyLink(link string) string {
-	return h.metadataOptions().ProxyLink(link)
-}
-
-// writeNuGetRegistration writes the registration document to w (see
-// nuget.WriteRegistration).
-func (h *NuGetHandler) writeNuGetRegistration(w io.Writer, document []byte, id string, filter bool, pages map[string][]byte) error {
-	return nuget.WriteRegistration(w, document, id, filter, pages, h.metadataOptions())
 }

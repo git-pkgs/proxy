@@ -91,23 +91,15 @@ func verifyIntegrity(body io.ReadCloser, declared string) (_ io.Reader, verified
 	}, nil
 }
 
-func (c integrityChecks) wrap(source io.ReadCloser, onMismatch func(string)) (io.ReadCloser, error) {
-	return c.wrapSeekable(source, onMismatch, false)
-}
-
-// wrapFailOnMismatch is wrap for bytes that are served to a client: the
+// wrapFailOnMismatch verifies bytes served to a client. The
 // final chunk is held back until the digest is checked, and a mismatch drops
 // it and is returned from Read as ErrArtifactDigestMismatch in place of
 // io.EOF, so the caller can abort rather than complete the response.
 func (c integrityChecks) wrapFailOnMismatch(source io.ReadCloser, onMismatch func(string)) (io.ReadCloser, error) {
-	return c.wrapSeekable(source, onMismatch, true)
-}
-
-func (c integrityChecks) wrapSeekable(source io.ReadCloser, onMismatch func(string), failOnMismatch bool) (io.ReadCloser, error) {
 	if len(c.algorithms) == 0 {
 		return source, nil
 	}
-	verified, err := c.newVerifyingReader(source, onMismatch, failOnMismatch)
+	verified, err := c.newVerifyingReader(source, onMismatch, true)
 	if err != nil {
 		return nil, err
 	}

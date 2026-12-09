@@ -68,7 +68,7 @@ func (u *streamUpstream) replace(body, etag string) {
 	u.etag.Store(etag)
 }
 
-func newStreamUpstream(t *testing.T, body string) *streamUpstream {
+func newStreamUpstream(t testing.TB, body string) *streamUpstream {
 	t.Helper()
 	u := &streamUpstream{}
 	u.replace(body, `"v1"`)
@@ -317,10 +317,11 @@ func TestNPMStreamedVersionBlobMissing(t *testing.T) {
 func TestNPMStreamedPackumentChangedInStorage(t *testing.T) {
 	u := newStreamUpstream(t, bigPackument(10))
 	proxy, store, _ := streamProxy(t, u)
-	entry, err := proxy.storedMetadataDocument(context.Background(), "npm", "big", u.URL+"/big", contentTypeJSON, nil)
-	if err != nil {
-		t.Fatal(err)
+	stored := proxy.storedMetadata(t.Context(), "npm", "big", u.URL+"/big", contentTypeJSON, "", nil, "")
+	if stored.err != nil {
+		t.Fatal(stored.err)
 	}
+	entry := stored.entry
 	store.mu.Lock()
 	store.files[entry.StoragePath] = []byte(bigPackument(11))
 	store.mu.Unlock()

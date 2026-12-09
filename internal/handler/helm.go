@@ -10,8 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"gopkg.in/yaml.v3"
-
 	"github.com/git-pkgs/proxy/internal/metadata/helm"
 	"github.com/git-pkgs/proxy/internal/retention"
 )
@@ -364,22 +362,6 @@ func (h *HelmHandler) chartOnCooldown(chartName string, created time.Time) bool 
 }
 
 var errHelmChartNotFound = errors.New("chart not found in Helm index")
-
-func (h *HelmHandler) chartProxyURL(repository, digest, filename string) string {
-	return helm.ChartProxyURL(h.proxyURL, repository, digest, filename)
-}
-
-func parseHelmIndex(body []byte) (*yaml.Node, *yaml.Node, error) {
-	return helm.ParseIndex(body)
-}
-
-func helmIndexEntries(document *yaml.Node) (*yaml.Node, error) {
-	return helm.IndexEntries(document)
-}
-
-func helmMappingValue(mapping *yaml.Node, key string) *yaml.Node {
-	return helm.MappingValue(mapping, key)
-}
 
 func normalizeHelmDigest(value string) (string, bool) {
 	return helm.NormalizeDigest(value)

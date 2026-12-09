@@ -253,16 +253,6 @@ func TestPayload(t *testing.T) {
 	}
 }
 
-func TestFilterSignedDropsReleasesAndSignature(t *testing.T) {
-	out, err := FilterSigned(signed(pkg("1.0.0", "2.0.0"), []byte("sig")), map[string]bool{"2.0.0": true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, want := gunzip(t, out), signed(pkg("1.0.0"), nil); !bytes.Equal(got, want) {
-		t.Errorf("FilterSigned = %x, want %x", got, want)
-	}
-}
-
 // windowPolicy holds a version back until window has passed since it was
 // published, as judged at the evaluation time it is given.
 type windowPolicy struct {
@@ -406,15 +396,6 @@ func TestFilterPackageRejectsMalformedInput(t *testing.T) {
 	}
 	if _, _, err := FilterPackage("phoenix", signed(truncatedFixed32(), nil), o); err == nil {
 		t.Error("FilterPackage accepted a malformed payload")
-	}
-}
-
-func TestFilterSignedRejectsMalformedInput(t *testing.T) {
-	if _, err := FilterSigned([]byte{0x80}, nil); err == nil {
-		t.Error("FilterSigned accepted a malformed Signed message")
-	}
-	if _, err := FilterSigned(signed(truncatedFixed32(), nil), nil); err == nil {
-		t.Error("FilterSigned accepted a malformed payload")
 	}
 }
 

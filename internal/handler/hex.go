@@ -10,7 +10,6 @@ import (
 
 	"github.com/git-pkgs/proxy/internal/metadata/hex"
 	"github.com/git-pkgs/proxy/internal/retention"
-	"google.golang.org/protobuf/encoding/protowire"
 )
 
 const (
@@ -268,33 +267,6 @@ func (h *HexHandler) filterPackage(name string, gzippedData []byte, docs timedDo
 func (h *HexHandler) cooldownFiltered(name, version string, publishedAt time.Time) {
 	h.proxy.Logger.Info("cooldown: filtering hex version", "package", name, "version", version)
 	h.proxy.recordWithheld("hex", name, version, publishedAt)
-}
-
-// filterSignedPackage decompresses gzipped data, with the metadata limit
-// applied, and returns it gzipped without the releases filteredVersions
-// holds and without the signature, since the payload has changed.
-func (h *HexHandler) filterSignedPackage(gzippedData []byte, filteredVersions map[string]bool) ([]byte, error) {
-	signed, err := h.decompressSigned(gzippedData)
-	if err != nil {
-		return nil, err
-	}
-	return hex.FilterSigned(signed, filteredVersions)
-}
-
-// filterPackageReleases filters releases from a Package protobuf message
-// (see hex.FilterReleases).
-func filterPackageReleases(payload []byte, filteredVersions map[string]bool, seen func(string)) ([]byte, error) {
-	return hex.FilterReleases(payload, filteredVersions, seen)
-}
-
-// extractReleaseVersion extracts the version string from a Release message.
-func extractReleaseVersion(release []byte) string {
-	return hex.ReleaseVersion(release)
-}
-
-// extractProtobufBytes extracts a bytes field from a protobuf message by field number.
-func extractProtobufBytes(data []byte, fieldNum protowire.Number) ([]byte, error) {
-	return hex.BytesField(data, fieldNum)
 }
 
 // proxyUpstream forwards a request to hex.pm without caching.

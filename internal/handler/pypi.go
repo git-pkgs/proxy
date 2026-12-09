@@ -417,10 +417,6 @@ func (h *PyPIHandler) rewriteSimpleHTML(body []byte, filteredVersions map[string
 	return pypi.RewriteSimpleHTML(body, filteredVersions, h.urlOptions())
 }
 
-func (h *PyPIHandler) rewriteDownloadHrefs(body []byte) []byte {
-	return pypi.RewriteDownloadHrefs(body, h.urlOptions())
-}
-
 func (h *PyPIHandler) filterSimpleHTMLLinks(body []byte, versions map[string]bool) []byte {
 	return pypi.FilterSimpleHTMLLinks(body, versions)
 }

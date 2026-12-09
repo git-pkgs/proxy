@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/git-pkgs/cooldown"
+	"github.com/git-pkgs/proxy/internal/metadata/nuget"
 	"github.com/git-pkgs/purl"
 )
 
@@ -794,7 +795,7 @@ func filterNuGetRegistration(t *testing.T, h *NuGetHandler, registration map[str
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if err := h.writeNuGetRegistration(&out, document, id, h.nugetCooldownApplies(id), nil); err != nil {
+	if err := nuget.WriteRegistration(&out, document, id, h.nugetCooldownApplies(id), nil, h.metadataOptions()); err != nil {
 		t.Fatal(err)
 	}
 	var filtered map[string]any
