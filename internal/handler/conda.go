@@ -122,7 +122,7 @@ func (h *CondaHandler) handleDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	name, version := h.parseFilename(filename)
+	name, version := conda.FilenameIdentity(filename)
 	if name == "" {
 		h.proxyUpstream(w, r)
 		return
@@ -163,18 +163,6 @@ func (h *CondaHandler) handleDownload(w http.ResponseWriter, r *http.Request) {
 // isPackageFile returns true if the filename is a Conda package.
 func (h *CondaHandler) isPackageFile(filename string) bool {
 	return strings.HasSuffix(filename, ".tar.bz2") || strings.HasSuffix(filename, ".conda")
-}
-
-// parseFilename extracts name and version from a Conda package filename.
-func (h *CondaHandler) parseFilename(filename string) (name, version string) {
-	return CondaFilenameIdentity(filename)
-}
-
-// CondaFilenameIdentity returns the name and version a download of filename
-// is cached under, or empty strings when it is not a package file name (see
-// conda.FilenameIdentity).
-func CondaFilenameIdentity(filename string) (name, version string) {
-	return conda.FilenameIdentity(filename)
 }
 
 // isCondaRepodataVariant reports whether filename is a form of a subdir's

@@ -4,10 +4,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
-	"regexp"
 	"strings"
 	"time"
 
+	"github.com/git-pkgs/proxy/internal/metadata/alpine"
 	"github.com/git-pkgs/proxy/internal/retention"
 	"github.com/git-pkgs/purl"
 )
@@ -19,7 +19,6 @@ const (
 	defaultAPKRepositoryName = "alpine"
 	// defaultAPKUpstream is the official Alpine Linux mirror.
 	defaultAPKUpstream = "https://dl-cdn.alpinelinux.org/alpine"
-	apkMatchCount      = 3 // full match + name + version
 )
 
 // Packages are stored as pkg:apk/alpine/{name}, the namespace purl gives
@@ -150,7 +149,7 @@ func isAPKSignature(path string) bool {
 // different bytes per architecture (and per release). The full request path is
 // therefore part of the cache identity.
 func (h *APKHandler) handlePackageDownload(w http.ResponseWriter, r *http.Request, repository, upstreamURL, path string) {
-	name, version, arch := h.parseAPKPath(path)
+	name, version, arch := alpine.PathIdentity(path)
 	if name == "" {
 		// Can't parse, just proxy directly
 		h.proxyFile(w, r, upstreamURL, path)
@@ -204,29 +203,4 @@ func (h *APKHandler) metadataCacheKey(repository, upstreamURL, path string) stri
 // proxyFile proxies any file directly without caching.
 func (h *APKHandler) proxyFile(w http.ResponseWriter, r *http.Request, upstreamURL, path string) {
 	h.proxy.ProxyFile(w, r, upstreamURL+"/"+path)
-}
-
-// apkPackagePattern matches .apk filenames to extract name and version.
-// Format: {name}-{version}-r{rel}.apk where version starts with a digit.
-// Examples:
-//   - busybox-1.37.0-r12.apk
-//   - alpine-baselayout-data-3.7.0-r0.apk
-var apkPackagePattern = regexp.MustCompile(`^(.+)-(\d[^-]*-r\d+)\.apk$`)
-
-// parseAPKPath extracts package info from a path containing an APK filename.
-// The architecture is taken from the parent directory since APK filenames do
-// not include it.
-func (h *APKHandler) parseAPKPath(path string) (name, version, arch string) {
-	segments := strings.Split(path, "/")
-	filename := segments[len(segments)-1]
-	if len(segments) > 1 {
-		arch = segments[len(segments)-2]
-	}
-
-	matches := apkPackagePattern.FindStringSubmatch(filename)
-	if len(matches) != apkMatchCount {
-		return "", "", ""
-	}
-
-	return matches[1], matches[2], arch
 }

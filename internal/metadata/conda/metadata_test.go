@@ -62,6 +62,7 @@ func TestFilenameIdentity(t *testing.T) {
 		{"numpy-1.24.0-py311h64a7726_0.conda", "numpy", "1.24.0"},
 		{"python-dateutil-2.8.2-pyhd8ed1ab_0.tar.bz2", "python-dateutil", "2.8.2"},
 		{"ca-certificates-2024.2.2-hbcca054_0.conda", "ca-certificates", "2024.2.2"},
+		{"invalid", "", ""},
 		{"numpy-1.24.0.conda", "", ""},
 		{"numpy-v1-0.conda", "", ""},
 		{"numpy--0.conda", "", ""},

@@ -14,6 +14,9 @@ import (
 
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/handler"
+	"github.com/git-pkgs/proxy/internal/metadata/alpine"
+	"github.com/git-pkgs/proxy/internal/metadata/deb"
+	"github.com/git-pkgs/proxy/internal/metadata/rpm"
 	"github.com/git-pkgs/vers"
 )
 
@@ -28,7 +31,8 @@ type osIndex struct {
 	// the index documents are cached under.
 	ecosystem, metaEcosystem string
 	// scheme orders versions.
-	scheme string
+	scheme       string
+	pathIdentity func(path string) (name, version, arch string)
 	// base returns the repository base package paths are relative to, for
 	// the URL of an index document a refresh starts from, or false for
 	// other documents.
@@ -44,7 +48,8 @@ type osIndex struct {
 
 var osIndexes = map[string]osIndex{
 	"alpine": {
-		ecosystem: "alpine", metaEcosystem: "alpine", scheme: "alpine",
+		pathIdentity: alpine.PathIdentity,
+		ecosystem:    "alpine", metaEcosystem: "alpine", scheme: "alpine",
 		base: func(u string) (string, bool) {
 			return strings.CutSuffix(u, "/APKINDEX.tar.gz")
 		},
@@ -56,7 +61,8 @@ var osIndexes = map[string]osIndex{
 		},
 	},
 	"deb": {
-		ecosystem: "deb", metaEcosystem: "debian", scheme: "deb",
+		pathIdentity: deb.PathIdentity,
+		ecosystem:    "deb", metaEcosystem: "debian", scheme: "deb",
 		base: func(u string) (string, bool) {
 			if !strings.HasSuffix(u, "/InRelease") && !strings.HasSuffix(u, "/Release") {
 				return "", false
@@ -70,7 +76,8 @@ var osIndexes = map[string]osIndex{
 		files: debIndexFiles,
 	},
 	"rpm": {
-		ecosystem: "rpm", metaEcosystem: "rpm", scheme: "rpm",
+		pathIdentity: rpm.PathIdentity,
+		ecosystem:    "rpm", metaEcosystem: "rpm", scheme: "rpm",
 		base: func(u string) (string, bool) {
 			return strings.CutSuffix(u, "/repodata/repomd.xml")
 		},
@@ -113,7 +120,7 @@ func (m *Mirror) indexRefreshItems(ctx context.Context, ix osIndex, packages []d
 		if !belowUpstream(base, upstreams) {
 			continue
 		}
-		cached := cachedUnder(ix.ecosystem, base, packages)
+		cached := ix.cachedUnder(base, packages)
 		if len(cached) == 0 {
 			continue
 		}
@@ -151,7 +158,7 @@ func belowUpstream(base string, upstreams []string) bool {
 }
 
 // cachedUnder returns the cached files of packages below base.
-func cachedUnder(ecosystem, base string, packages []database.UsedPackage) []cachedOSFile {
+func (ix osIndex) cachedUnder(base string, packages []database.UsedPackage) []cachedOSFile {
 	var cached []cachedOSFile
 	for _, pkg := range packages {
 		for _, f := range pkg.Files {
@@ -159,7 +166,7 @@ func cachedUnder(ecosystem, base string, packages []database.UsedPackage) []cach
 			if !ok {
 				continue
 			}
-			name, version, arch := handler.OSPackageIdentity(ecosystem, rel)
+			name, version, arch := ix.pathIdentity(rel)
 			if name != "" {
 				cached = append(cached, cachedOSFile{file: f, rel: rel, name: name, version: version, arch: arch})
 			}
@@ -188,7 +195,7 @@ func (m *Mirror) newerIndexFiles(ix osIndex, base string, cached []cachedOSFile,
 		if !confinedIndexPath(f.Path) {
 			continue
 		}
-		name, version, arch := handler.OSPackageIdentity(ix.ecosystem, f.Path)
+		name, version, arch := ix.pathIdentity(f.Path)
 		key := name + "\x00" + arch
 		if name == "" || len(cachedByKey[key]) == 0 {
 			continue
