@@ -11,9 +11,9 @@ const testProxyURL = "http://proxy.example"
 
 func TestMetadataDateMissing(t *testing.T) {
 	runWithBothDatabases(t, func(t *testing.T, db *DB) {
-		got, err := db.GetMetadataDate(testEcosystemNPM, testProxyURL, "missing")
+		got, err := db.getMetadataDate(testEcosystemNPM, testProxyURL, "missing")
 		if err != nil || got != nil {
-			t.Errorf("GetMetadataDate() = %+v, %v; want nil, nil", got, err)
+			t.Errorf("getMetadataDate() = %+v, %v; want nil, nil", got, err)
 		}
 	})
 }
@@ -23,18 +23,18 @@ func TestMetadataDateInsertOnce(t *testing.T) {
 		first := MetadataDate{ETag: `"a"`, LastModified: time.Date(2026, 10, 10, 12, 0, 1, 0, time.UTC)}
 		second := MetadataDate{ETag: `"b"`, LastModified: first.LastModified.Add(time.Second)}
 
-		inserted, err := db.InsertMetadataDate(testEcosystemNPM, testProxyURL, "left-pad", first)
+		inserted, err := db.insertMetadataDate(testEcosystemNPM, testProxyURL, "left-pad", first)
 		if err != nil || !inserted {
-			t.Fatalf("first InsertMetadataDate() = %v, %v; want true", inserted, err)
+			t.Fatalf("first insertMetadataDate() = %v, %v; want true", inserted, err)
 		}
-		inserted, err = db.InsertMetadataDate(testEcosystemNPM, testProxyURL, "left-pad", second)
+		inserted, err = db.insertMetadataDate(testEcosystemNPM, testProxyURL, "left-pad", second)
 		if err != nil || inserted {
-			t.Fatalf("second InsertMetadataDate() = %v, %v; want false, the row exists", inserted, err)
+			t.Fatalf("second insertMetadataDate() = %v, %v; want false, the row exists", inserted, err)
 		}
 
-		got, err := db.GetMetadataDate(testEcosystemNPM, testProxyURL, "left-pad")
+		got, err := db.getMetadataDate(testEcosystemNPM, testProxyURL, "left-pad")
 		if err != nil || got == nil || *got != first {
-			t.Errorf("GetMetadataDate() = %+v, %v; want %+v", got, err, first)
+			t.Errorf("getMetadataDate() = %+v, %v; want %+v", got, err, first)
 		}
 	})
 }
@@ -44,39 +44,39 @@ func TestMetadataDateInsertOnce(t *testing.T) {
 func TestMetadataDateKeyedByProxyURL(t *testing.T) {
 	runWithBothDatabases(t, func(t *testing.T, db *DB) {
 		date := MetadataDate{ETag: `"a"`, LastModified: time.Date(2026, 10, 10, 12, 0, 1, 0, time.UTC)}
-		if _, err := db.InsertMetadataDate(testEcosystemNPM, testProxyURL, "left-pad", date); err != nil {
+		if _, err := db.insertMetadataDate(testEcosystemNPM, testProxyURL, "left-pad", date); err != nil {
 			t.Fatal(err)
 		}
-		inserted, err := db.InsertMetadataDate(testEcosystemNPM, "http://other.example", "left-pad", date)
+		inserted, err := db.insertMetadataDate(testEcosystemNPM, "http://other.example", "left-pad", date)
 		if err != nil || !inserted {
-			t.Errorf("InsertMetadataDate() for another proxy URL = %v, %v; want true", inserted, err)
+			t.Errorf("insertMetadataDate() for another proxy URL = %v, %v; want true", inserted, err)
 		}
 	})
 }
 
-// SwapMetadataDate is a compare-and-swap: it only replaces the date it was
+// swapMetadataDate is a compare-and-swap: it only replaces the date it was
 // given, so of two replicas swapping from the same date only one succeeds.
 func TestMetadataDateSwap(t *testing.T) {
 	runWithBothDatabases(t, func(t *testing.T, db *DB) {
 		a := MetadataDate{ETag: `"a"`, LastModified: time.Date(2026, 10, 10, 12, 0, 1, 0, time.UTC)}
 		b := MetadataDate{ETag: `"b"`, LastModified: a.LastModified.Add(time.Second)}
 		c := MetadataDate{ETag: `"c"`, LastModified: b.LastModified.Add(time.Second)}
-		if _, err := db.InsertMetadataDate(testEcosystemNPM, testProxyURL, "left-pad", a); err != nil {
+		if _, err := db.insertMetadataDate(testEcosystemNPM, testProxyURL, "left-pad", a); err != nil {
 			t.Fatal(err)
 		}
 
-		swapped, err := db.SwapMetadataDate(testEcosystemNPM, testProxyURL, "left-pad", a, b)
+		swapped, err := db.swapMetadataDate(testEcosystemNPM, testProxyURL, "left-pad", a, b)
 		if err != nil || !swapped {
-			t.Fatalf("SwapMetadataDate(a, b) = %v, %v; want true", swapped, err)
+			t.Fatalf("swapMetadataDate(a, b) = %v, %v; want true", swapped, err)
 		}
-		swapped, err = db.SwapMetadataDate(testEcosystemNPM, testProxyURL, "left-pad", a, c)
+		swapped, err = db.swapMetadataDate(testEcosystemNPM, testProxyURL, "left-pad", a, c)
 		if err != nil || swapped {
-			t.Fatalf("SwapMetadataDate(a, c) after a was replaced = %v, %v; want false", swapped, err)
+			t.Fatalf("swapMetadataDate(a, c) after a was replaced = %v, %v; want false", swapped, err)
 		}
 
-		got, err := db.GetMetadataDate(testEcosystemNPM, testProxyURL, "left-pad")
+		got, err := db.getMetadataDate(testEcosystemNPM, testProxyURL, "left-pad")
 		if err != nil || got == nil || *got != b {
-			t.Errorf("GetMetadataDate() = %+v, %v; want %+v", got, err, b)
+			t.Errorf("getMetadataDate() = %+v, %v; want %+v", got, err, b)
 		}
 	})
 }
@@ -94,12 +94,12 @@ func TestMetadataDateIsUTCSeconds(t *testing.T) {
 
 	runWithBothDatabases(t, func(t *testing.T, db *DB) {
 		written := time.Date(2026, 10, 10, 21, 0, 1, 700_000_000, tokyo)
-		if _, err := db.InsertMetadataDate(testEcosystemNPM, testProxyURL, "tz", MetadataDate{ETag: `"a"`, LastModified: written}); err != nil {
+		if _, err := db.insertMetadataDate(testEcosystemNPM, testProxyURL, "tz", MetadataDate{ETag: `"a"`, LastModified: written}); err != nil {
 			t.Fatal(err)
 		}
-		got, err := db.GetMetadataDate(testEcosystemNPM, testProxyURL, "tz")
+		got, err := db.getMetadataDate(testEcosystemNPM, testProxyURL, "tz")
 		if err != nil || got == nil {
-			t.Fatalf("GetMetadataDate() = %+v, %v", got, err)
+			t.Fatalf("getMetadataDate() = %+v, %v", got, err)
 		}
 		if want := time.Date(2026, 10, 10, 12, 0, 1, 0, time.UTC); !got.LastModified.Equal(want) || got.LastModified.Location() != time.UTC {
 			t.Errorf("LastModified read back as %v, want %v", got.LastModified, want)
@@ -129,8 +129,8 @@ func TestMetadataDatesMigrationKeepsCachedMetadata(t *testing.T) {
 				t.Errorf("metadata row %s/%s after migration = %+v, %v; want %+v", ecosystem, name, after, err, before[ecosystem])
 			}
 			date := MetadataDate{ETag: `"a"`, LastModified: time.Date(2026, 10, 10, 12, 0, 1, 0, time.UTC)}
-			if inserted, err := db.InsertMetadataDate(ecosystem, testProxyURL, name, date); err != nil || !inserted {
-				t.Errorf("InsertMetadataDate(%s/%s) after migration = %v, %v; want true", ecosystem, name, inserted, err)
+			if inserted, err := db.insertMetadataDate(ecosystem, testProxyURL, name, date); err != nil || !inserted {
+				t.Errorf("insertMetadataDate(%s/%s) after migration = %v, %v; want true", ecosystem, name, inserted, err)
 			}
 		}
 	})
@@ -174,4 +174,55 @@ func rollBackMetadataDates(t *testing.T, db *DB) {
 	if has, err := db.HasTable("metadata_dates"); err != nil || has {
 		t.Fatalf("HasTable(metadata_dates) after rollback = %v, %v; want false", has, err)
 	}
+}
+
+// ClaimMetadataDate dates a representation with the second it was first
+// claimed, keeps that date while the representation stays, and dates a switch
+// to another one only in a later second.
+func TestClaimMetadataDate(t *testing.T) {
+	runWithBothDatabases(t, func(t *testing.T, db *DB) {
+		started := time.Date(2026, 10, 10, 12, 0, 0, 0, time.UTC)
+		first := started.Add(time.Second + 300*time.Millisecond)
+		claim := func(etag string, now time.Time) time.Time {
+			t.Helper()
+			date, err := db.ClaimMetadataDate(testEcosystemNPM, testProxyURL, "left-pad", etag, now, started)
+			if err != nil {
+				t.Fatalf("ClaimMetadataDate(%s, %v) error = %v", etag, now, err)
+			}
+			return date
+		}
+
+		want := first.Truncate(time.Second)
+		if got := claim(`"a"`, first); !got.Equal(want) {
+			t.Fatalf("first claim of a = %v, want %v", got, want)
+		}
+		if got := claim(`"a"`, first.Add(5*time.Second)); !got.Equal(want) {
+			t.Errorf("later claim of a = %v, want its first date %v", got, want)
+		}
+		if got := claim(`"b"`, first.Add(200*time.Millisecond)); !got.IsZero() {
+			t.Errorf("claim of b in the second a was dated = %v, want none", got)
+		}
+		later := first.Add(2 * time.Second)
+		if got := claim(`"b"`, later); !got.Equal(later.Truncate(time.Second)) {
+			t.Errorf("claim of b in a later second = %v, want %v", got, later.Truncate(time.Second))
+		}
+		if got := claim(`"b"`, first); !got.IsZero() {
+			t.Errorf("claim of b by a replica whose clock is behind = %v, want none", got)
+		}
+	})
+}
+
+// A package's first date is later than the second the claiming process
+// started, which the process it replaced may have given out unrecorded.
+func TestClaimMetadataDateNotInStartingSecond(t *testing.T) {
+	runWithBothDatabases(t, func(t *testing.T, db *DB) {
+		started := time.Date(2026, 10, 10, 12, 0, 0, 400_000_000, time.UTC)
+		date, err := db.ClaimMetadataDate(testEcosystemNPM, testProxyURL, "left-pad", `"a"`, started.Add(500*time.Millisecond), started)
+		if err != nil || !date.IsZero() {
+			t.Errorf("claim in the starting second = %v, %v; want none", date, err)
+		}
+		if got, err := db.getMetadataDate(testEcosystemNPM, testProxyURL, "left-pad"); err != nil || got != nil {
+			t.Errorf("getMetadataDate() after undated claim = %+v, %v; want nil", got, err)
+		}
+	})
 }
