@@ -77,20 +77,17 @@ func (s *Server) handleUpstreams(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// sortUpstreamsByActivity puts ecosystems and rows with recent requests first.
+// sortUpstreamsByActivity puts non-idle ecosystems and rows first, even
+// when a quiet or blocked upstream has no recent requests.
 func sortUpstreamsByActivity(ecosystems []UpstreamEcosystem) {
 	for _, eco := range ecosystems {
 		rows := eco.Upstreams
 		sort.SliceStable(rows, func(i, j int) bool {
-			return rows[i].Status.Requests > 0 && rows[j].Status.Requests == 0
+			return rows[i].Status.Level != statusIdle && rows[j].Status.Level == statusIdle
 		})
 	}
-	// After sorting, the first row tells us whether the ecosystem had requests.
-	active := func(eco UpstreamEcosystem) bool {
-		return len(eco.Upstreams) > 0 && eco.Upstreams[0].Status.Requests > 0
-	}
 	sort.SliceStable(ecosystems, func(i, j int) bool {
-		return active(ecosystems[i]) && !active(ecosystems[j])
+		return ecosystems[i].Status.Level != statusIdle && ecosystems[j].Status.Level == statusIdle
 	})
 }
 

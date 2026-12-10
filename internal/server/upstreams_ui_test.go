@@ -3,10 +3,13 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/git-pkgs/proxy/internal/config"
+	"github.com/git-pkgs/proxy/internal/httpclient"
 )
 
 func TestUpstreamsPage(t *testing.T) {
@@ -231,6 +234,36 @@ func TestUpstreamsPageShowsRecentActivityFirst(t *testing.T) {
 			t.Fatalf("%q is missing or out of order", marker)
 		}
 		previous = pos
+	}
+}
+
+func TestSortUpstreamsByActivityKeepsNonIdleFirst(t *testing.T) {
+	now := time.Now()
+	idle := upstreamStatus(upstreamSignals{}, now)
+	open := upstreamStatus(upstreamSignals{breakerOpen: true}, now)
+	quiet := upstreamStatus(upstreamSignals{activity: httpclient.HostActivity{LastSuccess: now.Add(-time.Hour)}}, now)
+	recent := upstreamStatus(upstreamSignals{activity: httpclient.HostActivity{Requests: 1}}, now)
+	ecosystems := []UpstreamEcosystem{
+		{Key: "idle", Upstreams: []UpstreamRow{{Status: idle}}},
+		{Key: "open", Upstreams: []UpstreamRow{{Name: "idle", Status: idle}, {Name: "open", Status: open}}},
+		{Key: "quiet", Upstreams: []UpstreamRow{{Status: quiet}}},
+		{Key: "recent", Upstreams: []UpstreamRow{{Status: recent}}},
+	}
+	for i := range ecosystems {
+		ecosystems[i].Status = worstStatus(ecosystems[i].Upstreams)
+	}
+
+	sortUpstreamsByActivity(ecosystems)
+
+	var keys []string
+	for _, eco := range ecosystems {
+		keys = append(keys, eco.Key)
+		if eco.Key == "open" && eco.Upstreams[0].Name != "open" {
+			t.Error("upstream with open breaker should precede the idle upstream")
+		}
+	}
+	if want := []string{"open", "quiet", "recent", "idle"}; !slices.Equal(keys, want) {
+		t.Errorf("ecosystems in order %v, want %v", keys, want)
 	}
 }
 
