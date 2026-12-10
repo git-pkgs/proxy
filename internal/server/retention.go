@@ -50,9 +50,6 @@ func (s *Server) startRetentionLoop(ctx context.Context, resolvers map[string]so
 	}
 }
 
-// sweepRetention clears expired files when sweepFiles is set, and then,
-// when a metadata period is set, deletes the records of versions whose files
-// are all gone and that were not requested for that period.
 func (s *Server) sweepRetention(ctx context.Context, reg *retention.Registry, rules retention.Rules, sweepFiles bool) {
 	s.runExclusive(ctx, "retention", func() {
 		now := time.Now()
