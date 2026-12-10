@@ -32,7 +32,7 @@ require (
 	github.com/prometheus/client_model v0.6.3
 	github.com/spf13/cobra v1.10.2
 	github.com/swaggo/swag v1.16.6
-	github.com/ulikunitz/xz v0.5.17
+	github.com/ulikunitz/xz v0.5.18
 	github.com/vmihailenco/msgpack/v5 v5.4.1
 	gocloud.dev v0.49.0
 	golang.org/x/mod v0.43.0
