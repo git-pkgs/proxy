@@ -1670,16 +1670,25 @@ denylist:
 ```
 
 The range's scheme must be the PURL's type (`vers:npm/...` for `pkg:npm/...`),
-and versions are compared by that ecosystem's rules. npm and Cargo ranges
-include prereleases by SemVer order, unlike an npm or Cargo dependency range:
-`vers:npm/>=1.2.0|<1.4.0` also blocks `1.3.0-beta.1`, and `vers:npm/*` blocks
-every version. A version the scheme can't parse, such as a Docker tag like
-`latest`, is never in a range. Debian and RPM ranges can't name an epoch,
+and versions are compared by that ecosystem's rules. A range without bounds,
+such as `vers:oci/*`, blocks every version, including ones the scheme can't
+parse, such as the tag `latest` or a digest. A version the scheme can't parse
+is never in a range with bounds, which it can't be ordered against.
+
+npm, Cargo and PyPI ranges include prereleases by version order, unlike a
+dependency range or version specifier: `vers:npm/>=1.2.0|<1.4.0` also blocks
+`1.3.0-beta.1`, `vers:npm/*` blocks every version, and `vers:pypi/>=1.0|<2.0`
+also blocks `2.0rc1` and `2.0.dev1`. Go bounds are written with the `v`, as
+in `vers:golang/>=v1.2.0|<v1.4.0`. Debian and RPM ranges can't name an epoch,
 since download filenames leave it out; versions are compared without theirs.
 A RubyGems range compares a platform gem by its version, without the platform,
 and a CRAN range compares a binary by its release version, without the
 platform and R version it is cached under.
 Names are compared as for exact entries, above.
+
+When several entries match a version, the 403 shows the first reason they
+give: an exact entry's before a range's, and ranges in list order. An entry
+without a reason doesn't hide the reason another gives.
 
 ### APT version pinning
 

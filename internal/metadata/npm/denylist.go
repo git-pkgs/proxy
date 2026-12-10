@@ -6,12 +6,17 @@ func (h *transformer) applyDenylistFiltering(metadata, versions map[string]any) 
 	if h.Denied == nil {
 		return
 	}
+	for version := range versions {
+		if h.denied(version) {
+			delete(versions, version)
+		}
+	}
 	times, _ := metadata["time"].(map[string]any)
-	for _, m := range []map[string]any{versions, times} {
-		for version := range m {
-			if h.denied(version) {
-				delete(m, version)
-			}
+	for key := range times {
+		// The time map also says when the package was created and last
+		// modified, which a range without bounds would contain.
+		if key != "created" && key != "modified" && h.denied(key) {
+			delete(times, key)
 		}
 	}
 	tags, _ := metadata["dist-tags"].(map[string]any)

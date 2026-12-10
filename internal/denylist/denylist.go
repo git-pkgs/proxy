@@ -140,12 +140,41 @@ type versionRange struct {
 	// must be valid in to be compared.
 	scheme string
 	reason string
+	// exclusions, for a PyPI range with exclusions, is every version but
+	// those, for containsInPEP440Order.
+	exclusions *vers.Range
+	// all is set for a range without bounds or exclusions, such as
+	// vers:oci/*, which contains every version string.
+	all bool
 }
 
-// contains reports whether version is in the range. A version the scheme
-// can't parse, such as a dist-tag, is never in it.
+// contains reports whether version is in the range. A range without bounds
+// contains every version, such as an OCI tag or digest; a bounded range
+// contains no version the scheme can't parse, which can't be ordered
+// against its bounds.
 func (r versionRange) contains(version string) bool {
-	return vers.ValidWithScheme(version, r.scheme) && r.versions.Contains(version)
+	if r.all {
+		return true
+	}
+	if !vers.ValidWithScheme(version, r.scheme) {
+		return false
+	}
+	return r.versions.Contains(version) || (r.scheme == "pypi" && r.containsInPEP440Order(version))
+}
+
+// containsInPEP440Order reports whether version is in the range by plain
+// PEP 440 order. A PyPI range follows the rules for version specifiers, in
+// which <2.0 leaves out 2.0rc1 and 2.0.dev1, although they come before 2.0.
+// That suits picking a version to install but would let them through a
+// denied >=1.0|<2.0, so they are compared by order, as npm and Cargo ranges
+// are. Exclusions still apply as the specifier rules match them.
+func (r versionRange) containsInPEP440Order(version string) bool {
+	for _, interval := range r.versions.Intervals {
+		if interval.ContainsWithScheme(version, "pypi") {
+			return r.exclusions == nil || r.exclusions.Contains(version)
+		}
+	}
+	return false
 }
 
 // handlerTypes are the PURL types handlers and the mirror check against the
@@ -272,8 +301,16 @@ func addRange(ranges map[string][]versionRange, pkg *purl.PURL, versRange, reaso
 		if epochVersions[id.typ] && strings.Contains(bound, ":") {
 			return errors.New("download filenames leave the epoch out, so a range can't name one")
 		}
+		// The proxy checks Go versions as the module proxy spells them,
+		// with the "v", and a bound without it doesn't order with them.
+		if id.typ == "golang" && !strings.HasPrefix(bound, "v") {
+			return fmt.Errorf("%q is not a Go version; Go versions start with \"v\", as in v%s", bound, bound)
+		}
 	}
-	entry := versionRange{order: order, raw: versRange, scheme: r.Scheme, reason: reason}
+	entry := versionRange{order: order, raw: versRange, scheme: r.Scheme, reason: reason, all: r.IsUnbounded()}
+	if r.Scheme == "pypi" && len(r.Exclusions) > 0 {
+		entry.exclusions = &vers.Range{Intervals: []vers.Interval{vers.UnboundedInterval()}, Exclusions: r.Exclusions, Scheme: r.Scheme}
+	}
 	if r.Scheme == "npm" || r.Scheme == "cargo" {
 		// npm and Cargo leave prereleases out of a range unless a bound
 		// is a prerelease of the same version, which suits picking a
@@ -357,7 +394,8 @@ func (p *Policy) Denied(value string) bool {
 }
 
 // Reason reports whether a versioned PURL is denied and the first reason
-// the entries that match it give, "" when none gives one.
+// the entries that match it give, "" when none gives one. Exact entries are
+// checked before ranges.
 func (p *Policy) Reason(value string) (string, bool) {
 	r := p.load()
 	if r == nil || (len(r.packages) == 0 && len(r.ranges) == 0) {
@@ -394,14 +432,13 @@ func (p *Policy) Reason(value string) (string, bool) {
 			}
 		}
 	}
-	if reason, ok := r.rangeReason(id); ok {
-		return reason, true
-	}
-	return "", denied
+	reason, inRange := r.rangeReason(id)
+	return reason, denied || inRange
 }
 
 // rangeReason is Reason for the ranges, which are checked after the exact
-// versions.
+// versions: whether a range contains the version, and the reason the first
+// matching range in the list gives.
 func (r *rules) rangeReason(id identity) (string, bool) {
 	if len(r.ranges) == 0 {
 		return "", false
@@ -431,19 +468,28 @@ func (r *rules) rangeReason(id identity) (string, bool) {
 	if id.channel != "" {
 		keys = append(keys, id.channelKey())
 	}
-	// The first matching entry in the list gives the reason, whether it
-	// names a channel or not.
+	// The first matching entry in the list that gives a reason gives it,
+	// whether it names a channel or not. Each key's ranges are in list
+	// order.
 	var match *versionRange
+	var inRange bool
 	for _, key := range keys {
 		for i, vr := range r.ranges[key] {
-			if (match == nil || vr.order < match.order) && vr.contains(version) {
+			if match != nil && vr.order > match.order {
+				break
+			}
+			if !vr.contains(version) {
+				continue
+			}
+			inRange = true
+			if vr.reason != "" {
 				match = &r.ranges[key][i]
 				break
 			}
 		}
 	}
 	if match == nil {
-		return "", false
+		return "", inRange
 	}
 	return match.reason, true
 }

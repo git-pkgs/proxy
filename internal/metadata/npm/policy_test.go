@@ -159,3 +159,31 @@ func TestRewriteVersionDocument(t *testing.T) {
 		t.Fatalf("denied version: %v", err)
 	}
 }
+
+// TestDenyEveryVersionKeepsPackageTimes checks that a denylist naming every
+// version, such as vers:npm/*, leaves the time map's created and modified
+// keys, which aren't versions.
+func TestDenyEveryVersionKeepsPackageTimes(t *testing.T) {
+	body := []byte(`{"name":"demo","dist-tags":{"latest":"1.0.0"},` +
+		`"versions":{"1.0.0":{"name":"demo","version":"1.0.0","dist":{"tarball":"https://registry.example/demo-1.0.0.tgz"}}},` +
+		`"time":{"created":"2020-01-01T00:00:00Z","modified":"2020-02-01T00:00:00Z","1.0.0":"2020-01-01T00:00:00Z"}}`)
+	options := Options{ProxyURL: "https://proxy.example", Denied: func(string) bool { return true }}
+	out, kept, err := Rewrite("demo", body, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(kept) != 0 {
+		t.Errorf("kept = %v, want none", kept)
+	}
+	var doc struct {
+		Versions map[string]any    `json:"versions"`
+		Time     map[string]string `json:"time"`
+	}
+	if err := json.Unmarshal(out, &doc); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"created": "2020-01-01T00:00:00Z", "modified": "2020-02-01T00:00:00Z"}
+	if len(doc.Versions) != 0 || len(doc.Time) != len(want) || doc.Time["created"] != want["created"] || doc.Time["modified"] != want["modified"] {
+		t.Errorf("versions = %v, time = %v, want no versions and time %v", doc.Versions, doc.Time, want)
+	}
+}
