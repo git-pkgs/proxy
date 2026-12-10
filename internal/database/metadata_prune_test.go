@@ -183,3 +183,137 @@ func TestPruneVersionRechecksBeforeDeleting(t *testing.T) {
 		}
 	})
 }
+
+// TestPruneVersionRacingWrites checks, on PostgreSQL, that a push or a held
+// back version recorded while PruneVersion holds its locks is kept with its
+// package: the write either waits for the prune and adds the package again,
+// or the prune sees what it wrote. The test holds a lock on the version's
+// artifact row, so the prune stops between its recheck and its deletes.
+func TestPruneVersionRacingWrites(t *testing.T) {
+	pkg := &Package{PURL: "pkg:npm/raced", Ecosystem: "npm", Name: "raced"}
+	const pushed = "raced-1.0.0-pushed.tgz"
+	pushes := func(oneFilePerVersion bool) func(db *DB, versionPURL string) error {
+		return func(db *DB, versionPURL string) error {
+			v := &Version{PURL: versionPURL, PackagePURL: pkg.PURL}
+			return db.RecordLocalArtifact(pkg, v, oneFilePerVersion, localPush(versionPURL, pushed, "npm/raced/pushed"))
+		}
+	}
+	for name, tc := range map[string]struct {
+		write func(db *DB, versionPURL string) error
+		check func(t *testing.T, db *DB, versionPURL string)
+	}{
+		"push": {
+			write: pushes(false),
+			check: checkPushKept(pkg.PURL, pushed),
+		},
+		"push of one file per version": {
+			write: pushes(true),
+			check: checkPushKept(pkg.PURL, pushed),
+		},
+		"withheld version": {
+			write: func(db *DB, versionPURL string) error {
+				return db.RecordWithheldVersion(pkg, versionPURL, time.Now())
+			},
+			check: func(t *testing.T, db *DB, versionPURL string) {
+				if countRows(t, db, "versions", "purl", versionPURL) == 1 && countRows(t, db, "packages", "purl", pkg.PURL) != 1 {
+					t.Error("held back version kept without its package")
+				}
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := createTestPostgresDB(t)
+			if db == nil {
+				t.Skip("PROXY_DATABASE_URL not set, skipping postgres test")
+			}
+			defer func() { _ = db.Close() }()
+
+			now := time.Now()
+			cutoff := now.Add(-90 * pruneDay)
+			versionPURL := seedPruneVersion(t, db, "raced", "1.0.0", now.Add(-100*pruneDay), "evicted")
+			maxID, err := db.MaxVersionID()
+			if err != nil {
+				t.Fatalf("MaxVersionID: %v", err)
+			}
+			candidates, err := db.GetMetadataPruneCandidates(0, maxID, cutoff)
+			if err != nil || len(candidates) != 1 {
+				t.Fatalf("candidates = %v, %v; want one", candidates, err)
+			}
+
+			blocker, err := db.Beginx()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = blocker.Rollback() }()
+			if _, err := blocker.Exec(`SELECT 1 FROM artifacts WHERE version_purl = $1 FOR UPDATE`, versionPURL); err != nil {
+				t.Fatalf("locking artifact: %v", err)
+			}
+
+			pruned := make(chan error, 1)
+			go func() {
+				_, err := db.PruneVersion(candidates[0], cutoff)
+				pruned <- err
+			}()
+			waitForLockWaiters(t, db, 1, nil)
+
+			written := make(chan error, 1)
+			go func() { written <- tc.write(db, versionPURL) }()
+			// The write either finishes now or waits for a lock the prune
+			// holds; either way, let the prune go on.
+			waitForLockWaiters(t, db, 2, written)
+			if err := blocker.Rollback(); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-pruned; err != nil {
+				t.Fatalf("PruneVersion: %v", err)
+			}
+			if err := <-written; err != nil {
+				t.Fatalf("write: %v", err)
+			}
+			tc.check(t, db, versionPURL)
+		})
+	}
+}
+
+// checkPushKept checks that the pushed file is still found the way
+// downloads look it up.
+func checkPushKept(packagePURL, filename string) func(t *testing.T, db *DB, versionPURL string) {
+	return func(t *testing.T, db *DB, versionPURL string) {
+		t.Helper()
+		cached, err := db.GetCachedArtifact(packagePURL, versionPURL, filename)
+		if err != nil {
+			t.Fatalf("GetCachedArtifact: %v", err)
+		}
+		if cached == nil {
+			t.Errorf("pushed file lost: artifact %d, version %d, package %d rows",
+				countRows(t, db, "artifacts", "filename", filename),
+				countRows(t, db, "versions", "purl", versionPURL),
+				countRows(t, db, "packages", "purl", packagePURL))
+		}
+	}
+}
+
+// waitForLockWaiters waits until n sessions wait for a lock, or done has a
+// value, which is put back.
+func waitForLockWaiters(t *testing.T, db *DB, n int, done chan error) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case err := <-done:
+			done <- err
+			return
+		default:
+		}
+		var waiting int
+		if err := db.Get(&waiting, `SELECT COUNT(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock'`); err != nil {
+			t.Fatalf("reading lock waits: %v", err)
+		}
+		if waiting >= n {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("fewer than %d sessions waiting for a lock after 10s", n)
+}

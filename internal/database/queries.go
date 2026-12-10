@@ -299,10 +299,12 @@ func (db *DB) recordWithheldVersion(pkg *Package, versionPURL string, publishedA
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	// The no-op update locks the row, so this waits for a PruneVersion
+	// deleting the package and then adds it again.
 	if _, err := tx.Exec(db.Rebind(`
 		INSERT INTO packages (purl, ecosystem, name, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT(purl) DO NOTHING
+		ON CONFLICT(purl) DO UPDATE SET updated_at = packages.updated_at
 	`), pkg.PURL, pkg.Ecosystem, pkg.Name, now, now); err != nil {
 		return fmt.Errorf("recording withheld version's package: %w", err)
 	}
