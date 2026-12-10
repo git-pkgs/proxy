@@ -52,6 +52,7 @@ func TestWithCooldownCopiesProxyFields(t *testing.T) {
 	p.refreshing = map[string]*backgroundRefresh{"metadata": {}}
 	p.publishIndexes.entries = map[string]publishIndexEntry{"document": {}}
 	p.cooldownWatch.active = map[*cooldownRecorder]struct{}{{}: {}}
+	p.recordedWithheld.until = map[string]time.Time{"version": {}}
 
 	policy := profilePolicy(t, "3d")
 	view := p.WithCooldown(policy, 72*time.Hour, func(string) time.Duration { return 72 * time.Hour })
@@ -65,7 +66,7 @@ func TestWithCooldownCopiesProxyFields(t *testing.T) {
 		switch name {
 		case "Cooldown", "ShortestCooldown", "LongestCooldown", "shared":
 			continue
-		case "fetchMu", "inFlight", "detachSlots", "metaMu", "inFlightMeta", "metaDetachSlots", "refreshing", "refreshes", "publishIndexes", "cooldownWatch", "viewCooldown":
+		case "fetchMu", "inFlight", "detachSlots", "metaMu", "inFlightMeta", "metaDetachSlots", "refreshing", "refreshes", "publishIndexes", "cooldownWatch", "recordedWithheld", "viewCooldown":
 			if !after.IsZero() {
 				t.Errorf("view field %s is not empty", name)
 			}

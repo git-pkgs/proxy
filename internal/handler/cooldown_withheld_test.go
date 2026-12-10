@@ -553,3 +553,100 @@ func TestNuGetRegistrationLeafVersion(t *testing.T) {
 		}
 	}
 }
+
+// forgetVersion deletes a version's row, so a test can tell whether a later
+// request wrote it again.
+func forgetVersion(t *testing.T, db *database.DB, ecosystem, name, version string) {
+	t.Helper()
+	res, err := db.Exec(db.Rebind(`DELETE FROM versions WHERE purl = ?`), canonicalVersionPURL(ecosystem, name, version))
+	if err != nil {
+		t.Fatalf("deleting version row: %v", err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		t.Fatalf("deleted %d version rows (%v), want the one that was recorded", n, err)
+	}
+}
+
+// TestRecordedWithheldDropsExpiredEntriesWhenFull checks that reaching the
+// size limit drops the entries whose interval is over and keeps the rest.
+func TestRecordedWithheldDropsExpiredEntriesWhenFull(t *testing.T) {
+	var r recordedWithheld
+	start := time.Now()
+	r.add("old", start)
+	later := start.Add(withheldRecordInterval)
+	for i := range maxRecordedWithheld - 1 {
+		r.add(fmt.Sprint("version-", i), later)
+	}
+	r.add("new", later)
+	if r.has("old", later) || !r.has("version-0", later) || !r.has("new", later) {
+		t.Errorf("has(old) = %v, has(version-0) = %v, has(new) = %v; want only the expired entry dropped",
+			r.has("old", later), r.has("version-0", later), r.has("new", later))
+	}
+	if len(r.until) != maxRecordedWithheld {
+		t.Errorf("%d entries, want %d", len(r.until), maxRecordedWithheld)
+	}
+}
+
+// TestWithheldVersionIsNotRememberedWhenItsWriteFails checks that a version
+// whose write failed is written by the next request.
+func TestWithheldVersionIsNotRememberedWhenItsWriteFails(t *testing.T) {
+	proxy, db, _, recent := withheldTestProxy(t)
+	if _, err := db.Exec(`ALTER TABLE versions RENAME TO versions_away`); err != nil {
+		t.Fatal(err)
+	}
+	proxy.recordWithheld("npm", "leftpad", "2.0.0", recent)
+	if _, err := db.Exec(`ALTER TABLE versions_away RENAME TO versions`); err != nil {
+		t.Fatal(err)
+	}
+	proxy.recordWithheld("npm", "leftpad", "2.0.0", recent)
+	assertWithheldRecorded(t, db, "npm", "leftpad", "2.0.0", recent)
+}
+
+// TestWithheldVersionIsRecordedOncePerInterval checks that a filter that runs
+// on every request, such as Cargo's, writes a version it holds back once and
+// not again on each request, and writes it again once the interval is over,
+// so a row removed in the meantime comes back.
+func TestWithheldVersionIsRecordedOncePerInterval(t *testing.T) {
+	proxy, db, old, recent := withheldTestProxy(t)
+	now := time.Now()
+	proxy.now = func() time.Time { return now }
+	h := &CargoHandler{proxy: proxy, proxyURL: "http://localhost:8080"}
+	line := func(version string, at time.Time) string {
+		return `{"name":"serde","vers":"` + version + `","cksum":"abcd","features":{},"yanked":false,"pubtime":"` + at.Format(time.RFC3339) + `"}` + "\n"
+	}
+	index := []byte(line("1.0.0", old) + line("1.0.1", recent))
+
+	h.applyCooldownFiltering(httptest.NewRecorder(), index)
+	assertWithheldRecorded(t, db, "cargo", "serde", "1.0.1", recent)
+
+	forgetVersion(t, db, "cargo", "serde", "1.0.1")
+	h.applyCooldownFiltering(httptest.NewRecorder(), index)
+	assertNotRecorded(t, db, "cargo", "serde", "1.0.1")
+
+	now = now.Add(withheldRecordInterval + time.Second)
+	h.applyCooldownFiltering(httptest.NewRecorder(), index)
+	assertWithheldRecorded(t, db, "cargo", "serde", "1.0.1", recent)
+}
+
+// TestWithheldVersionWithNewerTimeIsRecordedAtOnce checks that a later
+// publish time for a PyPI release, whose time is its newest file's, is
+// written without waiting for the interval.
+func TestWithheldVersionWithNewerTimeIsRecordedAtOnce(t *testing.T) {
+	proxy, db, _, recent := withheldTestProxy(t)
+	proxy.recordWithheldPyPI("ruff", "2.0.0", recent)
+	assertWithheldRecorded(t, db, "pypi", "ruff", "2.0.0", recent)
+	later := recent.Add(time.Minute)
+	proxy.recordWithheldPyPI("ruff", "2.0.0", later)
+	assertWithheldRecorded(t, db, "pypi", "ruff", "2.0.0", later)
+}
+
+// TestWithheldVersionSharedAcrossProfiles checks that a cooldown profile's
+// view and the proxy it was made from record a version once between them.
+func TestWithheldVersionSharedAcrossProfiles(t *testing.T) {
+	proxy, db, _, recent := withheldTestProxy(t)
+	view := proxy.WithCooldown(proxy.Cooldown, 3*24*time.Hour, nil)
+	proxy.recordWithheld("npm", "leftpad", "2.0.0", recent)
+	forgetVersion(t, db, "npm", "leftpad", "2.0.0")
+	view.recordWithheld("npm", "leftpad", "2.0.0", recent)
+	assertNotRecorded(t, db, "npm", "leftpad", "2.0.0")
+}

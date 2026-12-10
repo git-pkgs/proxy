@@ -324,7 +324,12 @@ type Proxy struct {
 	// cooldownWatch holds the rewrites recording which versions cooldown
 	// holds back; see cooldown_expiry.go.
 	cooldownWatch cooldownWatch
-	shared        *Proxy
+
+	// recordedWithheld keeps recordWithheld from writing the same version
+	// on every request. Views use the one on the proxy they were made from.
+	recordedWithheld recordedWithheld
+
+	shared *Proxy
 
 	// viewCooldown is set on the shared proxy once a view of it has cooldown
 	// on; see anyCooldownEnabled.

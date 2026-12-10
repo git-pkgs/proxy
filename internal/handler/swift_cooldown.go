@@ -112,8 +112,5 @@ func (h *SwiftHandler) recordWithheld(scope, name, version string, published tim
 		return
 	}
 	pkg := &database.Package{PURL: key.packagePURL, Ecosystem: "swift", Name: key.packageName}
-	if err := h.proxy.DB.RecordWithheldVersion(pkg, key.versionPURL, published); err != nil {
-		h.proxy.Logger.Warn("cooldown: failed to record withheld version",
-			"ecosystem", "swift", "name", key.packageName, "version", version, "error", err)
-	}
+	h.proxy.writeWithheld(pkg, key.versionPURL, published, false)
 }
