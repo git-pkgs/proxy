@@ -3,7 +3,6 @@ package mirror
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 
 	"github.com/git-pkgs/proxy/internal/handler"
@@ -138,9 +137,11 @@ func (m *Mirror) mirrorImageRef(ctx context.Context, pv PackageVersion, ref hand
 		tracker.addError(pv.Ecosystem, pv.Name, pv.Version, err.Error())
 		m.logger.Warn("mirror failed", "ecosystem", pv.Ecosystem, "name", pv.Name, "version", pv.Version, "error", err)
 	}
-	if m.proxy != nil && m.proxy.Denylist.Denied(pv.String()) {
-		fail(fmt.Errorf("%w: %s", handler.ErrVersionDenied, pv))
-		return
+	if m.proxy != nil {
+		if reason, denied := m.proxy.Denylist.Reason(pv.String()); denied {
+			fail(&handler.DeniedError{PURL: pv.String(), Reason: reason})
+			return
+		}
 	}
 	if refErr != nil {
 		fail(refErr)

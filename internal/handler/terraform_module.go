@@ -81,8 +81,8 @@ func (h *TerraformHandler) handleModuleDownload(w http.ResponseWriter, r *http.R
 		http.Error(w, "invalid module version", http.StatusBadRequest)
 		return
 	}
-	if versionPURL := m.purl(version); h.proxy.Denylist.Denied(versionPURL) {
-		h.proxy.serveArtifactError(w, fmt.Errorf("%w: %s", ErrVersionDenied, versionPURL), "failed to fetch module")
+	if err := h.proxy.denial(m.purl(version)); err != nil {
+		h.proxy.serveArtifactError(w, err, "failed to fetch module")
 		return
 	}
 	modulesURL, err := h.serviceURL(r.Context(), m.terraformRegistry, "modules.v1")

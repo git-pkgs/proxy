@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"fmt"
 	"net/http"
 	"strings"
 
@@ -141,8 +140,8 @@ func (h *CRANHandler) handleBinaryDownload(w http.ResponseWriter, r *http.Reques
 
 	// The stored version includes platform and R version, so the version
 	// itself is checked against the denylist here.
-	if h.proxy.versionDenied("cran", name, version) {
-		h.proxy.serveArtifactError(w, fmt.Errorf("%w: %s", ErrVersionDenied, canonicalVersionPURL("cran", name, version)), "failed to fetch package")
+	if err := h.proxy.versionDenial("cran", name, version); err != nil {
+		h.proxy.serveArtifactError(w, err, "failed to fetch package")
 		return
 	}
 	storageVersion := version + "_" + platform + "_" + rversion

@@ -24,8 +24,8 @@ func (h *NPMHandler) handleAttestations(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if h.proxy.versionDenied("npm", packageName, version) {
-		JSONError(w, http.StatusForbidden, ErrVersionDenied.Error()+": "+canonicalVersionPURL("npm", packageName, version))
+	if err := h.proxy.versionDenial("npm", packageName, version); err != nil {
+		JSONError(w, http.StatusForbidden, err.Error())
 		return
 	}
 	local, err := h.npmLocalEntries(packageName)

@@ -3,7 +3,7 @@ package denylist
 import "testing"
 
 func TestPolicy(t *testing.T) {
-	p, err := New([]string{"pkg:pypi/My_Package@1.0", "pkg:npm/@scope/name@2.0.0", "pkg:npm/%40scope/name@2.0.0"})
+	p, err := New(purls("pkg:pypi/My_Package@1.0", "pkg:npm/@scope/name@2.0.0", "pkg:npm/%40scope/name@2.0.0"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +31,7 @@ func TestPolicy(t *testing.T) {
 func TestInvalidPolicy(t *testing.T) {
 	for _, value := range []string{"", "not-a-purl", "pkg:npm/foo", "pkg:npm/foo@*", "pkg:npm/foo@>=1", "pkg:npm/foo@1?arch=x86", "pkg:npm/foo@1#src", "pkg:conda/numpy@1?subdir=linux-64", "pkg:pypi/foo@1?channel=x"} {
 		t.Run(value, func(t *testing.T) {
-			if _, err := New([]string{value}); err == nil {
+			if _, err := New(purls(value)); err == nil {
 				t.Fatal("invalid denylist accepted")
 			}
 		})
@@ -58,7 +58,7 @@ func TestUnmatchableEntriesAreRefused(t *testing.T) {
 		"pkg:golang/example.com/mod@1.0.0",
 	} {
 		t.Run(value, func(t *testing.T) {
-			if _, err := New([]string{value}); err == nil {
+			if _, err := New(purls(value)); err == nil {
 				t.Fatal("entry that can never match accepted")
 			}
 		})
@@ -75,7 +75,7 @@ func TestHandlerTypesAreAccepted(t *testing.T) {
 		"pkg:helm/nginx@1.0.0", "pkg:apk/curl@8.5.0-r0", "pkg:alpm/curl@8.5.0-1", "pkg:bsd/freebsd/zsh@5.9", "pkg:deb/curl@8.5.0-2",
 		"pkg:rpm/curl@8.5.0-1", "pkg:terraform/hashicorp/random@3.6.0", "pkg:generic/o%2Fr@v1",
 	} {
-		p, err := New([]string{value})
+		p, err := New(purls(value))
 		if err != nil {
 			t.Errorf("%s: %v", value, err)
 			continue
@@ -87,7 +87,7 @@ func TestHandlerTypesAreAccepted(t *testing.T) {
 }
 
 func TestEcosystemSpellings(t *testing.T) {
-	p, err := New([]string{
+	p, err := New(purls(
 		"pkg:pypi/zope.interface@6.0",
 		"pkg:nuget/Newtonsoft.Json@13.0.1-Beta",
 		"pkg:gem/nokogiri@1.16.0",
@@ -101,7 +101,7 @@ func TestEcosystemSpellings(t *testing.T) {
 		"pkg:oci/upstream%2Fghcr%2Forg%2Fimage@sha256:def",
 		"pkg:swift/Apple/Swift-NIO@2.0.0",
 		"pkg:generic/swift-registry/apple.example@1.0.0",
-	})
+	))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func TestEcosystemSpellings(t *testing.T) {
 // package is ignored on both sides, as handlers build some of these PURLs
 // without one and some with one.
 func TestDistroNamespaces(t *testing.T) {
-	p, err := New([]string{"pkg:deb/debian/curl@8.5.0-2", "pkg:rpm/fedora/curl@8.6.0-1.fc40", "pkg:apk/busybox@1.36.1-r15", "pkg:alpm/glibc@2.39-1"})
+	p, err := New(purls("pkg:deb/debian/curl@8.5.0-2", "pkg:rpm/fedora/curl@8.6.0-1.fc40", "pkg:apk/busybox@1.36.1-r15", "pkg:alpm/glibc@2.39-1"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +162,7 @@ func TestDistroNamespaces(t *testing.T) {
 // TestDistroEpochs checks that a deb or rpm entry with an epoch matches the
 // version as it appears in a filename, which leaves the epoch out.
 func TestDistroEpochs(t *testing.T) {
-	p, err := New([]string{"pkg:deb/foo@1:2.3-1", "pkg:rpm/bar@2:1.0-1.fc40"})
+	p, err := New(purls("pkg:deb/foo@1:2.3-1", "pkg:rpm/bar@2:1.0-1.fc40"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,5 +173,82 @@ func TestDistroEpochs(t *testing.T) {
 	}
 	if p.Denied("pkg:deb/foo@2.3-2") {
 		t.Error("other version denied")
+	}
+}
+
+// purls returns entries without reasons for values.
+func purls(values ...string) []Entry {
+	entries := make([]Entry, len(values))
+	for i, value := range values {
+		entries[i] = Entry{PURL: value}
+	}
+	return entries
+}
+
+func TestReasons(t *testing.T) {
+	p, err := New([]Entry{
+		{PURL: "pkg:npm/demo@1.0.0", Reason: "  GHSA-aaaa-bbbb-cccc  "},
+		{PURL: "pkg:npm/demo@2.0.0"},
+		{PURL: "pkg:npm/demo@2.0.0", Reason: "second entry"},
+		{PURL: "pkg:npm/demo@2.0.0", Reason: "third entry"},
+		{PURL: "pkg:gem/nokogiri@1.16.0", Reason: "gem"},
+		{PURL: "pkg:deb/foo@1:2.3-1", Reason: "deb"},
+		{PURL: "pkg:conda/scipy@1.0?channel=conda-forge", Reason: "conda"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ value, reason string }{
+		{"pkg:npm/demo@1.0.0", "GHSA-aaaa-bbbb-cccc"},
+		// The first entry that gives a reason wins.
+		{"pkg:npm/demo@2.0.0", "second entry"},
+		{"pkg:gem/nokogiri@1.16.0-x86_64-linux", "gem"},
+		{"pkg:deb/foo@2.3-1", "deb"},
+		{"pkg:deb/foo@1:2.3-1", "deb"},
+		{"pkg:conda/conda-forge%2Fscipy@1.0", "conda"},
+	} {
+		reason, denied := p.Reason(tc.value)
+		if !denied || reason != tc.reason {
+			t.Errorf("Reason(%s) = %q, %t; want %q, true", tc.value, reason, denied, tc.reason)
+		}
+	}
+	if reason, denied := p.Reason("pkg:npm/demo@3.0.0"); denied || reason != "" {
+		t.Errorf("allowed version: Reason = %q, %t", reason, denied)
+	}
+	var empty *Policy
+	if _, denied := empty.Reason("pkg:npm/demo@1.0.0"); denied {
+		t.Error("nil policy denied a version")
+	}
+}
+
+func TestReasonMustBeOneLine(t *testing.T) {
+	for _, reason := range []string{"first\nsecond", "tab\tinside", "bell\a"} {
+		if _, err := New([]Entry{{PURL: "pkg:npm/demo@1.0.0", Reason: reason}}); err == nil {
+			t.Errorf("reason %q accepted", reason)
+		}
+	}
+}
+
+// TestReasonAcrossMatchingEntries checks that an entry without a reason
+// doesn't hide the reason of another entry that matches the same PURL.
+func TestReasonAcrossMatchingEntries(t *testing.T) {
+	p, err := New([]Entry{
+		{PURL: "pkg:conda/scipy@1.0"},
+		{PURL: "pkg:conda/scipy@1.0?channel=conda-forge", Reason: "conda-forge build"},
+		{PURL: "pkg:gem/nokogiri@1.16.0-x86_64-linux"},
+		{PURL: "pkg:gem/nokogiri@1.16.0", Reason: "every platform"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ value, reason string }{
+		{"pkg:conda/conda-forge%2Fscipy@1.0", "conda-forge build"},
+		{"pkg:conda/bioconda%2Fscipy@1.0", ""},
+		{"pkg:gem/nokogiri@1.16.0-x86_64-linux", "every platform"},
+	} {
+		reason, denied := p.Reason(tc.value)
+		if !denied || reason != tc.reason {
+			t.Errorf("Reason(%s) = %q, %t; want %q, true", tc.value, reason, denied, tc.reason)
+		}
 	}
 }

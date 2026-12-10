@@ -98,11 +98,14 @@ func (h *ContainerHandler) serveStaleManifestOrError(w http.ResponseWriter, r *h
 // manifestDenied writes a 403 and reports true when the denylist names
 // reference, a tag or digest, under the repository's cache name.
 func (h *ContainerHandler) manifestDenied(w http.ResponseWriter, cacheName, reference string) bool {
-	if reference == "" || !h.proxy.versionDenied("oci", cacheName, reference) {
+	if reference == "" {
 		return false
 	}
-	h.containerError(w, http.StatusForbidden, "DENIED",
-		ErrVersionDenied.Error()+": "+canonicalVersionPURL("oci", cacheName, reference))
+	err := h.proxy.versionDenial("oci", cacheName, reference)
+	if err == nil {
+		return false
+	}
+	h.containerError(w, http.StatusForbidden, "DENIED", err.Error())
 	return true
 }
 

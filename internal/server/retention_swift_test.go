@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -267,33 +268,40 @@ func TestResolveDenylistSources(t *testing.T) {
 	proxy.HTTPClient = identifiers.Client()
 	h := handler.NewSwiftHandler(proxy, "http://proxy.test", identifiers.URL)
 
-	got, err := resolveDenylistSources(context.Background(), h, []string{
-		"pkg:npm/left-pad@1.3.0",
-		"pkg:swift/github.com/apple/swift-nio@2.62.0",
-		"pkg:swift/apple/swift-log@1.5.4",
+	got, err := resolveDenylistSources(context.Background(), h, []denylist.Entry{
+		{PURL: "pkg:npm/left-pad@1.3.0"},
+		{PURL: "pkg:swift/github.com/apple/swift-nio@2.62.0", Reason: "GHSA-0000-0000-0000"},
+		{PURL: "pkg:swift/apple/swift-log@1.5.4"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"pkg:npm/left-pad@1.3.0", "pkg:swift/apple/swift-nio@2.62.0", "pkg:swift/apple/swift-log@1.5.4"}
-	if fmt.Sprint(got) != fmt.Sprint(want) {
+	want := []denylist.Entry{
+		{PURL: "pkg:npm/left-pad@1.3.0"},
+		{PURL: "pkg:swift/apple/swift-nio@2.62.0", Reason: "GHSA-0000-0000-0000"},
+		{PURL: "pkg:swift/apple/swift-log@1.5.4"},
+	}
+	if !slices.Equal(got, want) {
 		t.Errorf("resolved %v, want %v", got, want)
 	}
 	policy, err := denylist.New(got)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if reason, _ := policy.Reason("pkg:generic/swift-registry/apple.swift-nio@2.62.0"); reason != "GHSA-0000-0000-0000" {
+		t.Errorf("resolved entry's reason = %q", reason)
+	}
 	if !policy.Denied("pkg:generic/swift-registry/apple.swift-nio@2.62.0") {
 		t.Error("the resolved entry doesn't deny the stored archive")
 	}
 
 	for _, entry := range []string{"pkg:swift/github.com/unknown/repo@1.0.0"} {
-		if _, err := resolveDenylistSources(context.Background(), h, []string{entry}); err == nil {
+		if _, err := resolveDenylistSources(context.Background(), h, []denylist.Entry{{PURL: entry}}); err == nil {
 			t.Errorf("%s: resolved a repository the upstream doesn't know", entry)
 		}
 	}
 	up.Store(false)
-	if _, err := resolveDenylistSources(context.Background(), h, []string{"pkg:swift/github.com/apple/swift-log@1.5.4"}); err == nil {
+	if _, err := resolveDenylistSources(context.Background(), h, []denylist.Entry{{PURL: "pkg:swift/github.com/apple/swift-log@1.5.4"}}); err == nil {
 		t.Error("resolved with the upstream down")
 	}
 }

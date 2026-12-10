@@ -787,8 +787,8 @@ func (h *NPMHandler) handleDownload(w http.ResponseWriter, r *http.Request) {
 	h.proxy.Logger.Debug("npm download request",
 		"package", packageName, "version", version, "filename", filename)
 
-	if h.proxy.versionDenied("npm", packageName, version) {
-		JSONError(w, http.StatusForbidden, ErrVersionDenied.Error()+": "+canonicalVersionPURL("npm", packageName, version))
+	if err := h.proxy.versionDenial("npm", packageName, version); err != nil {
+		JSONError(w, http.StatusForbidden, err.Error())
 		return
 	}
 	// Pushed versions are listed without cooldown, so they are served without
