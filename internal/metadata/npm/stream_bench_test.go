@@ -9,6 +9,18 @@ import (
 	"github.com/git-pkgs/proxy/internal/metadata/npm/npmbench"
 )
 
+func BenchmarkRewrite(b *testing.B) {
+	body := npmbench.Packument(5000)
+	options := Options{ProxyURL: "http://proxy.example"}
+	b.SetBytes(int64(len(body)))
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, _, err := Rewrite("big", body, options); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func BenchmarkScanPackument(b *testing.B) {
 	body := npmbench.Packument(5000)
 	b.SetBytes(int64(len(body)))

@@ -104,51 +104,70 @@ func skipJSONValue(data []byte, i int) (int, error) {
 	}
 }
 
+// SkipValue returns the index just past the value starting at data[i].
+func SkipValue(data []byte, i int) (int, error) { return skipJSONValue(data, i) }
+
+// WalkObject visits the members of the object starting at data[i] and
+// returns the index just past it. value is called with each key's span and
+// the index its value starts at, and returns the index just past that value:
+// from SkipValue to pass over it, or from a nested WalkObject to visit its
+// members in the same pass.
+func WalkObject(data []byte, i int, value func(keyStart, keyEnd, valStart int) (int, error)) (int, error) {
+	i = skipJSONSpace(data, i)
+	if i >= len(data) || data[i] != '{' {
+		return 0, ErrNotObject
+	}
+	i = skipJSONSpace(data, i+1)
+	if i < len(data) && data[i] == '}' {
+		return i + 1, nil
+	}
+	for {
+		if i >= len(data) || data[i] != '"' {
+			return 0, ErrMalformed
+		}
+		keyEnd, err := skipJSONString(data, i)
+		if err != nil {
+			return 0, err
+		}
+		colon := skipJSONSpace(data, keyEnd)
+		if colon >= len(data) || data[colon] != ':' {
+			return 0, ErrMalformed
+		}
+		valStart := skipJSONSpace(data, colon+1)
+		if valStart >= len(data) {
+			return 0, ErrMalformed
+		}
+		valEnd, err := value(i, keyEnd, valStart)
+		if err != nil {
+			return 0, err
+		}
+		next := skipJSONSpace(data, valEnd)
+		if next >= len(data) {
+			return 0, ErrMalformed
+		}
+		switch data[next] {
+		case ',':
+			i = skipJSONSpace(data, next+1)
+		case '}':
+			return next + 1, nil
+		default:
+			return 0, ErrMalformed
+		}
+	}
+}
+
 // EachMember calls fn for each member of the object obj holds, in
 // document order. It returns ErrNotObject if obj is not an object, and
 // stops early with fn's error if fn returns one.
 func EachMember(obj []byte, fn func(Member) error) error {
-	i := skipJSONSpace(obj, 0)
-	if i >= len(obj) || obj[i] != '{' {
-		return ErrNotObject
-	}
-	i = skipJSONSpace(obj, i+1)
-	if i < len(obj) && obj[i] == '}' {
-		return nil
-	}
-	for {
-		if i >= len(obj) || obj[i] != '"' {
-			return ErrMalformed
-		}
-		keyEnd, err := skipJSONString(obj, i)
-		if err != nil {
-			return err
-		}
-		colon := skipJSONSpace(obj, keyEnd)
-		if colon >= len(obj) || obj[colon] != ':' {
-			return ErrMalformed
-		}
-		valStart := skipJSONSpace(obj, colon+1)
+	_, err := WalkObject(obj, 0, func(keyStart, keyEnd, valStart int) (int, error) {
 		valEnd, err := skipJSONValue(obj, valStart)
 		if err != nil {
-			return err
+			return 0, err
 		}
-		if err := fn(Member{KeyStart: i, KeyEnd: keyEnd, ValStart: valStart, ValEnd: valEnd}); err != nil {
-			return err
-		}
-		next := skipJSONSpace(obj, valEnd)
-		if next >= len(obj) {
-			return ErrMalformed
-		}
-		switch obj[next] {
-		case ',':
-			i = skipJSONSpace(obj, next+1)
-		case '}':
-			return nil
-		default:
-			return ErrMalformed
-		}
-	}
+		return valEnd, fn(Member{KeyStart: keyStart, KeyEnd: keyEnd, ValStart: valStart, ValEnd: valEnd})
+	})
+	return err
 }
 
 // EachElement calls fn with each element of the array arr holds, in

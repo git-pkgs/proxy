@@ -3,6 +3,7 @@ package jsonscan
 import (
 	"bytes"
 	"errors"
+	"slices"
 	"testing"
 )
 
@@ -86,6 +87,36 @@ func TestForEachJSONMemberOffsets(t *testing.T) {
 	}
 	if err := EachMember([]byte(`{}`), func(Member) error { t.Error("called for empty object"); return nil }); err != nil {
 		t.Errorf("empty object: err = %v", err)
+	}
+}
+
+func TestWalkObjectNested(t *testing.T) {
+	doc := []byte(` { "a" : 1 , "b":{"c":[true,{"x":"}"}], "d" : {} } ,"e":"x\"y" } tail`)
+	var got []string
+	var visit func(keyStart, keyEnd, valStart int) (int, error)
+	visit = func(keyStart, keyEnd, valStart int) (int, error) {
+		got = append(got, string(doc[keyStart:keyEnd]))
+		if doc[valStart] == '{' {
+			return WalkObject(doc, valStart, visit)
+		}
+		return SkipValue(doc, valStart)
+	}
+	end, err := WalkObject(doc, 0, visit)
+	if err != nil || string(doc[end:]) != " tail" {
+		t.Fatalf("end = %d, %v", end, err)
+	}
+	if want := []string{`"a"`, `"b"`, `"c"`, `"d"`, `"e"`}; !slices.Equal(got, want) {
+		t.Errorf("keys = %v, want %v", got, want)
+	}
+
+	if _, err := WalkObject([]byte(`[1]`), 0, visit); !errors.Is(err, ErrNotObject) {
+		t.Errorf("array: err = %v, want ErrNotObject", err)
+	}
+	for _, bad := range []string{`{"a":1`, `{"a" 1}`, `{a:1}`, `{"a":1 "b":2}`, `{"a":`, `{"a": `, `{"a":{"b":`} {
+		doc = []byte(bad)
+		if _, err := WalkObject(doc, 0, visit); !errors.Is(err, ErrMalformed) {
+			t.Errorf("%s: err = %v, want ErrMalformed", bad, err)
+		}
 	}
 }
 

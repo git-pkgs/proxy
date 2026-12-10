@@ -153,6 +153,22 @@ func TestNPMRewriteMetadataDuplicateKeys(t *testing.T) {
 	}
 }
 
+// TestNPMRewriteMetadataDuplicateDist checks that the last dist member of a
+// version entry is the one rewritten, the one JSON.parse keeps.
+func TestNPMRewriteMetadataDuplicateDist(t *testing.T) {
+	input := `{"versions":{"1.0.0":{"dist":{"tarball":"https://registry.npmjs.org/demo/-/first.tgz"},` +
+		`"name":"demo","dist":{"tarball":"https://registry.npmjs.org/demo/-/second.tgz"}}}}`
+	out, _, err := Rewrite("demo", []byte(input), Options{ProxyURL: "http://proxy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"versions":{"1.0.0":{"dist":{"tarball":"https://registry.npmjs.org/demo/-/first.tgz"},` +
+		`"name":"demo","dist":{"tarball":"http://proxy/npm/demo/-/demo-1.0.0.tgz"}}}}`
+	if string(out) != want {
+		t.Errorf("rewrite = %s\nwant %s", out, want)
+	}
+}
+
 func TestAbbreviated(t *testing.T) {
 	for body, want := range map[string]bool{
 		`{"name":"demo","modified":"2024-01-01T00:00:00Z","versions":{}}`:           true,
