@@ -140,13 +140,9 @@ func (h *transformer) rewriteMetadataWithLocal(packageName string, body []byte, 
 
 	// The filters only look at which versions exist, so they run on a map of
 	// version names alongside the decoded time map and dist-tags.
-	versions := map[string]any{}
-	if err := jsonscan.EachMember(versionsRaw, func(m jsonscan.Member) error {
-		version, err := jsonscan.Key(m.Key(versionsRaw))
-		versions[version] = nil
-		return err
-	}); err != nil {
-		return nil, nil, err
+	versions := make(map[string]any, len(doc.versions))
+	for _, e := range doc.versions {
+		versions[e.version] = nil
 	}
 	metadata := map[string]any{}
 	timeMap := doc.decodeObject(doc.timeAt, metadata, "time")
@@ -165,7 +161,8 @@ func (h *transformer) rewriteMetadataWithLocal(packageName string, body []byte, 
 	out, err := doc.write(func(out *bytes.Buffer, i int) error {
 		switch {
 		case i == doc.versionsAt:
-			return h.writeNPMVersions(out, packageName, versionsRaw, versions, local)
+			h.writeNPMVersions(out, packageName, body, doc.versions, versions, local)
+			return nil
 		case i == doc.timeAt && timeMap != nil && (len(timeMap) != timeEntries || len(local) > 0):
 			pushedAt := make([][2]string, 0, len(local))
 			for _, e := range local {
@@ -200,26 +197,80 @@ type npmPackument struct {
 	body                       []byte
 	members                    []jsonscan.Member
 	versionsAt, timeAt, tagsAt int
+	// versions lists the entries of the versions object at versionsAt.
+	versions []npmVersionEntry
 }
 
+// indexNPMPackument reads the document once: the versions object and each
+// entry's dist member are found in the same pass as the top-level members.
 func indexNPMPackument(body []byte) (*npmPackument, error) {
 	if !json.Valid(body) {
 		return nil, errors.New("npm metadata is not valid JSON")
 	}
 	doc := &npmPackument{body: body, versionsAt: -1, timeAt: -1, tagsAt: -1}
-	err := jsonscan.EachMember(body, func(m jsonscan.Member) error {
-		switch key := m.Key(body); {
-		case jsonscan.KeyIs(key, "versions"):
+	_, err := jsonscan.WalkObject(body, 0, func(keyStart, keyEnd, valStart int) (int, error) {
+		key := body[keyStart:keyEnd]
+		isVersions := jsonscan.KeyIs(key, "versions")
+		var valEnd int
+		var err error
+		if isVersions {
+			doc.versions = doc.versions[:0]
+		}
+		if isVersions && valStart < len(body) && body[valStart] == '{' {
+			valEnd, err = doc.indexVersions(valStart)
+		} else {
+			valEnd, err = jsonscan.SkipValue(body, valStart)
+		}
+		if err != nil {
+			return 0, err
+		}
+		switch {
+		case isVersions:
 			doc.versionsAt = len(doc.members)
 		case jsonscan.KeyIs(key, "time"):
 			doc.timeAt = len(doc.members)
 		case jsonscan.KeyIs(key, "dist-tags"):
 			doc.tagsAt = len(doc.members)
 		}
-		doc.members = append(doc.members, m)
-		return nil
+		doc.members = append(doc.members, jsonscan.Member{KeyStart: keyStart, KeyEnd: keyEnd, ValStart: valStart, ValEnd: valEnd})
+		return valEnd, nil
 	})
 	return doc, err
+}
+
+// indexVersions records the entries of the versions object starting at
+// body[start] and returns the index just past it.
+func (d *npmPackument) indexVersions(start int) (int, error) {
+	body := d.body
+	var entry npmVersionEntry
+	distMember := func(keyStart, keyEnd, valStart int) (int, error) {
+		valEnd, err := jsonscan.SkipValue(body, valStart)
+		if err == nil && jsonscan.KeyIs(body[keyStart:keyEnd], "dist") {
+			base := entry.member.ValStart
+			entry.dist = jsonscan.Member{KeyStart: keyStart - base, KeyEnd: keyEnd - base, ValStart: valStart - base, ValEnd: valEnd - base}
+			entry.hasDist = true
+		}
+		return valEnd, err
+	}
+	return jsonscan.WalkObject(body, start, func(keyStart, keyEnd, valStart int) (int, error) {
+		version, err := jsonscan.Key(body[keyStart:keyEnd])
+		if err != nil {
+			return 0, err
+		}
+		entry = npmVersionEntry{version: version, member: jsonscan.Member{KeyStart: keyStart, KeyEnd: keyEnd, ValStart: valStart}}
+		var valEnd int
+		if valStart < len(body) && body[valStart] == '{' {
+			valEnd, err = jsonscan.WalkObject(body, valStart, distMember)
+		} else {
+			valEnd, err = jsonscan.SkipValue(body, valStart)
+		}
+		if err != nil {
+			return 0, err
+		}
+		entry.member.ValEnd = valEnd
+		d.versions = append(d.versions, entry)
+		return valEnd, nil
+	})
 }
 
 // value returns the raw value of member i, or nil when i is -1.
@@ -275,32 +326,41 @@ func (d *npmPackument) write(writeValue func(out *bytes.Buffer, i int) error) ([
 	return out.Bytes(), nil
 }
 
+// npmVersionEntry is one member of a packument's versions object with its
+// decoded name. member holds offsets into the document; dist is the entry's
+// dist member as offsets into the entry's value, the last one when the key
+// repeats.
+type npmVersionEntry struct {
+	version string
+	member  jsonscan.Member
+	dist    jsonscan.Member
+	hasDist bool
+}
+
 // writeNPMVersions writes the versions object, keeping the versions still in
 // keep and pointing each kept version's tarball at this proxy, followed by the
 // pushed versions in local.
-func (h *transformer) writeNPMVersions(out *bytes.Buffer, packageName string, versionsRaw []byte, keep map[string]any, local []LocalVersion) error {
+func (h *transformer) writeNPMVersions(out *bytes.Buffer, packageName string, body []byte, entries []npmVersionEntry, keep map[string]any, local []LocalVersion) {
 	out.WriteByte('{')
 	first := true
 	rewritten := 0
-	err := jsonscan.EachMember(versionsRaw, func(m jsonscan.Member) error {
-		version, err := jsonscan.Key(m.Key(versionsRaw))
-		if err != nil {
-			return err
-		}
-		if _, ok := keep[version]; !ok {
-			return nil
+	for _, e := range entries {
+		if _, ok := keep[e.version]; !ok {
+			continue
 		}
 		if !first {
 			out.WriteByte(',')
 		}
 		first = false
-		out.Write(m.Key(versionsRaw))
+		out.Write(e.member.Key(body))
 		out.WriteByte(':')
-		if h.writeNPMVersion(out, packageName, version, m.Value(versionsRaw)) {
+		raw := e.member.Value(body)
+		if !e.hasDist {
+			out.Write(raw)
+		} else if h.writeNPMVersionDist(out, packageName, e.version, raw, e.dist) {
 			rewritten++
 		}
-		return nil
-	})
+	}
 	h.tarballsRewritten(rewritten)
 	for _, e := range local {
 		if !first {
@@ -313,7 +373,6 @@ func (h *transformer) writeNPMVersions(out *bytes.Buffer, packageName string, ve
 		out.Write(e.Entry)
 	}
 	out.WriteByte('}')
-	return err
 }
 
 // writeNPMVersion writes one version entry with its dist.tarball and
@@ -326,6 +385,12 @@ func (h *transformer) writeNPMVersion(out *bytes.Buffer, packageName, version st
 		out.Write(raw)
 		return false
 	}
+	return h.writeNPMVersionDist(out, packageName, version, raw, dist)
+}
+
+// writeNPMVersionDist is writeNPMVersion for an entry whose dist member is
+// already located.
+func (h *transformer) writeNPMVersionDist(out *bytes.Buffer, packageName, version string, raw []byte, dist jsonscan.Member) bool {
 	distRaw := dist.Value(raw)
 
 	var buf [2]urlEdit
