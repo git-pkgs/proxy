@@ -150,11 +150,10 @@ func TestBlobDelete(t *testing.T) {
 	}
 }
 
-// A fetch stores its object in a directory of its own, so Delete removes that
-// directory once it is empty rather than leave one behind per deleted object.
-// A version directory from the layout before fetch directories is left alone,
-// since a new fetch may be creating its directory inside it.
-func TestBlobDeleteRemovesEmptyFetchDirectory(t *testing.T) {
+// Delete removes the directories it leaves empty above an object, up to the
+// bucket root, rather than leave a package and version directory behind for
+// every evicted package. Directories that still hold anything stay.
+func TestBlobDeleteRemovesEmptyDirectories(t *testing.T) {
 	dir := t.TempDir()
 	b := openFileBlob(t, dir)
 	ctx := context.Background()
@@ -163,29 +162,111 @@ func TestBlobDeleteRemovesEmptyFetchDirectory(t *testing.T) {
 		shared  = "npm/pkg/1.0.0/fedcba9876543210/pkg.tgz"
 		kept    = "npm/pkg/1.0.0/fedcba9876543210/other.tgz"
 		legacy  = "npm/pkg/2.0.0/pkg.tgz"
+		gone    = "rpm/zlib/1.3/0123456789abcdef/zlib.rpm"
 	)
-	for _, key := range []string{emptied, shared, kept, legacy} {
+	for _, key := range []string{emptied, shared, kept, legacy, gone} {
 		if _, _, err := b.Store(ctx, key, strings.NewReader("content")); err != nil {
 			t.Fatalf("Store(%q): %v", key, err)
 		}
 	}
 
-	for _, key := range []string{emptied, shared, legacy} {
+	for _, key := range []string{emptied, shared, legacy, gone} {
 		if err := b.Delete(ctx, key); err != nil {
 			t.Fatalf("Delete(%q): %v", key, err)
 		}
 	}
 
-	pkg := filepath.Join(dir, "npm", "pkg")
-	if _, err := os.Stat(filepath.Join(pkg, "1.0.0", "0123456789abcdef")); !os.IsNotExist(err) {
-		t.Errorf("emptied fetch directory left behind (stat err %v)", err)
-	}
-	for _, d := range []string{filepath.Join("1.0.0", "fedcba9876543210"), "1.0.0", "2.0.0"} {
-		if _, err := os.Stat(filepath.Join(pkg, d)); err != nil {
-			t.Errorf("directory %s removed: %v", d, err)
+	for _, d := range []string{
+		"npm/pkg/1.0.0/0123456789abcdef",
+		"npm/pkg/2.0.0",
+		"rpm",
+	} {
+		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(d))); !os.IsNotExist(err) {
+			t.Errorf("empty directory %s left behind (stat err %v)", d, err)
 		}
 	}
+	if _, err := os.Stat(filepath.Join(dir, "npm", "pkg", "1.0.0", "fedcba9876543210")); err != nil {
+		t.Errorf("directory still holding an object removed: %v", err)
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Errorf("bucket root removed: %v", err)
+	}
 	assertReadsBack(t, b, kept, "content")
+}
+
+// A bucket at a filesystem root has a fileRoot ending in a separator, as
+// "/" does for file:///. The walk still starts there and stops at the root.
+func TestRemoveEmptyParentsUnderRootEndingInSeparator(t *testing.T) {
+	root := t.TempDir()
+	b := &Blob{fileRoot: root + string(filepath.Separator)}
+	leaf := filepath.Join(root, "npm", "pkg", "1.0.0")
+	if err := os.MkdirAll(leaf, dirPermissions); err != nil {
+		t.Fatal(err)
+	}
+
+	b.removeEmptyParents(leaf)
+
+	if _, err := os.Stat(filepath.Join(root, "npm")); !os.IsNotExist(err) {
+		t.Errorf("empty directories left behind (stat err %v)", err)
+	}
+	if _, err := os.Stat(root); err != nil {
+		t.Errorf("bucket root removed: %v", err)
+	}
+}
+
+// A fetch storing an object while a concurrent Delete clears the empty
+// directories above another one still stores its object.
+func TestBlobStoreSurvivesConcurrentDelete(t *testing.T) {
+	dir := t.TempDir()
+	b := openFileBlob(t, dir)
+	storeDuringDeletes(t, b, b)
+}
+
+// The same holds for a Delete by another process sharing the directory, which
+// the lock in this one does not hold back.
+func TestBlobStoreSurvivesDeleteByAnotherProcess(t *testing.T) {
+	dir := t.TempDir()
+	storeDuringDeletes(t, openFileBlob(t, dir), openFileBlob(t, dir))
+}
+
+// storeDuringDeletes has deleter delete objects while store stores siblings
+// in the same version directory, so each delete may clear directories the
+// store is creating.
+func storeDuringDeletes(t *testing.T, store, deleter *Blob) {
+	t.Helper()
+	ctx := context.Background()
+
+	const rounds = 300
+	var wg sync.WaitGroup
+	errs := make(chan error, 2*rounds)
+	for i := range rounds {
+		victim := fmt.Sprintf("npm/pkg/1.0.0/%016x/pkg.tgz", 2*i)
+		fetched := fmt.Sprintf("npm/pkg/1.0.0/%016x/pkg.tgz", 2*i+1)
+		if _, _, err := store.Store(ctx, victim, strings.NewReader("content")); err != nil {
+			t.Fatalf("Store(%q): %v", victim, err)
+		}
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			if err := deleter.Delete(ctx, victim); err != nil {
+				errs <- fmt.Errorf("Delete(%q): %w", victim, err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if _, _, err := store.Store(ctx, fetched, strings.NewReader("content")); err != nil {
+				errs <- fmt.Errorf("Store(%q): %w", fetched, err)
+			}
+		}()
+		wg.Wait()
+		if err := store.Delete(ctx, fetched); err != nil {
+			t.Fatalf("Delete(%q): %v", fetched, err)
+		}
+	}
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
 }
 
 func TestBlobDeleteNotFound(t *testing.T) {
@@ -910,6 +991,48 @@ func TestBlobStoreFailedCopyLeavesNoObject(t *testing.T) {
 	if exists {
 		t.Error("failed Store left a partial object behind")
 	}
+}
+
+// A Store that fails leaves none of the directories it created behind on a
+// file:// bucket.
+func TestBlobStoreFailedCopyLeavesNoDirectories(t *testing.T) {
+	dir := t.TempDir()
+	b := openFileBlob(t, dir)
+	readErr := errors.New("connection reset")
+
+	_, _, err := b.Store(context.Background(), "npm/lodash/4.17.21/0123456789abcdef/lodash.tgz", &failingReader{
+		data: []byte(strings.Repeat("partial", 1024)),
+		err:  readErr,
+	})
+	if !errors.Is(err, readErr) {
+		t.Fatalf("Store error = %v, want %v", err, readErr)
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("failed Store left %d entries in the bucket root, first %q", len(entries), entries[0].Name())
+	}
+}
+
+// A Store that fails because its parent is an object leaves that object in
+// place: the cleanup removes only directories.
+func TestBlobStoreFailedUnderObjectKeepsObject(t *testing.T) {
+	dir := t.TempDir()
+	b := openFileBlob(t, dir)
+	ctx := context.Background()
+	const parent = "npm/pkg/1.0.0/pkg.tgz"
+	if _, _, err := b.Store(ctx, parent, strings.NewReader("content")); err != nil {
+		t.Fatalf("Store(%q): %v", parent, err)
+	}
+
+	if _, _, err := b.Store(ctx, parent+"/child", strings.NewReader("child")); err == nil {
+		t.Fatal("Store under an object succeeded")
+	}
+
+	assertReadsBack(t, b, parent, "content")
 }
 
 // Storing a small object must not allocate a large copy buffer: a Go version
