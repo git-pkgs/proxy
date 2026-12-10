@@ -1497,7 +1497,8 @@ func authURLPort(value *url.URL) string {
 
 // AuthConfig configures authentication for an upstream registry.
 type AuthConfig struct {
-	// Type is the authentication type: "bearer", "basic", "header", or "ecr".
+	// Type is the authentication type: "bearer", "basic", "header", "ecr" or
+	// "codeartifact".
 	Type string `json:"type" yaml:"type"`
 
 	// Token is used for bearer authentication.
@@ -1518,9 +1519,10 @@ type AuthConfig struct {
 	// Can reference environment variables with ${VAR_NAME} syntax.
 	HeaderValue string `json:"header_value" yaml:"header_value"`
 
-	// Region is the AWS region for ECR authentication (for type "ecr").
-	// If empty, the region is inferred from private ECR registry URLs before
-	// falling back to the AWS SDK default region chain.
+	// Region is the AWS region for types "ecr" and "codeartifact".
+	// If empty, the region is inferred from private ECR registry and
+	// CodeArtifact repository URLs before falling back to the AWS SDK default
+	// region chain.
 	Region string `json:"region" yaml:"region"`
 }
 
@@ -2507,8 +2509,12 @@ func (u *UpstreamConfig) validateAuth() error {
 		}
 		switch strings.ToLower(auth.Type) {
 		case "bearer", "basic", "header", "ecr":
+		case "codeartifact":
+			if _, _, _, ok := CodeArtifactEndpoint(pattern); !ok {
+				return fmt.Errorf("invalid upstream.auth %q: type codeartifact needs an https://{domain}-{owner}.d.codeartifact.{region}.amazonaws.com URL", authScopeName(pattern))
+			}
 		default:
-			return fmt.Errorf("invalid upstream.auth %q: unknown type %q, must be bearer, basic, header or ecr", authScopeName(pattern), auth.Type)
+			return fmt.Errorf("invalid upstream.auth %q: unknown type %q, must be bearer, basic, header, ecr or codeartifact", authScopeName(pattern), auth.Type)
 		}
 	}
 	return nil
@@ -2524,11 +2530,39 @@ func authScopeName(pattern string) string {
 	return (&url.URL{Scheme: parsed.Scheme, Host: parsed.Host, Path: parsed.Path, RawPath: parsed.RawPath}).String()
 }
 
-// An ECR entry gets its credentials from AWS.
+// CodeArtifactEndpoint parses a CodeArtifact repository host,
+// https://{domain}-{owner}.d.codeartifact.{region}.amazonaws.com. Plain http
+// is rejected so the token is never sent in cleartext.
+func CodeArtifactEndpoint(rawURL string) (domain, owner, region string, ok bool) {
+	parsed, err := url.Parse(rawURL)
+	if err != nil || !strings.EqualFold(parsed.Scheme, "https") {
+		return "", "", "", false
+	}
+
+	labels := strings.Split(strings.ToLower(parsed.Hostname()), ".")
+	if len(labels) < 6 || labels[1] != "d" || labels[2] != "codeartifact" {
+		return "", "", "", false
+	}
+	if suffix := strings.Join(labels[4:], "."); suffix != "amazonaws.com" && suffix != "amazonaws.com.cn" {
+		return "", "", "", false
+	}
+
+	i := strings.LastIndexByte(labels[0], '-')
+	if i < 1 {
+		return "", "", "", false
+	}
+	domain, owner, region = labels[0][:i], labels[0][i+1:], labels[3]
+	if len(owner) != 12 || strings.Trim(owner, "0123456789") != "" || region == "" {
+		return "", "", "", false
+	}
+	return domain, owner, region, true
+}
+
+// ECR and CodeArtifact entries get their credentials from AWS.
 func (u *UpstreamConfig) authWithoutCredentials() []string {
 	var scopes []string
 	for pattern, auth := range u.Auth {
-		if strings.EqualFold(auth.Type, "ecr") {
+		if strings.EqualFold(auth.Type, "ecr") || strings.EqualFold(auth.Type, "codeartifact") {
 			continue
 		}
 		if name, value := auth.Header(); name == "" || value == "" {
