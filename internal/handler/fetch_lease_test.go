@@ -213,8 +213,8 @@ func TestFetchLeaseExpiredIsTakenOver(t *testing.T) {
 	b.Fetcher = fb
 
 	key := artifactCoalesceKey("pkg:npm/left-pad@1.3.0", "left-pad-1.3.0.tgz", leaseTestURL, "", "")
-	if ok, err := db.AcquireFetchLease(fetchLeaseKey(prom.CacheKindArtifact, key), "stopped-instance", 300*time.Millisecond); err != nil || !ok {
-		t.Fatalf("taking the lease for the stopped instance: %v, %v", ok, err)
+	if lease, err := db.TryFetchLease(prom.CacheKindArtifact, key, 300*time.Millisecond); err != nil || lease == nil {
+		t.Fatalf("taking the lease for the stopped instance: %v, %v", lease, err)
 	}
 	started := time.Now()
 	body, err := fetchLeftPad(b)
