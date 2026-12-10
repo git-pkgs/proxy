@@ -10,16 +10,13 @@ import (
 // enough to tell the upstreams a repository was pointed at apart.
 const repositoryScopeHashBytes = 8
 
-// repositoryScope keeps what a named repository (upstream.repositories)
-// caches apart from what the default upstream and other repositories cache,
-// the way named Debian repositories do: its name is in the metadata cache
-// keys and in the artifact file names. The zero value is the default
-// upstream, whose keys and file names stay as they are.
-//
-// The scope also carries a hash of the repository's upstream URLs, so
-// repointing a repository at another registry stops serving what the old
-// one sent.
+// repositoryScope is a named repository's name and upstream hash, kept in its
+// cache keys and file names; the zero value is the default upstream.
 type repositoryScope string
+
+// repositoryScopePrefix starts every scoped key and file name. No PyPI or
+// Cargo package name starts with "_", so a default key can't equal one.
+const repositoryScopePrefix = "_repo/"
 
 func newRepositoryScope(name string, upstreams ...string) repositoryScope {
 	digest := sha256.Sum256([]byte(strings.Join(upstreams, "\x00")))
@@ -31,7 +28,7 @@ func (s repositoryScope) key(key string) string {
 	if s == "" {
 		return key
 	}
-	return string(s) + "/" + key
+	return repositoryScopePrefix + string(s) + "/" + key
 }
 
 // filename returns the file name the scope caches an artifact under.
@@ -39,7 +36,7 @@ func (s repositoryScope) filename(filename string) string {
 	if s == "" {
 		return filename
 	}
-	return string(s) + "/" + filename
+	return repositoryScopePrefix + string(s) + "/" + filename
 }
 
 // sharesVersions reports whether publish times may be read from and written

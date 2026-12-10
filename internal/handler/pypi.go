@@ -71,9 +71,7 @@ func NewPyPIHandlerWithUpstreams(proxy *Proxy, proxyURL, upstreamURL, downloadUR
 	return h
 }
 
-// ForRepository serves the handler's upstreams as the named repository of
-// upstream.repositories, caching what they send apart from the default
-// upstream (repositoryScope).
+// ForRepository serves the handler's upstreams as the named repository name.
 func (h *PyPIHandler) ForRepository(name string) *PyPIHandler {
 	h.scope = newRepositoryScope(name, "pypi", h.upstreamURL, h.downloadURL)
 	return h
@@ -354,9 +352,7 @@ func (h *PyPIHandler) fetchReleaseTimes(r *http.Request, name string) (map[strin
 	return h.parseReleaseTimes(body)
 }
 
-// recordWithheld records a release cooldown held back (recordWithheldPyPI),
-// unless the handler serves a named repository, whose publish times are not
-// kept in the versions rows (repositoryScope.sharesVersions).
+// recordWithheld records a held back release, except for a named repository.
 func (h *PyPIHandler) recordWithheld(name, version string, publishedAt time.Time) {
 	if h.scope.sharesVersions() {
 		h.proxy.recordWithheldPyPI(name, version, publishedAt)

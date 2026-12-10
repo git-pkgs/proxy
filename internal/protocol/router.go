@@ -176,11 +176,8 @@ var repositoryRegistries = map[string]func(proxy *handler.Proxy, baseURL, name s
 	},
 }
 
-// MountRepository installs the routes of the named repository of
-// upstream.repositories at the ecosystems' usual prefixes, with the path
-// checks Mount applies. baseURL is where r is served, /repo/{name} included.
-// An ecosystem the repository names no upstream for isn't routed, and one
-// disabled_ecosystems turns off answers as it does in Mount.
+// MountRepository mounts repository name's ecosystems on r as Mount does;
+// baseURL is where r is served, /repo/{name} included.
 func MountRepository(r chi.Router, proxy *handler.Proxy, cfg *config.Config, name, baseURL string) {
 	repo := cfg.Upstream.Repositories[name]
 	r = r.With(sandboxUpstreamContent, rejectQueryInPath, rejectDoubleEscapedPath, rejectDotSegments)

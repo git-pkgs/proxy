@@ -11,12 +11,6 @@ import (
 // RepositoryUpstreams are the upstreams of a named repository in
 // upstream.repositories, by the key upstream itself takes for them, such as
 // cargo and cargo_download.
-//
-// upstream.repositories is meant to become the one shape for named
-// upstreams: the maps that name upstreams today (debian_repositories,
-// maven_repositories, apk, helm, ...) can move into it as entries for their
-// ecosystem. For now an entry serves only the ecosystems in
-// RepositoryEcosystems.
 type RepositoryUpstreams map[string]string
 
 // RepositoryEcosystem is an ecosystem a named repository can serve: the key

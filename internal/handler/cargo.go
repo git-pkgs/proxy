@@ -56,9 +56,7 @@ func NewCargoHandler(proxy *Proxy, proxyURL, indexURL, downloadURL string) *Carg
 	}
 }
 
-// ForRepository serves the handler's upstreams as the named repository of
-// upstream.repositories, caching what they send apart from the default
-// upstream (repositoryScope).
+// ForRepository serves the handler's upstreams as the named repository name.
 func (h *CargoHandler) ForRepository(name string) *CargoHandler {
 	h.scope = newRepositoryScope(name, "cargo", h.indexURL, h.downloadURL)
 	return h
