@@ -94,12 +94,12 @@ func (db *DB) AddMetadataSnapshot(snap *MetadataSnapshot) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("recording metadata snapshot: %w", err)
 	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("recording metadata snapshot: %w", err)
+	}
 	n, err := res.RowsAffected()
 	if err != nil {
 		return false, err
-	}
-	if err := tx.Commit(); err != nil {
-		return false, fmt.Errorf("recording metadata snapshot: %w", err)
 	}
 	return n > 0, nil
 }
@@ -116,41 +116,69 @@ func metadataSnapshotLockKey(ecosystem, name string) int64 {
 // newest snapshot of each document is always kept. It returns the number of
 // snapshots deleted.
 func (db *DB) PruneMetadataSnapshots(ecosystem string, cutoff time.Time) (int, error) {
+	var expired []int64
+	err := db.Select(&expired, db.Rebind(`SELECT s.id FROM metadata_snapshots s WHERE `+replacedSnapshot),
+		ecosystem, cutoff.UnixMilli())
+	if err != nil {
+		return 0, fmt.Errorf("listing expired metadata snapshots: %w", err)
+	}
+	return db.deleteReplacedSnapshots(expired, ecosystem, cutoff)
+}
+
+// replacedSnapshot holds for a snapshot s of an ecosystem that a newer one
+// of its document replaced before a cutoff. It takes the ecosystem and the
+// cutoff in milliseconds.
+const replacedSnapshot = `s.ecosystem = ?
+	AND EXISTS (
+		SELECT 1 FROM metadata_snapshots n
+		WHERE n.ecosystem = s.ecosystem AND n.name = s.name
+		  AND (n.valid_from_ms > s.valid_from_ms OR (n.valid_from_ms = s.valid_from_ms AND n.id > s.id))
+		  AND n.valid_from_ms < ?
+	)`
+
+// deleteReplacedSnapshots deletes those of the snapshots ids that are still
+// replaced as of cutoff and queues their blobs, in one transaction, and
+// returns how many it deleted. Each write checks the snapshot again: the ids
+// were read before the transaction, and SQLite can give the id of a snapshot
+// deleted since to a new one.
+func (db *DB) deleteReplacedSnapshots(ids []int64, ecosystem string, cutoff time.Time) (int, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
 	tx, err := db.Beginx()
 	if err != nil {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var expired []struct {
-		ID          int64  `db:"id"`
-		StoragePath string `db:"storage_path"`
-	}
-	err = tx.Select(&expired, db.Rebind(`
-		SELECT s.id, s.storage_path FROM metadata_snapshots s
-		WHERE s.ecosystem = ?
-		  AND EXISTS (
-			SELECT 1 FROM metadata_snapshots n
-			WHERE n.ecosystem = s.ecosystem AND n.name = s.name
-			  AND (n.valid_from_ms > s.valid_from_ms OR (n.valid_from_ms = s.valid_from_ms AND n.id > s.id))
-			  AND n.valid_from_ms < ?
-		  )
-	`), ecosystem, cutoff.UnixMilli())
-	if err != nil {
-		return 0, fmt.Errorf("listing expired metadata snapshots: %w", err)
-	}
-
+	const replaced = `SELECT s.id FROM metadata_snapshots s WHERE s.id = ? AND ` + replacedSnapshot
 	queuedAt := time.Now().UTC()
-	for _, row := range expired {
-		if _, err := tx.Exec(db.Rebind(`DELETE FROM metadata_snapshots WHERE id = ?`), row.ID); err != nil {
-			return 0, fmt.Errorf("deleting metadata snapshot: %w", err)
-		}
-		if _, err := tx.Exec(db.Rebind(queuePendingDeleteQuery), row.StoragePath, queuedAt); err != nil {
+	deletes := make([]sql.Result, 0, len(ids))
+	for _, id := range ids {
+		if _, err := tx.Exec(db.Rebind(`
+			INSERT INTO pending_deletes (path, queued_at)
+			SELECT storage_path, ? FROM metadata_snapshots WHERE id IN (`+replaced+`)
+			ON CONFLICT(path) DO UPDATE SET queued_at = excluded.queued_at`),
+			queuedAt, id, ecosystem, cutoff.UnixMilli()); err != nil {
 			return 0, fmt.Errorf("queueing metadata snapshot blob: %w", err)
 		}
+		res, err := tx.Exec(db.Rebind(`DELETE FROM metadata_snapshots WHERE id IN (`+replaced+`)`),
+			id, ecosystem, cutoff.UnixMilli())
+		if err != nil {
+			return 0, fmt.Errorf("deleting metadata snapshot: %w", err)
+		}
+		deletes = append(deletes, res)
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
-	return len(expired), nil
+	deleted := 0
+	for _, res := range deletes {
+		n, err := res.RowsAffected()
+		if err != nil {
+			return 0, err
+		}
+		deleted += int(n)
+	}
+	return deleted, nil
 }

@@ -112,23 +112,39 @@ func (db *DB) ClearExpiredArtifact(versionPURL, filename, storagePath string, cu
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	query := db.Rebind(`
+	if err := db.lockVersionArtifacts(tx, versionPURL); err != nil {
+		return false, err
+	}
+	// Holds the record's row, so a hit cannot move its access time between
+	// the two statements after it, which apply under one condition.
+	if _, err := tx.Exec(db.Rebind(`
+		UPDATE artifacts SET updated_at = updated_at WHERE version_purl = ? AND filename = ?
+	`), versionPURL, filename); err != nil {
+		return false, err
+	}
+	const expired = `version_purl = ? AND filename = ? AND storage_path = ? AND` + expiredCondition
+	args := []any{versionPURL, filename, storagePath, cutoff.UTC(), cutoff.UTC(), cutoff.UTC()}
+	now := time.Now()
+	if _, err := tx.Exec(db.Rebind(`
+		INSERT INTO pending_deletes (path, queued_at)
+		SELECT storage_path, ? FROM artifacts WHERE `+expired+`
+		ON CONFLICT(path) DO UPDATE SET queued_at = excluded.queued_at`),
+		append([]any{now.UTC()}, args...)...); err != nil {
+		return false, fmt.Errorf("queueing %s for deletion: %w", storagePath, err)
+	}
+	res, err := tx.Exec(db.Rebind(`
 		UPDATE artifacts
 		SET storage_path = NULL, content_hash = NULL, size = NULL,
 		    content_type = NULL, fetched_at = NULL, updated_at = ?
-		WHERE version_purl = ? AND filename = ? AND storage_path = ? AND` + expiredCondition)
-	res, err := tx.Exec(query, time.Now(), versionPURL, filename, storagePath, cutoff.UTC(), cutoff.UTC(), cutoff.UTC())
+		WHERE `+expired), append([]any{now}, args...)...)
 	if err != nil {
 		return false, err
 	}
-	n, err := res.RowsAffected()
-	if err != nil || n == 0 {
+	if err := tx.Commit(); err != nil {
 		return false, err
 	}
-	if _, err := tx.Exec(db.Rebind(queuePendingDeleteQuery), storagePath, time.Now().UTC()); err != nil {
-		return false, fmt.Errorf("queueing %s for deletion: %w", storagePath, err)
-	}
-	return true, tx.Commit()
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // MarkArtifactMirrored records that a mirror run found the artifact cached,
