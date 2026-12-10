@@ -317,3 +317,70 @@ func waitForLockWaiters(t *testing.T, db *DB, n int, done chan error) {
 	}
 	t.Fatalf("fewer than %d sessions waiting for a lock after 10s", n)
 }
+
+// TestPruneVersionRechecksImages checks that an image recorded for the
+// package after the scan keeps the version, not only the package.
+func TestPruneVersionRechecksImages(t *testing.T) {
+	for table, record := range map[string]string{
+		"image_manifests": `INSERT INTO image_manifests (package_purl, digest, refs, recorded_at) VALUES (?, 'sha256:a', '', 1)`,
+		"image_tags":      `INSERT INTO image_tags (package_purl, tag, digest, seen_at) VALUES (?, 'latest', 'sha256:a', 1)`,
+	} {
+		t.Run(table, func(t *testing.T) {
+			runWithBothDatabases(t, func(t *testing.T, db *DB) {
+				now := time.Now()
+				cutoff := now.Add(-90 * pruneDay)
+				versionPURL := seedPruneVersion(t, db, "imaged", "1.0.0", now.Add(-100*pruneDay), "evicted")
+				maxID, err := db.MaxVersionID()
+				if err != nil {
+					t.Fatalf("MaxVersionID: %v", err)
+				}
+				candidates, err := db.GetMetadataPruneCandidates(0, maxID, cutoff)
+				if err != nil || len(candidates) != 1 {
+					t.Fatalf("candidates = %v, %v; want one", candidates, err)
+				}
+
+				if _, err := db.Exec(db.Rebind(record), candidates[0].PackagePURL); err != nil {
+					t.Fatalf("recording image: %v", err)
+				}
+				res, err := db.PruneVersion(candidates[0], cutoff)
+				if err != nil {
+					t.Fatalf("PruneVersion: %v", err)
+				}
+				if res != (PruneResult{}) || countRows(t, db, "versions", "purl", versionPURL) != 1 {
+					t.Errorf("PruneVersion = %+v, want nothing deleted", res)
+				}
+			})
+		})
+	}
+}
+
+// TestPruneMetadataReadsWriteTimesInLocalTime checks that an artifact never
+// requested counts from when it was evicted in a zone other than UTC:
+// updated_at is written in local time, and PostgreSQL keeps only its wall
+// clock.
+func TestPruneMetadataReadsWriteTimesInLocalTime(t *testing.T) {
+	local := time.Local
+	time.Local = time.FixedZone("UTC-8", -8*60*60)
+	t.Cleanup(func() { time.Local = local })
+
+	runWithBothDatabases(t, func(t *testing.T, db *DB) {
+		versionPURL := seedPruneVersion(t, db, "evicted-now", "1.0.0", time.Now(), "cached")
+		if _, err := db.Exec(db.Rebind(`UPDATE artifacts SET last_accessed_at = NULL WHERE version_purl = ?`), versionPURL); err != nil {
+			t.Fatal(err)
+		}
+		var art Artifact
+		if err := db.Get(&art, db.Rebind(`SELECT * FROM artifacts WHERE version_purl = ?`), versionPURL); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := db.ClearArtifactCache(versionPURL, art.Filename, art.StoragePath.String); err != nil || !ok {
+			t.Fatalf("ClearArtifactCache = %t, %v", ok, err)
+		}
+
+		if pruned := pruneAll(t, db, time.Now().Add(-time.Hour)); len(pruned) != 0 {
+			t.Errorf("pruned %v an hour after eviction, want nothing", pruned)
+		}
+		if pruned := pruneAll(t, db, time.Now().Add(time.Minute)); len(pruned) != 1 {
+			t.Errorf("pruned %v once the period passed, want %s", pruned, versionPURL)
+		}
+	})
+}

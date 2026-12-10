@@ -16,12 +16,19 @@ type MetadataPruneCandidate struct {
 // prunableArtifact selects the artifact rows a metadata prune may delete:
 // evicted, not pushed, and neither requested nor changed since the cutoff.
 // An evicted row keeps its last access time but loses its fetch time, so a
-// row never requested counts from when it was evicted. It takes the cutoff
-// once.
+// row never requested counts from when it was evicted. It takes the
+// cutoffs pruneCutoffs returns.
 const prunableArtifact = `
 	storage_path IS NULL
 	AND source <> 'local'
-	AND COALESCE(last_accessed_at, updated_at, created_at) < ?`
+	AND COALESCE(last_accessed_at < ?, COALESCE(updated_at, created_at) < ?)`
+
+// pruneCutoffs returns cutoff for prunableArtifact: in UTC, as hits store
+// last_accessed_at, and in local time, as updated_at and created_at are
+// written.
+func pruneCutoffs(cutoff time.Time) (time.Time, time.Time) {
+	return cutoff.UTC(), cutoff.Local()
+}
 
 // MaxVersionID returns the highest version id, or zero for an empty table.
 func (db *DB) MaxVersionID() (int64, error) {
@@ -51,7 +58,8 @@ func (db *DB) GetMetadataPruneCandidates(fromID, toID int64, cutoff time.Time) (
 		  AND NOT EXISTS (SELECT 1 FROM image_tags t WHERE t.package_purl = v.package_purl)
 		ORDER BY v.id
 	`)
-	if err := db.Select(&candidates, query, fromID, toID, cutoff.UTC()); err != nil {
+	accessed, written := pruneCutoffs(cutoff)
+	if err := db.Select(&candidates, query, fromID, toID, accessed, written); err != nil {
 		return nil, err
 	}
 	return candidates, nil
@@ -65,11 +73,11 @@ type PruneResult struct {
 }
 
 // PruneVersion deletes a version and its artifact rows if they are still
-// prunable as of cutoff and no project lists the version, and then its
-// package if no version, project or image record is left for it. It checks
-// again inside one transaction, with the package and version rows locked on
-// PostgreSQL in the order a fetch writes them, so a version fetched since
-// the scan is kept.
+// prunable as of cutoff, no project lists the version and no image record
+// names its package, and then its package if no version, project or image
+// record is left for it. It checks again inside one transaction, with the
+// package and version rows locked on PostgreSQL in the order a fetch writes
+// them, so a version fetched since the scan is kept.
 func (db *DB) PruneVersion(c MetadataPruneCandidate, cutoff time.Time) (PruneResult, error) {
 	var result PruneResult
 	tx, err := db.Beginx()
@@ -88,11 +96,14 @@ func (db *DB) PruneVersion(c MetadataPruneCandidate, cutoff time.Time) (PruneRes
 	}
 
 	var blockers int
+	accessed, written := pruneCutoffs(cutoff)
 	err = tx.Get(&blockers, db.Rebind(`
 		SELECT
 			(SELECT COUNT(*) FROM artifacts WHERE version_purl = ? AND NOT (`+prunableArtifact+`))
-			+ (SELECT COUNT(*) FROM project_components WHERE package_purl = ? AND version = ?)`),
-		c.PURL, cutoff.UTC(), c.PackagePURL, VersionFromPURL(c.PURL))
+			+ (SELECT COUNT(*) FROM project_components WHERE package_purl = ? AND version = ?)
+			+ (SELECT COUNT(*) FROM image_manifests WHERE package_purl = ?)
+			+ (SELECT COUNT(*) FROM image_tags WHERE package_purl = ?)`),
+		c.PURL, accessed, written, c.PackagePURL, VersionFromPURL(c.PURL), c.PackagePURL, c.PackagePURL)
 	if err != nil {
 		return result, fmt.Errorf("checking version: %w", err)
 	}
