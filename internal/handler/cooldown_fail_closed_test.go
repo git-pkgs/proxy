@@ -267,6 +267,26 @@ func TestDownloadCooldownErrorServesCachedFile(t *testing.T) {
 	}
 }
 
+// TestNPMMalformedMetadataWithholdsCachedTarball checks that a cached tarball
+// is not served when upstream answers with a packument that isn't well-formed:
+// that is not an outage, and the document can't say whether the version is
+// still in cooldown.
+func TestNPMMalformedMetadataWithholdsCachedTarball(t *testing.T) {
+	recent := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"name":"leftpad","bugs":tru,"versions":{"2.0.0":{}},"time":{"2.0.0":"` + recent + `"}}`))
+	}))
+	defer upstream.Close()
+
+	proxy, db, store, _ := setupTestProxy(t)
+	proxy.Cooldown = &cooldown.Config{Default: "7d"}
+	h := NewNPMHandler(proxy, "http://proxy.test", upstream.URL)
+	seedPackage(t, db, store, "npm", "leftpad", "2.0.0", "leftpad-2.0.0.tgz", "cached file")
+
+	w := serveGet(t, h.Routes(), "/leftpad/-/leftpad-2.0.0.tgz")
+	wantStatus(t, w, http.StatusBadGateway, "cached file")
+}
+
 // TestCooldownRewriteFailureFailsClosed checks that a metadata document the
 // cooldown rewrite can't parse is refused rather than passed on, and still
 // passed on when cooldown doesn't apply.

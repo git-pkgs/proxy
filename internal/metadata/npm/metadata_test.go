@@ -64,7 +64,16 @@ func TestNPMRewriteMetadataUnusualEntries(t *testing.T) {
 
 func TestNPMRewriteMetadataInvalidJSON(t *testing.T) {
 	options := Options{ProxyURL: "http://proxy"}
-	for _, input := range []string{`{"versions": {}`, `[1]`, `{"versions": {}} trailing`} {
+	for _, input := range []string{
+		`{"versions": {}`, `[1]`, `{"versions": {}} trailing`,
+		`{"versions":{"1.0.0":{"dist":[}}}`,
+		`{"versions":{"1.0.0":{"engines":tru}}}`,
+		`{"versions":{"1.0.0":{"size":01}}}`,
+		`{"versions":{"1.0.0":{"a":1 "b":2}}}`,
+		`{"name":"a\qb","versions":{}}`,
+		"{\"readme\":\"a\nb\",\"versions\":{}}",
+		`{"versions":{},"maintainers":[{"name":"a"},]}`,
+	} {
 		if _, _, err := Rewrite("demo", []byte(input), options); err == nil {
 			t.Errorf("%s: expected an error", input)
 		}
@@ -176,6 +185,9 @@ func TestAbbreviated(t *testing.T) {
 		`{"name":"demo","versions":{}}`:                                             false,
 		`["modified"]`:                                                              false,
 		`{"modified":`:                                                              false,
+		// A malformed value doesn't hide which format the document is in.
+		`{"name":"demo","versions":{"1.0.0":{"deprecated":tru}},"modified":"2024-01-01T00:00:00Z"}`:           true,
+		`{"name":"demo","versions":{"1.0.0":{"deprecated":tru}},"time":{},"modified":"2024-01-01T00:00:00Z"}`: false,
 	} {
 		if got := Abbreviated([]byte(body)); got != want {
 			t.Errorf("Abbreviated(%s) = %v, want %v", body, got, want)

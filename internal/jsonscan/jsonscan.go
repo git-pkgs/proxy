@@ -4,9 +4,10 @@
 // rest of it into Go values, which for an npm packument costs many times the
 // document's size.
 //
-// It checks structure only as far as it needs to find its way through
-// the document. Callers that copy unvisited bytes into a response validate the
-// whole document first with json.Valid.
+// Every value it passes over is checked against the JSON grammar, accepting
+// what json.Valid accepts, so a document walked from its first byte to its
+// last has been validated. A walk that stops early has only checked the part
+// it read.
 package jsonscan
 
 import (
@@ -50,14 +51,239 @@ func skipJSONSpace(data []byte, i int) int {
 // skipJSONString returns the index just past the string starting at data[i].
 func skipJSONString(data []byte, i int) (int, error) {
 	for j := i + 1; j < len(data); j++ {
-		switch data[j] {
-		case '\\':
-			j++
+		c := data[j]
+		if !stringStop[c] {
+			continue
+		}
+		switch c {
 		case '"':
 			return j + 1, nil
+		case '\\':
+			j++
+			if j >= len(data) {
+				return 0, ErrMalformed
+			}
+			switch data[j] {
+			case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
+			case 'u':
+				if len(data)-j <= hexDigits {
+					return 0, ErrMalformed
+				}
+				for _, h := range data[j+1 : j+1+hexDigits] {
+					if !isHex(h) {
+						return 0, ErrMalformed
+					}
+				}
+				j += hexDigits
+			default:
+				return 0, ErrMalformed
+			}
+		default:
+			return 0, ErrMalformed // an unescaped control character
 		}
 	}
 	return 0, ErrMalformed
+}
+
+const (
+	hexDigits = 4
+	// maxDepth is the nesting encoding/json accepts. It is counted from the
+	// value a skip starts at, so a document read through nested WalkObject
+	// calls may be that many levels deeper than encoding/json allows.
+	maxDepth = 10000
+)
+
+// stringStop marks the bytes that end or interrupt a plain run inside a
+// string: the closing quote, a backslash and the control characters.
+var stringStop = func() (t [256]bool) {
+	for c := range ' ' {
+		t[c] = true
+	}
+	t['"'], t['\\'] = true, true
+	return t
+}()
+
+func isHex(c byte) bool {
+	return '0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'
+}
+
+func isDigit(c byte) bool { return '0' <= c && c <= '9' }
+
+// skipJSONScalar returns the index just past the number, true, false or null
+// starting at data[i]. The caller checks what follows it.
+func skipJSONScalar(data []byte, i int) (int, error) {
+	var literal string
+	switch c := data[i]; {
+	case c == 't':
+		literal = "true"
+	case c == 'f':
+		literal = "false"
+	case c == 'n':
+		literal = "null"
+	case c == '-' || isDigit(c):
+		return skipJSONNumber(data, i)
+	default:
+		return 0, ErrMalformed
+	}
+	if len(data)-i < len(literal) || string(data[i:i+len(literal)]) != literal {
+		return 0, ErrMalformed
+	}
+	return i + len(literal), nil
+}
+
+func skipJSONNumber(data []byte, i int) (int, error) {
+	digits := func(j int) (int, bool) {
+		start := j
+		for j < len(data) && isDigit(data[j]) {
+			j++
+		}
+		return j, j > start
+	}
+	j := i
+	if data[j] == '-' {
+		j++
+	}
+	if j < len(data) && data[j] == '0' {
+		j++
+	} else {
+		var ok bool
+		if j, ok = digits(j); !ok {
+			return 0, ErrMalformed
+		}
+	}
+	if j < len(data) && data[j] == '.' {
+		var ok bool
+		if j, ok = digits(j + 1); !ok {
+			return 0, ErrMalformed
+		}
+	}
+	if j < len(data) && (data[j] == 'e' || data[j] == 'E') {
+		j++
+		if j < len(data) && (data[j] == '+' || data[j] == '-') {
+			j++
+		}
+		var ok bool
+		if j, ok = digits(j); !ok {
+			return 0, ErrMalformed
+		}
+	}
+	return j, nil
+}
+
+// skipJSONContainer returns the index just past the object or array starting
+// at data[i], checking the grammar of everything inside it.
+func skipJSONContainer(data []byte, i int) (int, error) {
+	var buf [64]byte
+	stack := append(buf[:0], data[i]) // the brackets still open
+	i++
+	afterOpen := true
+	for {
+		end, kind, err := skipJSONElement(data, i, stack[len(stack)-1], afterOpen)
+		if err != nil {
+			return 0, err
+		}
+		i = end
+		switch kind {
+		case elementOpens:
+			if len(stack) >= maxDepth {
+				return 0, ErrMalformed
+			}
+			stack = append(stack, data[i-1])
+			afterOpen = true
+			continue
+		case elementCloses:
+			stack = stack[:len(stack)-1]
+		}
+		if i < len(data) && data[i] == ',' && len(stack) > 0 {
+			i++ // the usual case, without the call
+			afterOpen = false
+			continue
+		}
+		if i, stack, err = closeJSONContainers(data, i, stack); err != nil {
+			return 0, err
+		}
+		if len(stack) == 0 {
+			return i, nil
+		}
+		afterOpen = false
+	}
+}
+
+const (
+	elementValue  = iota // a string, number or literal was read
+	elementOpens         // a nested container opened
+	elementCloses        // the container closed without another element
+)
+
+// closerOffset is the distance from '{' to '}' and from '[' to ']'.
+const closerOffset = 2
+
+// skipJSONElement reads what follows an opening bracket or a comma in a
+// container opened by top, and returns the index just past it.
+func skipJSONElement(data []byte, i int, top byte, afterOpen bool) (end, kind int, err error) {
+	i = skipJSONSpace(data, i)
+	if i >= len(data) {
+		return 0, 0, ErrMalformed
+	}
+	if afterOpen && data[i] == top+closerOffset {
+		return i + 1, elementCloses, nil
+	}
+	if top == '{' {
+		if i, err = skipJSONKey(data, i); err != nil {
+			return 0, 0, err
+		}
+	}
+	switch data[i] {
+	case '"':
+		end, err = skipJSONString(data, i)
+	case '{', '[':
+		return i + 1, elementOpens, nil
+	default:
+		end, err = skipJSONScalar(data, i)
+	}
+	return end, elementValue, err
+}
+
+// skipJSONKey returns the index the value of the member at data[i] starts at.
+func skipJSONKey(data []byte, i int) (int, error) {
+	if data[i] != '"' {
+		return 0, ErrMalformed
+	}
+	end, err := skipJSONString(data, i)
+	if err != nil {
+		return 0, err
+	}
+	i = skipJSONSpace(data, end)
+	if i >= len(data) || data[i] != ':' {
+		return 0, ErrMalformed
+	}
+	i = skipJSONSpace(data, i+1)
+	if i >= len(data) {
+		return 0, ErrMalformed
+	}
+	return i, nil
+}
+
+// closeJSONContainers reads what follows a value that ended at data[i]: the
+// brackets closing the containers that end with it, then the comma before
+// the next element, if any container is left open.
+func closeJSONContainers(data []byte, i int, stack []byte) (int, []byte, error) {
+	for len(stack) > 0 {
+		i = skipJSONSpace(data, i)
+		if i >= len(data) {
+			return 0, nil, ErrMalformed
+		}
+		switch data[i] {
+		case ',':
+			return i + 1, stack, nil
+		case stack[len(stack)-1] + closerOffset:
+			stack = stack[:len(stack)-1]
+			i++
+		default:
+			return 0, nil, ErrMalformed
+		}
+	}
+	return i, stack, nil
 }
 
 // skipJSONValue returns the index just past the value starting at data[i].
@@ -69,39 +295,20 @@ func skipJSONValue(data []byte, i int) (int, error) {
 	case '"':
 		return skipJSONString(data, i)
 	case '{', '[':
-		depth := 0
-		for j := i; j < len(data); j++ {
-			switch data[j] {
-			case '"':
-				end, err := skipJSONString(data, j)
-				if err != nil {
-					return 0, err
-				}
-				j = end - 1
-			case '{', '[':
-				depth++
-			case '}', ']':
-				depth--
-				if depth == 0 {
-					return j + 1, nil
-				}
-			}
-		}
-		return 0, ErrMalformed
-	case '}', ']', ',', ':':
-		return 0, ErrMalformed
+		return skipJSONContainer(data, i)
 	default:
-		// A number, true, false or null runs to the next delimiter.
-		j := i
-		for j < len(data) {
-			switch data[j] {
-			case ',', '}', ']', ' ', '\t', '\n', '\r':
-				return j, nil
-			}
-			j++
-		}
-		return j, nil
+		return skipJSONScalar(data, i)
 	}
+}
+
+// OnlySpace reports whether data holds nothing but JSON whitespace.
+func OnlySpace(data []byte) bool { return skipJSONSpace(data, 0) == len(data) }
+
+// Valid reports whether data is one JSON value with only whitespace around
+// it, as json.Valid does.
+func Valid(data []byte) bool {
+	end, err := skipJSONValue(data, skipJSONSpace(data, 0))
+	return err == nil && skipJSONSpace(data, end) == len(data)
 }
 
 // SkipValue returns the index just past the value starting at data[i].
@@ -168,6 +375,95 @@ func EachMember(obj []byte, fn func(Member) error) error {
 		return valEnd, fn(Member{KeyStart: keyStart, KeyEnd: keyEnd, ValStart: valStart, ValEnd: valEnd})
 	})
 	return err
+}
+
+// EachKeyLoose calls fn with each quoted key of the object obj holds,
+// finding its way by quotes and brackets alone, so it also reads an object
+// whose values are not well-formed. It is for classifying a document by the
+// members it has; nothing it passes over has been checked.
+func EachKeyLoose(obj []byte, fn func(key []byte)) error {
+	i := skipJSONSpace(obj, 0)
+	if i >= len(obj) || obj[i] != '{' {
+		return ErrNotObject
+	}
+	i = skipJSONSpace(obj, i+1)
+	if i < len(obj) && obj[i] == '}' {
+		return nil
+	}
+	for {
+		if i >= len(obj) || obj[i] != '"' {
+			return ErrMalformed
+		}
+		keyEnd := looseString(obj, i)
+		colon := skipJSONSpace(obj, keyEnd)
+		if colon >= len(obj) || obj[colon] != ':' {
+			return ErrMalformed
+		}
+		fn(obj[i:keyEnd])
+		next := skipJSONSpace(obj, looseValue(obj, skipJSONSpace(obj, colon+1)))
+		if next >= len(obj) {
+			return ErrMalformed
+		}
+		switch obj[next] {
+		case ',':
+			i = skipJSONSpace(obj, next+1)
+		case '}':
+			return nil
+		default:
+			return ErrMalformed
+		}
+	}
+}
+
+// looseString returns the index just past the closing quote of the string
+// starting at data[i], or len(data) when it has none.
+func looseString(data []byte, i int) int {
+	for j := i + 1; j < len(data); j++ {
+		switch data[j] {
+		case '\\':
+			j++
+		case '"':
+			return j + 1
+		}
+	}
+	return len(data)
+}
+
+// looseValue returns the index just past the value starting at data[i]: the
+// bracket that balances an opening one, the end of a string, or the next
+// delimiter after anything else. It returns len(data) when the value runs off
+// the end.
+func looseValue(data []byte, i int) int {
+	if i >= len(data) {
+		return len(data)
+	}
+	switch data[i] {
+	case '"':
+		return looseString(data, i)
+	case '{', '[':
+		depth := 0
+		for j := i; j < len(data); j++ {
+			switch data[j] {
+			case '"':
+				j = looseString(data, j) - 1
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+				if depth == 0 {
+					return j + 1
+				}
+			}
+		}
+	default:
+		for j := i; j < len(data); j++ {
+			switch data[j] {
+			case ',', '}', ']', ' ', '\t', '\n', '\r':
+				return j
+			}
+		}
+	}
+	return len(data)
 }
 
 // EachElement calls fn with each element of the array arr holds, in

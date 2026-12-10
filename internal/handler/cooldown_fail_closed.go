@@ -1,6 +1,9 @@
 package handler
 
-import "net/http"
+import (
+	"errors"
+	"net/http"
+)
 
 // cooldownApplies reports whether cooldown withholds new versions of the
 // package, taking package overrides and exemptions into account.
@@ -28,12 +31,18 @@ func (p *Proxy) writeCooldownLookupError(w http.ResponseWriter, ecosystem, name 
 	http.Error(w, "failed to check cooldown", http.StatusBadGateway)
 }
 
+// errMalformedMetadata marks a cooldown lookup that failed because the
+// metadata it read is not well-formed.
+var errMalformedMetadata = errors.New("malformed metadata")
+
 // serveCachedDespiteCooldownError serves a download from the cache when its
 // publish time couldn't be read, and reports whether it did. A cached file was
 // already let through once, so the proxy keeps serving it while the upstream
-// is unreachable; only a cache miss fails.
+// is unreachable; only a cache miss fails. Metadata that was fetched but is
+// malformed is not an outage: its publish times can't be relied on either
+// way, so the file is withheld.
 func (p *Proxy) serveCachedDespiteCooldownError(w http.ResponseWriter, r *http.Request, ecosystem, name, version, filename string, lookupErr error) bool {
-	if p.versionDenied(ecosystem, name, version) {
+	if errors.Is(lookupErr, errMalformedMetadata) || p.versionDenied(ecosystem, name, version) {
 		return false
 	}
 	cached, err := p.GetCachedArtifact(r.Context(), ecosystem, name, version, filename)

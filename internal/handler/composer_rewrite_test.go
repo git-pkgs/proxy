@@ -196,8 +196,16 @@ func TestComposerRewriteMetadataCooldownAfterDevReset(t *testing.T) {
 
 func TestComposerRewriteMetadataInvalidJSON(t *testing.T) {
 	h := &ComposerHandler{proxy: testProxy(), proxyURL: "http://proxy"}
-	if _, _, err := h.rewriteMetadataKeeping([]byte(`{"packages":{"v/p":[{"version":"1.0.0"}]}`)); err == nil {
-		t.Error("expected an error for truncated JSON")
+	for _, input := range []string{
+		`{"packages":{"v/p":[{"version":"1.0.0"}]}`,
+		`{"packages":{"v/p":[{"version":"1.0.0"}]}} trailing`,
+		`{"packages":{"v/p":[{"version":"1.0.0","require":{"php":>=8}}]}}`,
+		`{"packages":{"v/p":[{"version":"1.0.0"}]},"other":[1,}`,
+		`[1]`,
+	} {
+		if _, _, err := h.rewriteMetadataKeeping([]byte(input)); err == nil {
+			t.Errorf("%s: expected an error", input)
+		}
 	}
 }
 
