@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/git-pkgs/cooldown"
+	"github.com/git-pkgs/proxy/internal/jsonscan"
 	"github.com/git-pkgs/proxy/internal/packageurl"
 	"golang.org/x/net/html"
 )
@@ -410,38 +411,94 @@ func rewriteURLEntry(entry map[string]any, o Options) {
 	}
 }
 
-// releaseFiles is the part of a JSON API document the release times are
-// read from. Decoding into it skips every other field, where a generic
-// map would hold the whole document, several times its size, in memory.
-type releaseFiles struct {
-	Releases map[string][]struct {
-		UploadTime string `json:"upload_time_iso_8601"`
-	} `json:"releases"`
-}
-
 // ReleaseTimes returns each release's newest upload time from a JSON API
 // document, zero for a release without one.
+//
+// The document is read in place, in one pass that also checks it is
+// well-formed. A value of another type than expected is passed over and the
+// rest is still read, so a file entry without a usable time doesn't count,
+// and a release that isn't a list of files has no time.
 func ReleaseTimes(body []byte) (map[string]time.Time, error) {
-	var metadata releaseFiles
-	// A value of another type than expected is skipped and the rest is
-	// still decoded, so a file entry without a usable time doesn't count.
-	var mismatch *json.UnmarshalTypeError
-	if err := json.Unmarshal(body, &metadata); err != nil && !errors.As(err, &mismatch) {
-		return nil, fmt.Errorf("parsing pypi json metadata: %w", err)
-	}
-	if metadata.Releases == nil {
-		return nil, errors.New("pypi json metadata has no releases")
-	}
-
-	times := make(map[string]time.Time, len(metadata.Releases))
-	for version, files := range metadata.Releases {
-		var newest time.Time
-		for _, file := range files {
-			if t, err := time.Parse(time.RFC3339, file.UploadTime); err == nil && t.After(newest) {
-				newest = t
+	var times map[string]time.Time
+	end, err := jsonscan.WalkObject(body, 0, func(keyStart, keyEnd, valStart int) (int, error) {
+		if jsonscan.KeyIs(body[keyStart:keyEnd], "releases") {
+			switch body[valStart] {
+			case '{':
+				if times == nil {
+					times = map[string]time.Time{}
+				}
+				return readReleaseTimes(body, valStart, times)
+			case 'n':
+				times = nil
 			}
 		}
-		times[version] = newest
+		return jsonscan.SkipValue(body, valStart)
+	})
+	if err == nil && !jsonscan.OnlySpace(body[end:]) {
+		err = jsonscan.ErrMalformed
+	}
+	if err != nil {
+		return nil, fmt.Errorf("parsing pypi json metadata: %w", err)
+	}
+	if times == nil {
+		return nil, errors.New("pypi json metadata has no releases")
 	}
 	return times, nil
+}
+
+// readReleaseTimes adds the newest upload time of each release in the
+// releases object starting at body[start] to times, and returns the index
+// just past the object.
+func readReleaseTimes(body []byte, start int, times map[string]time.Time) (int, error) {
+	var newest time.Time
+	var uploaded []byte
+	member := func(keyStart, keyEnd, valStart int) (int, error) {
+		valEnd, err := jsonscan.SkipValue(body, valStart)
+		if err == nil && body[valStart] == '"' && jsonscan.KeyIs(body[keyStart:keyEnd], "upload_time_iso_8601") {
+			uploaded = body[valStart:valEnd]
+		}
+		return valEnd, err
+	}
+	file := func(start int) (int, error) {
+		if body[start] != '{' {
+			return jsonscan.SkipValue(body, start)
+		}
+		uploaded = nil
+		end, err := jsonscan.WalkObject(body, start, member)
+		if err != nil || uploaded == nil {
+			return end, err
+		}
+		if at, ok := uploadTime(uploaded); ok && at.After(newest) {
+			newest = at
+		}
+		return end, nil
+	}
+	return jsonscan.WalkObject(body, start, func(keyStart, keyEnd, valStart int) (int, error) {
+		version, err := jsonscan.Key(body[keyStart:keyEnd])
+		if err != nil {
+			return 0, err
+		}
+		newest = time.Time{}
+		var end int
+		if body[valStart] == '[' {
+			end, err = jsonscan.WalkArray(body, valStart, file)
+		} else {
+			end, err = jsonscan.SkipValue(body, valStart)
+		}
+		if err != nil {
+			return 0, err
+		}
+		times[version] = newest
+		return end, nil
+	})
+}
+
+// uploadTime parses a quoted RFC 3339 time.
+func uploadTime(quoted []byte) (time.Time, bool) {
+	text, err := jsonscan.Key(quoted)
+	if err != nil {
+		return time.Time{}, false
+	}
+	at, err := time.Parse(time.RFC3339, text)
+	return at, err == nil
 }
