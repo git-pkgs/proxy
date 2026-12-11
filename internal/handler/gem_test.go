@@ -3,9 +3,9 @@ package handler
 import (
 	"compress/gzip"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -369,14 +369,12 @@ func TestGemParseVersions(t *testing.T) {
 		t.Fatal(err)
 	}
 	docs := timedDocuments{published: times}
-	purl := canonicalPackagePURL("gem", "testgem")
-	for version, want := range map[string]bool{"1.0.0": false, "2.0.0": true, "2.0.0-java": true, "3.0.0": false, "4.0.0": false} {
-		if got := docs.withheld(proxy, "gem", purl, version); got != want {
-			t.Errorf("withheld(%s) = %v, want %v", version, got, want)
-		}
+	h := &GemHandler{proxy: proxy}
+	index := []byte("1.0.0 deps\n2.0.0 deps\n2.0.0-java deps\n3.0.0 deps\n4.0.0 deps\n")
+	_, kept := h.filterIndex(index, "testgem", docs)
+	if !slices.Equal(kept, []string{"1.0.0", "3.0.0", "4.0.0"}) {
+		t.Errorf("kept versions = %v", kept)
 	}
-
-	_ = fmt.Sprintf // silence unused import
 }
 
 func TestGemCooldownVersionsSizeLimit(t *testing.T) {

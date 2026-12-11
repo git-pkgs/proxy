@@ -383,6 +383,6 @@ func TestCondaRetentionKey(t *testing.T) {
 
 func filterRepodataBytes(h *CondaHandler, body []byte) ([]byte, error) {
 	var out bytes.Buffer
-	err := h.filterRepodata(bytes.NewReader(body), &out)
+	err := h.filterRepodataWith(bytes.NewReader(body), &out, h.newRepodataFilter(time.Now()))
 	return out.Bytes(), err
 }

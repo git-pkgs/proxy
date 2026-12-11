@@ -17,7 +17,7 @@ import (
 )
 
 // A metadata document can be rewritten from storage instead of from memory:
-// storedMetadataDocument streams it from upstream into storage, and the
+// storedMetadata streams it from upstream into storage, and the
 // rewrite reads it back as often as it needs. Nothing holds the whole
 // document, so its size is not limited by metadata_max_size or by memory.
 
@@ -29,31 +29,10 @@ var errMetadataNotStored = errors.New("metadata is not cached in storage")
 // the digest its cache row records: a fetch replaced it while it was read.
 var errStoredMetadataChanged = errors.New("stored metadata changed while it was read")
 
-// storedMetadataDocument returns the cache row of a metadata document stored
-// uncompressed with its digest: the stored copy while it is within its TTL,
-// or else the document fetched from upstream and stored, or the stored copy
-// when upstream fails. The document is streamed from upstream into storage
-// without being held in memory, so a fetch takes no metadata_max_size limit.
-// Concurrent calls for one document share a fetch, and instances sharing the
-// database take turns as for other metadata.
-//
-// validate, when not nil, checks a fetched document before it replaces the
-// stored one; a document it rejects is not stored, and the stored copy is
-// served as when upstream fails. It does not check a stored copy within its
-// TTL.
-//
-// It returns errMetadataNotStored when the proxy doesn't cache metadata or
-// storing the document failed, and the caller reads it into memory instead.
-func (p *Proxy) storedMetadataDocument(ctx context.Context, ecosystem, cacheKey, upstreamURL, accept string, validate func(io.Reader) error) (*database.MetadataCacheEntry, error) {
-	res := p.storedMetadata(ctx, ecosystem, cacheKey, upstreamURL, accept, "", validate, "")
-	return res.entry, res.err
-}
-
-// storedMetadata implements storedMetadataDocument, and reports in the
-// result whether the row was read from cache or served stale. A row with
-// the digest gone, one whose stored copy was missing or out of date when
-// read, is not served or revalidated, within its TTL or not, and the
-// document is fetched again.
+// storedMetadata streams a document into storage and returns its cache row.
+// A failed refresh can serve a stale row. A validator checks a fetched
+// document before it replaces the stored copy. If gone matches the stored
+// digest, fetch a fresh copy even within its TTL.
 //
 // acceptEncoding is sent to upstream as for fetchUpstreamMetadata. With it
 // set, the document is stored as upstream sent it, with its
@@ -122,7 +101,7 @@ func (p *Proxy) storedMetadataMiss(ctx context.Context, key, ecosystem, cacheKey
 }
 
 // storedMetadataEntryState reads the cache row of a document and reports
-// whether it is within its TTL and usable by storedMetadataDocument. A row
+// whether it is within its TTL and usable by storedMetadata. A row
 // with the digest gone is returned as nil.
 func (p *Proxy) storedMetadataEntryState(ctx context.Context, ecosystem, cacheKey, acceptEncoding, gone string) (*database.MetadataCacheEntry, bool) {
 	entry, _ := p.DB.GetMetadataCache(ecosystem, cacheKey)

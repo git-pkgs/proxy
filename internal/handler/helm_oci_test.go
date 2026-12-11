@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/git-pkgs/cooldown"
+	"github.com/git-pkgs/proxy/internal/metadata/helm"
 	"github.com/git-pkgs/registries/fetch"
 )
 
@@ -54,7 +55,7 @@ entries:
 	if response.Code != http.StatusOK {
 		t.Fatalf("index status = %d: %s", response.Code, response.Body.String())
 	}
-	if !strings.Contains(response.Body.String(), ociURL) || !strings.Contains(response.Body.String(), h.chartProxyURL("mixed", digest, "demo-1.0.0.tgz")) {
+	if !strings.Contains(response.Body.String(), ociURL) || !strings.Contains(response.Body.String(), helm.ChartProxyURL(h.proxyURL, "mixed", digest, "demo-1.0.0.tgz")) {
 		t.Fatalf("incorrectly rewritten index: %s", response.Body.String())
 	}
 	download, err := h.findChartDownload("mixed", upstream.URL, metadataResult{body: []byte(index)}, digest, "demo-1.0.0.tgz")
@@ -107,11 +108,11 @@ func TestHelmOCIReferenceRewriting(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, entries, err := parseHelmIndex(rewritten)
+			_, entries, err := helm.ParseIndex(rewritten)
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := helmMappingValue(entries.Content[1].Content[0], "urls").Content[0].Value
+			got := helm.MappingValue(entries.Content[1].Content[0], "urls").Content[0].Value
 			if got != tt.want {
 				t.Fatalf("rewritten reference = %q, want %q", got, tt.want)
 			}
@@ -132,7 +133,7 @@ func TestHelmIndexOmitsMalformedChartReleases(t *testing.T) {
 			if strings.Contains(string(rewritten), reference) || strings.Contains(string(rewritten), strings.Repeat("b", 64)) {
 				t.Fatalf("malformed release not omitted: %s", rewritten)
 			}
-			if !strings.Contains(string(rewritten), h.chartProxyURL("mixed", goodDigest, "demo-1.0.0.tgz")) {
+			if !strings.Contains(string(rewritten), helm.ChartProxyURL(h.proxyURL, "mixed", goodDigest, "demo-1.0.0.tgz")) {
 				t.Fatalf("valid release missing from rewritten index: %s", rewritten)
 			}
 			download, err := h.findChartDownload("mixed", "https://charts.example", metadataResult{body: []byte(index)}, goodDigest, "demo-1.0.0.tgz")
@@ -194,7 +195,7 @@ func TestHelmRewrittenOCIRouteServesChart(t *testing.T) {
 	registries := map[string]string{"local": upstream.URL}
 	h := NewHelmHandlerWithOCIRegistries(p, "https://proxy.example", nil, "", registries)
 	reference := "oci://" + strings.TrimPrefix(upstream.URL, "http://") + "/owner/demo:1.0.0"
-	rewritten, err := url.Parse(h.ociChartProxyURL(reference))
+	rewritten, err := url.Parse(helm.OCIProxyReference(h.proxyURL, h.ociRegistries, reference))
 	if err != nil {
 		t.Fatal(err)
 	}

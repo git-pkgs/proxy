@@ -898,15 +898,7 @@ func npmEntryIntegrity(entry []byte) string {
 	return sha1Checksum(shasum)
 }
 
-// npmVersionTarball returns versions[version].dist.tarball from a packument,
-// or "" if it has none. It reads that one value in place rather than decoding
-// every version, since it runs on each tarball the proxy has not cached yet.
-func npmVersionTarball(body []byte, version string) string {
-	entry, _ := jsonscan.Lookup(body, "versions", version)
-	return npmEntryTarball(entry)
-}
-
-// npmEntryTarball is npmVersionTarball for the version's entry.
+// npmEntryTarball reads dist.tarball from a version entry.
 func npmEntryTarball(entry []byte) string {
 	tarball, _, _ := jsonscan.LookupString(entry, "dist", "tarball")
 	return tarball

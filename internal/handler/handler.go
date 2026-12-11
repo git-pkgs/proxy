@@ -1883,7 +1883,7 @@ type metadataResult struct {
 	// without asking upstream.
 	fromCache bool
 	// entry is the cache row of the stored document, for a lookup that
-	// leaves the document in storage (see storedMetadataDocument). body is
+	// leaves the document in storage (see storedMetadata). body is
 	// nil then.
 	entry *database.MetadataCacheEntry
 }
@@ -2543,19 +2543,6 @@ func verifyDigest(expected string, body []byte) error {
 		return fmt.Errorf("%w: expected %s, got %s", ErrArtifactDigestMismatch, d, actual)
 	}
 	return nil
-}
-
-// coalescedFetchFromURL fetches an artifact the cache could not serve, sharing
-// the fetch with concurrent callers; see Proxy.fetchKey.
-func (p *Proxy) coalescedFetchFromURL(ctx context.Context, ecosystem, name, version, filename, pkgPURL, versionPURL, downloadURL string, headers http.Header, upstreamHash, declared string) (*CacheResult, error) {
-	key, recheck, commit := p.fetchKey(&preparedRequest{
-		ArtifactRequest: ArtifactRequest{
-			Ecosystem: ecosystem, Name: name, Version: version, Filename: filename, DownloadURL: downloadURL,
-			Headers: headers, upstreamHash: upstreamHash,
-		},
-		pkgPURL: pkgPURL, versionPURL: versionPURL, declared: declared,
-	})
-	return p.coalesceFetch(ctx, key, recheck, commit)
 }
 
 // cacheStoredCopy caches a copy of the object stored at source under a new

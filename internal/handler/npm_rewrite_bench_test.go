@@ -2,6 +2,7 @@ package handler
 
 import (
 	"testing"
+	"time"
 
 	"github.com/git-pkgs/proxy/internal/metadata/npm/npmbench"
 )
@@ -18,13 +19,27 @@ func BenchmarkNPMRewriteMetadata(b *testing.B) {
 	}
 }
 
-func BenchmarkNPMVersionTarball(b *testing.B) {
+func BenchmarkNPMCachedVersionData(b *testing.B) {
 	body := npmbench.Packument(5000)
+	u := newStreamUpstream(b, string(body))
+	p, _, _, _ := setupTestProxy(b)
+	p.CacheMetadata = true
+	p.MetadataTTL = time.Hour
+	h := NewNPMHandler(p, "http://proxy.example", u.URL)
+	registry, key := h.sourceFor("big")
+	url := registry + "/big"
+	if _, err := h.versionData(b.Context(), "big", url, key, "1.0.2500"); err != nil {
+		b.Fatal(err)
+	}
 	b.SetBytes(int64(len(body)))
 	b.ReportAllocs()
 	for b.Loop() {
-		if npmVersionTarball(body, "1.0.2500") == "" {
-			b.Fatal("tarball not found")
+		data, err := h.versionData(b.Context(), "big", url, key, "1.0.2500")
+		if err != nil {
+			b.Fatal(err)
+		}
+		if data.published == "" || npmEntryTarball(data.entry) != "https://registry.npmjs.org/big/-/big-1.0.2500.tgz" {
+			b.Fatal("missing tarball or publish time")
 		}
 	}
 }

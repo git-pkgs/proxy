@@ -406,14 +406,6 @@ const (
 	maxRepodataSize = 4 << 30
 )
 
-// filterRepodata copies repodata.json from r to w, leaving out entries in
-// packages and packages.conda that are still inside their cooldown. Kept
-// entries and every other member are written with their upstream bytes.
-func (h *CondaHandler) filterRepodata(r io.Reader, w io.Writer) error {
-	return h.filterRepodataWith(r, w, h.newRepodataFilter(time.Now()))
-}
-
-// filterRepodataWith is filterRepodata deciding by filter.
 func (h *CondaHandler) filterRepodataWith(r io.Reader, w io.Writer, filter *conda.Filter) error {
 	return filter.Copy(r, w)
 }

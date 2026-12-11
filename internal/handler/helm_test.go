@@ -14,6 +14,7 @@ import (
 
 	"github.com/git-pkgs/cooldown"
 	upstreamhttp "github.com/git-pkgs/proxy/internal/httpclient"
+	"github.com/git-pkgs/proxy/internal/metadata/helm"
 	"github.com/git-pkgs/registries/fetch"
 	"gopkg.in/yaml.v3"
 )
@@ -332,8 +333,8 @@ func TestHelmIndexEntriesRejectsIncompleteMapping(t *testing.T) {
 		}},
 	}
 
-	if _, err := helmIndexEntries(document); err == nil {
-		t.Fatal("helmIndexEntries() error = nil, want incomplete mapping error")
+	if _, err := helm.IndexEntries(document); err == nil {
+		t.Fatal("helm.IndexEntries() error = nil, want incomplete mapping error")
 	}
 }
 

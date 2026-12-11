@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/git-pkgs/cooldown"
+	hexmeta "github.com/git-pkgs/proxy/internal/metadata/hex"
 )
 
 // cooldownCountingUpstream serves fixed documents by path with ETags, answers a
@@ -350,7 +351,7 @@ func hexVersions(t *testing.T, body []byte) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	payload, err := extractProtobufBytes(signed, 1)
+	payload, err := hexmeta.Payload(signed)
 	if err != nil {
 		t.Fatal(err)
 	}

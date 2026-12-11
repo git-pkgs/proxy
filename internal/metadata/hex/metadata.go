@@ -131,21 +131,6 @@ func ReleaseVersions(payload []byte) ([]string, error) {
 	return versions, err
 }
 
-// FilterSigned leaves the releases whose versions withheld holds out of a
-// decompressed Signed message, and returns it gzipped. The payload has
-// changed, so the result carries no signature.
-func FilterSigned(signed []byte, withheld map[string]bool) ([]byte, error) {
-	payload, err := Payload(signed)
-	if err != nil {
-		return nil, err
-	}
-	filtered, err := FilterReleases(payload, withheld, nil)
-	if err != nil {
-		return nil, fmt.Errorf("filtering releases: %w", err)
-	}
-	return UnsignedPackage(filtered)
-}
-
 // UnsignedPackage wraps a Package payload in a Signed message without a
 // signature, gzipped as the registry serves it.
 func UnsignedPackage(payload []byte) ([]byte, error) {
