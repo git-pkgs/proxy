@@ -315,7 +315,7 @@ func VersionStream(packageName, specifier string, scan *Scan, r io.Reader, optio
 	if tag, ok := f.distTags[specifier].(string); ok {
 		target = tag
 	}
-	if options.DeniedVersions[target] {
+	if h.denied(target) {
 		return nil, ErrVersionDenied
 	}
 	if _, kept := f.versions[target]; !kept {

@@ -38,6 +38,9 @@ type Options struct {
 	Cooldown    CooldownPolicy
 	EvaluatedAt time.Time
 	// Denied reports whether the denylist names a version of a package.
+	// The simple API rewrites pass the project as a file's name spells it,
+	// or "" for the PEP 700 versions list, since a page lists one project's
+	// files; a caller that knows the page's project can ignore name.
 	Denied func(name, version string) bool
 	// Optional callbacks report changes synchronously. OnFiltered is called
 	// for each release the JSON API rewrite leaves out, OnWithheld for each
@@ -53,14 +56,26 @@ var (
 	simpleLinkTextRe = regexp.MustCompile(`>([^<]+)</a>`)
 )
 
+// simpleFilter returns whether a simple page leaves out the files of a
+// version: one in filteredVersions or one o.Denied names. It returns nil when
+// the page leaves out nothing.
+func simpleFilter(filteredVersions map[string]bool, o Options) func(name, version string) bool {
+	if len(filteredVersions) == 0 && o.Denied == nil {
+		return nil
+	}
+	filteredVersions = canonicalVersions(filteredVersions)
+	return func(name, version string) bool {
+		return version != "" && (filteredVersions[CanonicalVersion(version)] || o.denied(name, version))
+	}
+}
+
 // RewriteSimpleHTML rewrites package URLs in simple API HTML to point at the
-// proxy. Links for the versions in filteredVersions are removed entirely.
+// proxy. Links for the versions in filteredVersions and those o.Denied names
+// are removed entirely.
 func RewriteSimpleHTML(body []byte, filteredVersions map[string]bool, o Options) []byte {
-	if len(filteredVersions) > 0 {
-		filteredVersions = canonicalVersions(filteredVersions)
+	if filter := simpleFilter(filteredVersions, o); filter != nil {
 		withheld := func(label []byte) bool {
-			_, version := FilenameIdentity(strings.TrimSpace(string(label)))
-			return version != "" && filteredVersions[CanonicalVersion(version)]
+			return filter(FilenameIdentity(strings.TrimSpace(string(label))))
 		}
 		if hasWithheldLabel(body, withheld) {
 			body = simpleLinkRe.ReplaceAllFunc(body, func(match []byte) []byte {
@@ -138,13 +153,13 @@ func RewriteDownloadHrefs(body []byte, o Options) []byte {
 	return append(out, body[done:]...)
 }
 
-// FilterSimpleHTMLLinks removes the links to files of the given versions,
-// read from their hrefs rather than their display text. Tokenization handles
-// single quotes, entity escaping and nested link text without reserializing
-// the rest of the index.
-func FilterSimpleHTMLLinks(body []byte, versions map[string]bool) []byte {
-	versions = canonicalVersions(versions)
-	if len(versions) == 0 {
+// FilterSimpleHTMLLinks removes the links to files of the given versions and
+// of those o.Denied names, read from their hrefs rather than their display
+// text. Tokenization handles single quotes, entity escaping and nested link
+// text without reserializing the rest of the index.
+func FilterSimpleHTMLLinks(body []byte, versions map[string]bool, o Options) []byte {
+	filter := simpleFilter(versions, o)
+	if filter == nil {
 		return body
 	}
 	var result bytes.Buffer
@@ -159,7 +174,7 @@ func FilterSimpleHTMLLinks(body []byte, versions map[string]bool) []byte {
 		if tokenType == html.StartTagToken || tokenType == html.SelfClosingTagToken {
 			token := z.Token()
 			if token.Data == "a" {
-				skip = deniedSimpleLink(token, versions)
+				skip = deniedSimpleLink(token, filter)
 			}
 		} else if tokenType == html.EndTagToken && z.Token().Data == "a" {
 			if skip {
@@ -173,7 +188,7 @@ func FilterSimpleHTMLLinks(body []byte, versions map[string]bool) []byte {
 	}
 }
 
-func deniedSimpleLink(token html.Token, versions map[string]bool) bool {
+func deniedSimpleLink(token html.Token, filter func(name, version string) bool) bool {
 	for _, attr := range token.Attr {
 		if attr.Key != "href" {
 			continue
@@ -182,8 +197,7 @@ func deniedSimpleLink(token html.Token, versions map[string]bool) bool {
 		if err != nil {
 			continue
 		}
-		_, version := FilenameIdentity(path.Base(u.Path))
-		if versions[CanonicalVersion(version)] {
+		if filter(FilenameIdentity(path.Base(u.Path))) {
 			return true
 		}
 	}
@@ -191,7 +205,8 @@ func deniedSimpleLink(token html.Token, versions map[string]bool) bool {
 }
 
 // RewriteSimpleJSON rewrites a PEP 691 simple API document: file URLs point
-// at the proxy, and the files and versions of filteredVersions are left out.
+// at the proxy, and the files and versions of filteredVersions and those
+// o.Denied names are left out.
 func RewriteSimpleJSON(body []byte, filteredVersions map[string]bool, o Options) ([]byte, error) {
 	var metadata map[string]any
 	if err := json.Unmarshal(body, &metadata); err != nil {
@@ -202,7 +217,7 @@ func RewriteSimpleJSON(body []byte, filteredVersions map[string]bool, o Options)
 	if !ok {
 		return nil, errors.New("pypi simple json response has no files array")
 	}
-	filteredVersions = canonicalVersions(filteredVersions)
+	filter := simpleFilter(filteredVersions, o)
 
 	rewrittenFiles := make([]any, 0, len(files))
 	for _, file := range files {
@@ -212,11 +227,8 @@ func RewriteSimpleJSON(body []byte, filteredVersions map[string]bool, o Options)
 			continue
 		}
 
-		if filename, ok := entry["filename"].(string); ok {
-			_, version := FilenameIdentity(filename)
-			if version != "" && filteredVersions[CanonicalVersion(version)] {
-				continue
-			}
+		if filename, ok := entry["filename"].(string); ok && filter != nil && filter(FilenameIdentity(filename)) {
+			continue
 		}
 
 		rewriteURLEntry(entry, o)
@@ -227,10 +239,10 @@ func RewriteSimpleJSON(body []byte, filteredVersions map[string]bool, o Options)
 
 	// The versions list (PEP 700) loses the filtered versions too, whose
 	// files were all left out above.
-	if versions, ok := metadata["versions"].([]any); ok && len(filteredVersions) > 0 {
+	if versions, ok := metadata["versions"].([]any); ok && filter != nil {
 		keptVersions := make([]any, 0, len(versions))
 		for _, v := range versions {
-			if version, ok := v.(string); ok && filteredVersions[CanonicalVersion(version)] {
+			if version, ok := v.(string); ok && filter("", version) {
 				continue
 			}
 			keptVersions = append(keptVersions, v)

@@ -550,17 +550,21 @@ cooldown:
   # package_patterns:
   #   "pkg:npm/@example/*": "0"
 
-# Exact versions to deny, independently of cooldown and scanning.
+# Versions to deny, exact or by VERS range, independently of cooldown and scanning.
 # Metadata filtering: npm, PyPI and Cargo. Shared artifact downloads, including
 # cache hits, are blocked with 403; signed APT metadata is left unchanged.
 # Use versioned PURLs without qualifiers/subpaths. Send SIGHUP to reload.
-# An entry may give a reason, shown to clients in the 403.
+# An entry may give a reason, shown to clients in the 403. A package PURL with
+# a vers range denies every version in the range, later releases included.
 # denylist:
 #   packages:
 #     - "pkg:pypi/requests@2.31.0"
 #     - "pkg:cargo/some-crate@1.2.3"
 #     - purl: "pkg:npm/%40scope/example@4.5.6"
 #       reason: "GHSA-xxxx-xxxx-xxxx"
+#     - purl: "pkg:npm/compromised"
+#       vers: "vers:npm/>=1.2.0|<1.4.0"
+#       reason: "maintainer account compromised"
 
 # Pre-cache artifact scanning. When enabled, every artifact is staged into
 # storage and scanned by the configured scanners before it is committed to

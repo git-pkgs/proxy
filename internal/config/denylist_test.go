@@ -62,6 +62,35 @@ func TestDenylistConfigReasons(t *testing.T) {
 	}
 }
 
+// TestDenylistConfigRanges checks that an entry takes a VERS range of a
+// package's versions.
+func TestDenylistConfigRanges(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"yaml", `denylist:
+  packages:
+    - purl: "pkg:npm/example"
+      vers: "vers:npm/>=1.2.0|<1.4.0"
+      reason: "maintainer account compromised"
+`},
+		{"json", `{"denylist":{"packages":[{"purl":"pkg:npm/example","vers":"vers:npm/>=1.2.0|<1.4.0","reason":"maintainer account compromised"}]}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := loadDenylistConfig(t, tc.name, tc.body)
+			want := []DenylistEntry{{PURL: "pkg:npm/example", Vers: "vers:npm/>=1.2.0|<1.4.0", Reason: "maintainer account compromised"}}
+			if !slices.Equal(cfg.Denylist.Packages, want) {
+				t.Fatalf("denylist = %+v, want %+v", cfg.Denylist.Packages, want)
+			}
+			if err := cfg.Validate(); err != nil {
+				t.Fatal(err)
+			}
+			cfg.Denylist.Packages[0].Vers = "vers:pypi/>=1.2"
+			if err := cfg.Validate(); err == nil {
+				t.Fatal("range of another scheme accepted")
+			}
+		})
+	}
+}
+
 func TestDenylistConfigRefusesMultilineReason(t *testing.T) {
 	cfg := loadDenylistConfig(t, "yaml", "denylist:\n  packages:\n    - purl: 'pkg:npm/left-pad@1.3.0'\n      reason: |\n        first\n        second\n")
 	if err := cfg.Validate(); err == nil {

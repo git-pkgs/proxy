@@ -79,7 +79,7 @@ func TestNPMRewriteMetadataNoVersions(t *testing.T) {
 		t.Errorf("rewrite = %s, %v; want input unchanged", out, err)
 	}
 
-	options.DeniedVersions = map[string]bool{"1.0.0": true}
+	options.Denied = deny("1.0.0")
 	if _, _, err := Rewrite("demo", []byte(input), options); err == nil {
 		t.Error("expected an error when a denylisted package has no versions object")
 	}
@@ -94,7 +94,7 @@ func TestNPMRewriteMetadataCooldownAndDenylist(t *testing.T) {
 
 	options := Options{ProxyURL: "http://proxy", EvaluatedAt: time.Date(2026, 10, 18, 12, 0, 0, 0, time.UTC)}
 	options.Cooldown = &cooldown.Config{Default: "3d"}
-	options.DeniedVersions = map[string]bool{"2.0.0": true}
+	options.Denied = deny("2.0.0")
 
 	version := func(v string) string {
 		return fmt.Sprintf(`%q:{"version":%q,"dist":{"tarball":"https://registry.npmjs.org/demo/-/demo-%s.tgz"}}`, v, v, v)
@@ -141,7 +141,7 @@ func TestNPMRewriteMetadataCooldownAndDenylist(t *testing.T) {
 // cannot smuggle an unfiltered copy of the versions past the filters.
 func TestNPMRewriteMetadataDuplicateKeys(t *testing.T) {
 	options := Options{ProxyURL: "http://proxy", EvaluatedAt: time.Date(2026, 10, 18, 12, 0, 0, 0, time.UTC)}
-	options.DeniedVersions = map[string]bool{"2.0.0": true}
+	options.Denied = deny("2.0.0")
 	input := `{"versions":{"2.0.0":{"dist":{"tarball":"https://registry.npmjs.org/demo/-/demo-2.0.0.tgz"}}},` +
 		`"versions":{"1.0.0":{"dist":{"tarball":"https://registry.npmjs.org/demo/-/demo-1.0.0.tgz"}},"2.0.0":{"dist":{"tarball":"https://registry.npmjs.org/demo/-/demo-2.0.0.tgz"}}}}`
 	out, _, err := Rewrite("demo", []byte(input), options)
@@ -347,10 +347,7 @@ func TestNPMRewriteCooldownRetargetsLatest(t *testing.T) {
 			`"time":{` + strings.Join(times, ",") + `}}`
 		opts := options
 		if len(c.denied) > 0 {
-			opts.DeniedVersions = map[string]bool{}
-			for _, version := range c.denied {
-				opts.DeniedVersions[version] = true
-			}
+			opts.Denied = deny(c.denied...)
 		}
 		rewrite := map[string]func() ([]byte, []string, error){
 			"memory": func() ([]byte, []string, error) { return Rewrite("demo", []byte(input), opts) },
@@ -374,4 +371,9 @@ func TestNPMRewriteCooldownRetargetsLatest(t *testing.T) {
 			})
 		}
 	}
+}
+
+// deny returns a Denied callback naming versions.
+func deny(versions ...string) func(string) bool {
+	return func(version string) bool { return slices.Contains(versions, version) }
 }

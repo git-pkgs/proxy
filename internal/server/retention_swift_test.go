@@ -272,6 +272,7 @@ func TestResolveDenylistSources(t *testing.T) {
 		{PURL: "pkg:npm/left-pad@1.3.0"},
 		{PURL: "pkg:swift/github.com/apple/swift-nio@2.62.0", Reason: "GHSA-0000-0000-0000"},
 		{PURL: "pkg:swift/apple/swift-log@1.5.4"},
+		{PURL: "pkg:swift/github.com/apple/swift-nio", Vers: "vers:swift/>=3.0.0"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -280,6 +281,7 @@ func TestResolveDenylistSources(t *testing.T) {
 		{PURL: "pkg:npm/left-pad@1.3.0"},
 		{PURL: "pkg:swift/apple/swift-nio@2.62.0", Reason: "GHSA-0000-0000-0000"},
 		{PURL: "pkg:swift/apple/swift-log@1.5.4"},
+		{PURL: "pkg:swift/apple/swift-nio", Vers: "vers:swift/>=3.0.0"},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("resolved %v, want %v", got, want)
@@ -293,6 +295,9 @@ func TestResolveDenylistSources(t *testing.T) {
 	}
 	if !policy.Denied("pkg:generic/swift-registry/apple.swift-nio@2.62.0") {
 		t.Error("the resolved entry doesn't deny the stored archive")
+	}
+	if !policy.Denied("pkg:generic/swift-registry/apple.swift-nio@3.1.0") {
+		t.Error("the resolved range doesn't deny the stored archive")
 	}
 
 	for _, entry := range []string{"pkg:swift/github.com/unknown/repo@1.0.0"} {

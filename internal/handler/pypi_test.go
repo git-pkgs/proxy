@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/git-pkgs/cooldown"
+	"github.com/git-pkgs/proxy/internal/denylist"
 	"github.com/git-pkgs/registries/fetch"
 )
 
@@ -307,7 +308,7 @@ func TestPyPISimpleJSONFiltersVersions(t *testing.T) {
 		`{"filename":"ruff-2.0.0.tar.gz","url":"https://files.pythonhosted.org/packages/cd/ruff-2.0.0.tar.gz"},` +
 		`{"filename":"ruff-2.0.0-py3-none-any.whl","url":"https://files.pythonhosted.org/packages/ef/ruff-2.0.0-py3-none-any.whl"}` +
 		`]}`
-	out, err := h.rewriteSimpleJSON([]byte(body), map[string]bool{"2.0.0": true, "3.0.0": true})
+	out, err := h.rewriteSimpleJSON("ruff", []byte(body), map[string]bool{"2.0.0": true, "3.0.0": true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -782,5 +783,81 @@ func BenchmarkReplacingReaderRootIndex(b *testing.B) {
 	b.SetBytes(int64(len(in)))
 	for b.Loop() {
 		_, _ = io.Copy(io.Discard, &replacingReader{src: io.NopCloser(strings.NewReader(in)), replacements: reps})
+	}
+}
+
+// TestPyPISimpleETagFollowsDenylistReload checks that, with cooldown on and
+// no rewrite cache, a simple page's ETag changes when a denylist reload
+// changes the page, so a client revalidating with the old ETag gets the new
+// page rather than a 304.
+func TestPyPISimpleETagFollowsDenylistReload(t *testing.T) {
+	old := time.Now().Add(-30 * 24 * time.Hour).Format(time.RFC3339)
+	h, proxy := setupPyPIHandler(t, func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/simple/ruff/":
+			body := `{"meta":{"api-version":"1.4"},"name":"ruff","files":[` +
+				`{"filename":"ruff-1.0.0.tar.gz","url":"https://files.pythonhosted.org/packages/ab/ruff-1.0.0.tar.gz","upload-time":"` + old + `"},` +
+				`{"filename":"ruff-2.0.0.tar.gz","url":"https://files.pythonhosted.org/packages/cd/ruff-2.0.0.tar.gz","upload-time":"` + old + `"}` +
+				`]}`
+			return pypiHTTPResponse(r, pypiSimpleJSON, body), nil
+		case "/pypi/ruff/json":
+			body := `{"releases":{` +
+				`"1.0.0":[{"upload_time_iso_8601":"` + old + `"}],` +
+				`"2.0.0":[{"upload_time_iso_8601":"` + old + `"}]` +
+				`}}`
+			return pypiHTTPResponse(r, "application/json", body), nil
+		default:
+			t.Fatalf("unexpected upstream path: %s", r.URL.Path)
+			return nil, nil
+		}
+	})
+	proxy.Cooldown = &cooldown.Config{Default: "7d"}
+	proxy.SetMetadataRewriteCacheSize(0)
+	proxy.Denylist = new(denylist.Policy)
+	routes := h.Routes()
+
+	get := func(ifNoneMatch string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/simple/ruff/", nil)
+		req.Header.Set("Accept", uvPyPIAccept)
+		if ifNoneMatch != "" {
+			req.Header.Set("If-None-Match", ifNoneMatch)
+		}
+		w := httptest.NewRecorder()
+		routes.ServeHTTP(w, req)
+		return w
+	}
+	deny := func(entries ...denylist.Entry) {
+		t.Helper()
+		policy, err := denylist.New(entries)
+		if err != nil {
+			t.Fatal(err)
+		}
+		proxy.Denylist.Replace(policy)
+	}
+
+	before := get("")
+	if before.Code != http.StatusOK || !strings.Contains(before.Body.String(), "ruff-2.0.0.tar.gz") {
+		t.Fatalf("before denying: status %d: %s", before.Code, before.Body.String())
+	}
+	etag := before.Header().Get("ETag")
+	if etag == "" {
+		t.Fatal("no ETag before denying")
+	}
+
+	deny(denylist.Entry{PURL: "pkg:pypi/ruff", Vers: "vers:pypi/>=2.0"})
+	denied := get(etag)
+	if denied.Code != http.StatusOK || strings.Contains(denied.Body.String(), "ruff-2.0.0.tar.gz") {
+		t.Fatalf("after denying 2.0.0 with the old ETag: status %d: %s", denied.Code, denied.Body.String())
+	}
+	deniedETag := denied.Header().Get("ETag")
+	if deniedETag == etag {
+		t.Fatalf("ETag %s unchanged though the denylist changed the page", etag)
+	}
+
+	proxy.Denylist.Replace(nil)
+	after := get(deniedETag)
+	if after.Code != http.StatusOK || !strings.Contains(after.Body.String(), "ruff-2.0.0.tar.gz") {
+		t.Fatalf("after clearing the denylist with the denied ETag: status %d: %s", after.Code, after.Body.String())
 	}
 }

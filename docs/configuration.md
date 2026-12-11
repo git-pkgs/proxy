@@ -1523,7 +1523,7 @@ Hex cooldown requires `HEX_UNSAFE_REGISTRY=1` because filtering releases re-enco
 
 ## Version denylist
 
-Block exact package versions independently of cooldown and artifact scanning:
+Block package versions, exact or by range, independently of cooldown and artifact scanning:
 
 ```yaml
 denylist:
@@ -1535,7 +1535,7 @@ denylist:
 
 Entries must be versioned PURLs without subpaths or qualifiers (except a conda
 `channel`, below). Package names are canonicalized (including npm scopes);
-versions match exactly, not by range or glob. Invalid entries prevent startup,
+versions match exactly, not by glob; [ranges](#version-ranges) are entries of their own. Invalid entries prevent startup,
 and so do entries that could never match: one whose type the proxy doesn't
 check, such as `pkg:rubygems/...` for `pkg:gem/...` or `pkg:crates/...` for
 `pkg:cargo/...`, and a Go version without its `v`. The types are `alpm`, `apk`,
@@ -1650,6 +1650,45 @@ regenerating their checksums and signatures. Pass-through resources without a
 resolved package/version identity are not covered. This is an explicit operator
 policy, not automatic CVE detection or cache re-scanning. Exact pins or dependency
 constraints may still make an install fail when no allowed version can satisfy it.
+
+### Version ranges
+
+To block every release in a range, such as all versions published from a
+compromised maintainer account, give the package PURL without a version and a
+[VERS](https://github.com/package-url/purl-spec/blob/main/VERSION-RANGE-SPEC.rst) range under `vers`. Versions
+published after the list was written are covered too, and versions in the
+range are left out of version lists, as exact entries are:
+
+```yaml
+denylist:
+  packages:
+    - purl: "pkg:npm/example"
+      vers: "vers:npm/>=1.2.0|<1.4.0"
+      reason: "maintainer account compromised"
+    - purl: "pkg:pypi/example"
+      vers: "vers:pypi/*"    # every version
+```
+
+The range's scheme must be the PURL's type (`vers:npm/...` for `pkg:npm/...`),
+and versions are compared by that ecosystem's rules. A range without bounds,
+such as `vers:oci/*`, blocks every version, including ones the scheme can't
+parse, such as the tag `latest` or a digest. A version the scheme can't parse
+is never in a range with bounds, which it can't be ordered against.
+
+npm, Cargo and PyPI ranges include prereleases by version order, unlike a
+dependency range or version specifier: `vers:npm/>=1.2.0|<1.4.0` also blocks
+`1.3.0-beta.1`, `vers:npm/*` blocks every version, and `vers:pypi/>=1.0|<2.0`
+also blocks `2.0rc1` and `2.0.dev1`. Go bounds are written with the `v`, as
+in `vers:golang/>=v1.2.0|<v1.4.0`. Debian and RPM ranges can't name an epoch,
+since download filenames leave it out; versions are compared without theirs.
+A RubyGems range compares a platform gem by its version, without the platform,
+and a CRAN range compares a binary by its release version, without the
+platform and R version it is cached under.
+Names are compared as for exact entries, above.
+
+When several entries match a version, the 403 shows the first reason they
+give: an exact entry's before a range's, and ranges in list order. An entry
+without a reason doesn't hide the reason another gives.
 
 ### APT version pinning
 

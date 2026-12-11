@@ -1,10 +1,12 @@
-// Package denylist implements an exact-version package policy.
+// Package denylist implements a package version policy: exact versions, and
+// VERS ranges of a package's versions.
 package denylist
 
 import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -16,6 +18,7 @@ import (
 	"github.com/git-pkgs/proxy/internal/metadata/pypi"
 	"github.com/git-pkgs/proxy/internal/packageurl"
 	"github.com/git-pkgs/purl"
+	"github.com/git-pkgs/vers"
 )
 
 // Policy is safe for concurrent use. A nil policy allows every version.
@@ -39,6 +42,9 @@ type rules struct {
 	// packages maps a package key to its denied versions and the reason
 	// each was denied, "" where the entry gives none.
 	packages map[string]map[string]string
+	// ranges maps a package key to its denied ranges, in the order the
+	// entries give them.
+	ranges map[string][]versionRange
 	// fingerprint identifies the entries; see Policy.Fingerprint.
 	fingerprint string
 }
@@ -100,7 +106,7 @@ func (p *Policy) Snapshot() Snapshot {
 // Empty reports whether the policy denies nothing.
 func (p *Policy) Empty() bool {
 	r := p.load()
-	return r == nil || len(r.packages) == 0
+	return r == nil || (len(r.packages) == 0 && len(r.ranges) == 0)
 }
 
 // Fingerprint identifies the policy's entries: two policies have the same
@@ -115,10 +121,60 @@ func (p *Policy) Fingerprint() string {
 }
 
 // Entry is a denied version and, optionally, why it is denied, such as an
-// advisory ID or a link, which the proxy shows clients it refuses.
+// advisory ID or a link, which the proxy shows clients it refuses. An entry
+// with a Vers range denies every version of its package PURL in the range,
+// including versions published after the entry was written.
 type Entry struct {
 	PURL   string
+	Vers   string
 	Reason string
+}
+
+// versionRange is a denied range of a package's versions.
+type versionRange struct {
+	versions *vers.Range
+	order    int // the entry's position in the list
+	// raw is the range as the entry gives it, for the fingerprint.
+	raw string
+	// scheme is the scheme the range was written under, which a version
+	// must be valid in to be compared.
+	scheme string
+	reason string
+	// exclusions, for a PyPI range with exclusions, is every version but
+	// those, for containsInPEP440Order.
+	exclusions *vers.Range
+	// all is set for a range without bounds or exclusions, such as
+	// vers:oci/*, which contains every version string.
+	all bool
+}
+
+// contains reports whether version is in the range. A range without bounds
+// contains every version, such as an OCI tag or digest; a bounded range
+// contains no version the scheme can't parse, which can't be ordered
+// against its bounds.
+func (r versionRange) contains(version string) bool {
+	if r.all {
+		return true
+	}
+	if !vers.ValidWithScheme(version, r.scheme) {
+		return false
+	}
+	return r.versions.Contains(version) || (r.scheme == "pypi" && r.containsInPEP440Order(version))
+}
+
+// containsInPEP440Order reports whether version is in the range by plain
+// PEP 440 order. A PyPI range follows the rules for version specifiers, in
+// which <2.0 leaves out 2.0rc1 and 2.0.dev1, although they come before 2.0.
+// That suits picking a version to install but would let them through a
+// denied >=1.0|<2.0, so they are compared by order, as npm and Cargo ranges
+// are. Exclusions still apply as the specifier rules match them.
+func (r versionRange) containsInPEP440Order(version string) bool {
+	for _, interval := range r.versions.Intervals {
+		if interval.ContainsWithScheme(version, "pypi") {
+			return r.exclusions == nil || r.exclusions.Contains(version)
+		}
+	}
+	return false
 }
 
 // handlerTypes are the PURL types handlers and the mirror check against the
@@ -147,17 +203,17 @@ func unmatchable(pkg *purl.PURL) string {
 		slices.Sort(types)
 		return fmt.Sprintf("the proxy checks no packages of type %q; the types are %s", pkg.Type, strings.Join(types, ", "))
 	}
-	if pkg.Type == "golang" && !strings.HasPrefix(pkg.Version, "v") {
+	if pkg.Type == "golang" && pkg.Version != "" && !strings.HasPrefix(pkg.Version, "v") {
 		return fmt.Sprintf("Go versions start with \"v\", as in v%s", pkg.Version)
 	}
 	return ""
 }
 
-// New validates and canonicalizes versioned PURLs. Qualifiers and subpaths are
-// rejected because the proxy cannot reliably distinguish them at every endpoint,
-// except a conda channel, which download URLs always name. An entry no
-// handler's PURL can equal is rejected too, rather than accepted and never
-// matched.
+// New validates and canonicalizes versioned PURLs and ranges. Qualifiers and
+// subpaths are rejected because the proxy cannot reliably distinguish them at
+// every endpoint, except a conda channel, which download URLs always name. An
+// entry no handler's PURL can equal is rejected too, rather than accepted and
+// never matched.
 //
 // A reason must be a single line: it ends up in error responses and logs.
 // When entries for the same version give different reasons, the first
@@ -167,7 +223,8 @@ func New(entries []Entry) (*Policy, error) {
 		return nil, nil
 	}
 	denied := make(map[string]map[string]string)
-	for _, entry := range entries {
+	ranges := make(map[string][]versionRange)
+	for i, entry := range entries {
 		value := entry.PURL
 		reason := strings.TrimSpace(entry.Reason)
 		if strings.ContainsFunc(reason, unicode.IsControl) {
@@ -177,6 +234,12 @@ func New(entries []Entry) (*Policy, error) {
 		if err != nil {
 			return nil, fmt.Errorf("invalid denylist package %q: %w", value, err)
 		}
+		if entry.Vers != "" {
+			if err := addRange(ranges, pkg, entry.Vers, reason, i); err != nil {
+				return nil, fmt.Errorf("invalid denylist range %q for %q: %w", entry.Vers, value, err)
+			}
+			continue
+		}
 		if pkg.Version == "" || !allowedQualifiers(pkg) || pkg.Subpath != "" ||
 			strings.ContainsAny(pkg.Namespace+pkg.Name+pkg.Version, "*?[]<>=| \t\r\n") {
 			return nil, fmt.Errorf("invalid denylist package %q: expected an exact versioned PURL without qualifiers or subpath", value)
@@ -185,10 +248,7 @@ func New(entries []Entry) (*Policy, error) {
 			return nil, fmt.Errorf("invalid denylist package %q: %s", value, reason)
 		}
 		id := identify(pkg)
-		key := id.key
-		if id.channel != "" {
-			key = id.channelKey()
-		}
+		key := id.policyKey()
 		add(denied, key, id.version, reason)
 		// Debian and RPM filenames leave the epoch out, so an entry with
 		// one also matches the version without it.
@@ -199,7 +259,7 @@ func New(entries []Entry) (*Policy, error) {
 		}
 	}
 	p := &Policy{}
-	p.state.Store(&state{rules: &rules{packages: denied, fingerprint: fingerprint(denied)}})
+	p.state.Store(&state{rules: &rules{packages: denied, ranges: ranges, fingerprint: fingerprint(denied, ranges)}})
 	return p, nil
 }
 
@@ -212,25 +272,107 @@ func add(denied map[string]map[string]string, key, version, reason string) {
 	}
 }
 
-// fingerprint hashes packages in sorted order, each field length-prefixed,
-// so the same entries always give the same fingerprint and different ones
-// never hash the same bytes. Reasons are left out: they don't change which
-// versions filtered output keeps.
-func fingerprint(packages map[string]map[string]string) string {
+// addRange adds a VERS range of the versions of pkg, a package PURL.
+func addRange(ranges map[string][]versionRange, pkg *purl.PURL, versRange, reason string, order int) error {
+	if pkg.Version != "" {
+		return errors.New("a range entry's PURL names the package without a version")
+	}
+	if !allowedQualifiers(pkg) || pkg.Subpath != "" ||
+		strings.ContainsAny(pkg.Namespace+pkg.Name, "*?[]<>=| \t\r\n") {
+		return errors.New("expected a package PURL without qualifiers or subpath")
+	}
+	if reason := unmatchable(pkg); reason != "" {
+		return errors.New(reason)
+	}
+	r, err := vers.Parse(versRange)
+	if err != nil {
+		return err
+	}
+	id := identify(pkg)
+	if r.Scheme != id.typ {
+		return fmt.Errorf("the range's scheme is %q, but a %s package's versions are compared as vers:%s", r.Scheme, id.typ, id.typ)
+	}
+	for _, bound := range rangeBounds(r) {
+		// The parser takes any string as a bound, so a typo would
+		// silently make a range that denies something else.
+		if !vers.ValidWithScheme(bound, r.Scheme) {
+			return fmt.Errorf("%q is not a valid %s version", bound, r.Scheme)
+		}
+		if epochVersions[id.typ] && strings.Contains(bound, ":") {
+			return errors.New("download filenames leave the epoch out, so a range can't name one")
+		}
+		// The proxy checks Go versions as the module proxy spells them,
+		// with the "v", and a bound without it doesn't order with them.
+		if id.typ == "golang" && !strings.HasPrefix(bound, "v") {
+			return fmt.Errorf("%q is not a Go version; Go versions start with \"v\", as in v%s", bound, bound)
+		}
+	}
+	entry := versionRange{order: order, raw: versRange, scheme: r.Scheme, reason: reason, all: r.IsUnbounded()}
+	if r.Scheme == "pypi" && len(r.Exclusions) > 0 {
+		entry.exclusions = &vers.Range{Intervals: []vers.Interval{vers.UnboundedInterval()}, Exclusions: r.Exclusions, Scheme: r.Scheme}
+	}
+	if r.Scheme == "npm" || r.Scheme == "cargo" {
+		// npm and Cargo leave prereleases out of a range unless a bound
+		// is a prerelease of the same version, which suits picking a
+		// version to install but would let 1.3.0-beta.1 through a
+		// denied >=1.2.0|<1.4.0. Plain SemVer ordering includes them.
+		r.Scheme = "semver"
+	}
+	entry.versions = r
+	key := id.policyKey()
+	ranges[key] = append(ranges[key], entry)
+	return nil
+}
+
+// epochVersions are the types whose versions can carry an epoch
+// ("1:2.0-1") that their download filenames leave out.
+var epochVersions = map[string]bool{"deb": true, "rpm": true}
+
+// rangeBounds returns the versions a range names: its intervals' bounds and
+// the versions it excludes.
+func rangeBounds(r *vers.Range) []string {
+	bounds := slices.Clone(r.Exclusions)
+	for _, interval := range r.Intervals {
+		for _, bound := range []string{interval.Min, interval.Max} {
+			if bound != "" {
+				bounds = append(bounds, bound)
+			}
+		}
+	}
+	return bounds
+}
+
+// fingerprint hashes packages in sorted order, then ranges in sorted order of
+// their keys and each key's in list order, each field length-prefixed, so the
+// same entries always give the same fingerprint and different ones never hash
+// the same bytes. Reasons are left out: they don't change which versions
+// filtered output keeps.
+func fingerprint(packages map[string]map[string]string, ranges map[string][]versionRange) string {
 	h := sha256.New()
 	var length []byte
-	write := func(field string) {
-		length = binary.AppendUvarint(length[:0], uint64(len(field)))
+	count := func(n int) {
+		length = binary.AppendUvarint(length[:0], uint64(n))
 		_, _ = h.Write(length)
+	}
+	write := func(field string) {
+		count(len(field))
 		_, _ = io.WriteString(h, field)
 	}
+	count(len(packages))
 	for _, key := range slices.Sorted(maps.Keys(packages)) {
 		write(key)
 		versions := slices.Sorted(maps.Keys(packages[key]))
-		length = binary.AppendUvarint(length[:0], uint64(len(versions)))
-		_, _ = h.Write(length)
+		count(len(versions))
 		for _, version := range versions {
 			write(version)
+		}
+	}
+	count(len(ranges))
+	for _, key := range slices.Sorted(maps.Keys(ranges)) {
+		write(key)
+		count(len(ranges[key]))
+		for _, r := range ranges[key] {
+			write(r.raw)
 		}
 	}
 	return hex.EncodeToString(h.Sum(nil))
@@ -252,14 +394,15 @@ func (p *Policy) Denied(value string) bool {
 }
 
 // Reason reports whether a versioned PURL is denied and the first reason
-// the entries that match it give, "" when none gives one.
+// the entries that match it give, "" when none gives one. Exact entries are
+// checked before ranges.
 func (p *Policy) Reason(value string) (string, bool) {
 	r := p.load()
-	if r == nil || len(r.packages) == 0 {
+	if r == nil || (len(r.packages) == 0 && len(r.ranges) == 0) {
 		return "", false
 	}
 	pkg, err := purl.Parse(value)
-	if err != nil {
+	if err != nil || pkg.Version == "" {
 		return "", false
 	}
 	id := identify(pkg)
@@ -289,39 +432,96 @@ func (p *Policy) Reason(value string) (string, bool) {
 			}
 		}
 	}
-	return "", denied
+	reason, inRange := r.rangeReason(id)
+	return reason, denied || inRange
 }
 
-// Versions returns a caller-owned set of denied versions for a package PURL,
-// PyPI's in pypi.CanonicalVersion's form.
-func (p *Policy) Versions(packagePURL string) map[string]bool {
+// rangeReason is Reason for the ranges, which are checked after the exact
+// versions: whether a range contains the version, and the reason the first
+// matching range in the list gives.
+func (r *rules) rangeReason(id identity) (string, bool) {
+	if len(r.ranges) == 0 {
+		return "", false
+	}
+	version := id.version
+	switch {
+	case epochVersions[id.typ]:
+		// Ranges name no epoch; see addRange.
+		if _, withoutEpoch, ok := strings.Cut(version, ":"); ok {
+			version = withoutEpoch
+		}
+	case id.typ == "gem":
+		// RubyGems would compare a platform gem's version as a
+		// prerelease, so 1.3.0-x86_64-linux would fall in <1.3.0.
+		if base, _, ok := strings.Cut(version, "-"); ok && base != "" {
+			version = base
+		}
+	case id.typ == "cran":
+		// CRAN binaries are cached under the version qualified by
+		// platform and R version (1.2.3_windows_4.3), which a range
+		// would compare as another version. CRAN versions have no "_".
+		if base, _, ok := strings.Cut(version, "_"); ok && base != "" {
+			version = base
+		}
+	}
+	keys := []string{id.key}
+	if id.channel != "" {
+		keys = append(keys, id.channelKey())
+	}
+	// The first matching entry in the list that gives a reason gives it,
+	// whether it names a channel or not. Each key's ranges are in list
+	// order.
+	var match *versionRange
+	var inRange bool
+	for _, key := range keys {
+		for i, vr := range r.ranges[key] {
+			if match != nil && vr.order > match.order {
+				break
+			}
+			if !vr.contains(version) {
+				continue
+			}
+			inRange = true
+			if vr.reason != "" {
+				match = &r.ranges[key][i]
+				break
+			}
+		}
+	}
+	if match == nil {
+		return "", inRange
+	}
+	return match.reason, true
+}
+
+// Covers reports whether any entry, an exact version or a range, names a
+// version of the package PURL, so that its metadata must be filtered.
+func (p *Policy) Covers(packagePURL string) bool {
 	r := p.load()
-	if r == nil || len(r.packages) == 0 {
-		return nil
+	if r == nil {
+		return false
 	}
 	pkg, err := purl.Parse(packagePURL)
 	if err != nil {
-		return nil
+		return false
 	}
 	id := identify(pkg)
-	result := make(map[string]bool)
-	for version := range r.packages[id.key] {
-		result[version] = true
-	}
+	keys := []string{id.key}
 	if id.channel != "" {
-		for version := range r.packages[id.channelKey()] {
-			result[version] = true
+		keys = append(keys, id.channelKey())
+	}
+	for _, key := range keys {
+		if len(r.packages[key]) != 0 || len(r.ranges[key]) != 0 {
+			return true
 		}
 	}
-	if len(result) == 0 {
-		return nil
-	}
-	return result
+	return false
 }
 
 // identity is the form a PURL is compared in: the same for denylist entries
 // and for the PURLs handlers build, however each spells the package.
 type identity struct {
+	typ     string // PURL type, swift for a generic swift-registry PURL
 	key     string // versionless PURL without channel
 	channel string // conda channel, if any
 	version string
@@ -329,6 +529,15 @@ type identity struct {
 
 func (id identity) channelKey() string {
 	return id.key + "?channel=" + id.channel
+}
+
+// policyKey is the key an entry is stored under: with its channel, if it
+// names one.
+func (id identity) policyKey() string {
+	if id.channel != "" {
+		return id.channelKey()
+	}
+	return id.key
 }
 
 // genericSwiftRegistry returns the scope and name of a Swift registry archive,
@@ -365,5 +574,5 @@ func identify(pkg *purl.PURL) identity {
 	if c.Type == "pypi" {
 		version = pypi.CanonicalVersion(version)
 	}
-	return identity{key: packageurl.PolicyPackageKey(key), channel: channel, version: version}
+	return identity{typ: c.Type, key: packageurl.PolicyPackageKey(key), channel: channel, version: version}
 }
