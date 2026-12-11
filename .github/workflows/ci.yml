@@ -163,3 +163,185 @@ jobs:
             --set serviceMonitor.interval=30s \
             --set 'serviceMonitor.labels.release=prometheus' \
             >/dev/null
+          helm template proxy deploy/charts/proxy \
+            --set replicaCount=3 \
+            --set config.data.database.driver=postgres \
+            --set deploymentStrategy.type=RollingUpdate \
+            --set persistence.enabled=false \
+            --set persistence.emptyDirSizeLimit=1Gi \
+            --set podDisruptionBudget.enabled=true \
+            --set serviceAccount.create=true \
+            --set-string 'serviceAccount.annotations.eks\.amazonaws\.com/role-arn=arn:aws:iam::123456789012:role/proxy' \
+            --set httpRoute.enabled=true \
+            --set 'httpRoute.parentRefs[0].name=public' \
+            --set 'httpRoute.hostnames[0]=proxy.example.com' \
+            --set httpRoute.timeouts.request=600s \
+            --set service.type=LoadBalancer \
+            --set 'service.loadBalancerSourceRanges[0]=10.0.0.0/8' \
+            --set priorityClassName=high \
+            --set revisionHistoryLimit=3 \
+            --set 'extraContainers[0].name=sidecar' \
+            --set 'extraContainers[0].image=busybox:1.37' \
+            --set networkPolicy.enabled=true \
+            --set 'networkPolicy.from[0].namespaceSelector.matchLabels.kubernetes\.io/metadata\.name=ingress-nginx' \
+            --set 'networkPolicy.egress[0].ports[0].protocol=UDP' \
+            --set 'networkPolicy.egress[0].ports[0].port=53' \
+            --set-string 'config.data.upstream.auth.npm\.pkg\.github\.com.token=${GITHUB_TOKEN}' \
+            >build-chart-full.yaml
+          grep -F 'kind: PodDisruptionBudget' build-chart-full.yaml >/dev/null
+          grep -F 'kind: HTTPRoute' build-chart-full.yaml >/dev/null
+          grep -F 'serviceAccountName: "proxy"' build-chart-full.yaml >/dev/null
+          grep -F 'kind: NetworkPolicy' build-chart-full.yaml >/dev/null
+
+      - name: Check the values the chart derives and refuses
+        run: |
+          set -euo pipefail
+          fails() {
+            if "$@" >/dev/null 2>&1; then
+              echo "expected to fail: $*" >&2
+              return 1
+            fi
+          }
+          # The container port follows the listen address.
+          helm template proxy deploy/charts/proxy --set-string config.data.listen=:9090 |
+            grep -F 'containerPort: 9090' >/dev/null
+          # Replicas can't share SQLite, unless something else sets the database.
+          fails helm template proxy deploy/charts/proxy --set replicaCount=2
+          helm template proxy deploy/charts/proxy --set replicaCount=2 \
+            --set 'extraEnv[0].name=PROXY_DATABASE_DRIVER' \
+            --set 'extraEnv[0].value=postgres' >/dev/null
+          # A budget for one replica would block node drains.
+          if helm template proxy deploy/charts/proxy --set podDisruptionBudget.enabled=true |
+            grep -F 'kind: PodDisruptionBudget' >/dev/null; then
+            echo "a PodDisruptionBudget was rendered for one replica" >&2
+            exit 1
+          fi
+          # Secrets stay out of the ConfigMap unless allowed.
+          fails helm template proxy deploy/charts/proxy \
+            --set 'config.data.upstream.auth.npm.token=plain'
+          fails helm template proxy deploy/charts/proxy \
+            --set-string 'config.data.database.url=postgres://proxy:secret@db/proxy'
+          fails helm template proxy deploy/charts/proxy \
+            --set-string 'config.data.database.url=postgres://proxy@db/proxy?password=secret'
+          fails helm template proxy deploy/charts/proxy \
+            --set-string 'config.data.database.url=host=db user=proxy password=secret'
+          helm template proxy deploy/charts/proxy \
+            --set-string 'config.data.database.url=host=db user=proxy dbname=proxy' >/dev/null
+          helm template proxy deploy/charts/proxy \
+            --set-string 'config.data.database.url=postgres://proxy@db/proxy?sslmode=require' >/dev/null
+          helm template proxy deploy/charts/proxy \
+            --set 'config.data.upstream.auth.npm.token=plain' \
+            --set config.allowSecretsInConfigMap=true >/dev/null
+          # A NetworkPolicy without peers would shut everyone out.
+          fails helm template proxy deploy/charts/proxy --set networkPolicy.enabled=true
+          # The schema rejects a misspelled key.
+          fails helm template proxy deploy/charts/proxy --set persistance.enabled=false
+          fails helm template proxy deploy/charts/proxy --set httpRoute.enabled=true
+          fails helm template proxy deploy/charts/proxy \
+            --set httpRoute.enabled=true \
+            --set 'httpRoute.parentRefs[0].name=public' \
+            --set ingress.enabled=true \
+            --set 'ingress.hosts[0].host=proxy.example.com' \
+            --set 'ingress.hosts[0].paths[0].path=/' \
+            --set 'ingress.hosts[0].paths[0].pathType=Prefix'
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      # HTTPRoute and ServiceMonitor are CRDs without a schema here, so they
+      # are skipped.
+      - name: Validate manifests against the Kubernetes schemas
+        run: |
+          set -euo pipefail
+          go install github.com/yannh/kubeconform/cmd/kubeconform@v0.7.0
+          kubeconform="$(go env GOPATH)/bin/kubeconform"
+          helm template proxy deploy/charts/proxy |
+            "$kubeconform" -strict -summary -ignore-missing-schemas
+          "$kubeconform" -strict -summary -ignore-missing-schemas build-chart-full.yaml
+
+  # Installs the chart from this checkout, with an image built from it, on a
+  # kind cluster, and runs what helm test and a client would.
+  helm-kind:
+    name: Helm chart on kind
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      KIND_NODE: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+      IMAGE_ARGS: --set image.repository=proxy --set image.tag=ci --set image.pullPolicy=Never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.18.6
+
+      - name: Build the image
+        run: docker build -t proxy:ci .
+
+      - name: Create the cluster
+        run: |
+          set -euo pipefail
+          go install sigs.k8s.io/kind@v0.33.0
+          kind="$(go env GOPATH)/bin/kind"
+          "$kind" create cluster --image "$KIND_NODE" --wait 120s
+          "$kind" load docker-image proxy:ci
+
+      - name: Install, test and upgrade
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2086
+          helm install proxy deploy/charts/proxy $IMAGE_ARGS --wait --timeout 5m
+          helm test proxy
+          # Recreate with the PVC still bound to the old pod.
+          # shellcheck disable=SC2086
+          helm upgrade proxy deploy/charts/proxy $IMAGE_ARGS \
+            --set-string podAnnotations.upgraded=yes --wait --timeout 5m
+          helm test proxy
+
+      - name: Check the NetworkPolicy
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2086
+          helm upgrade proxy deploy/charts/proxy $IMAGE_ARGS --wait --timeout 5m \
+            --set networkPolicy.enabled=true \
+            --set 'networkPolicy.from[0].podSelector.matchLabels.role=client'
+          helm test proxy
+          # Runs a pod with the given labels that asks the Service for /health,
+          # and succeeds when the pod does.
+          health() {
+            kubectl run "$1" --image=proxy:ci --image-pull-policy=Never --restart=Never \
+              --labels="$2" --command -- wget -q -T 5 -O /dev/null http://proxy:8080/health
+            for _ in $(seq 60); do
+              phase="$(kubectl get "pod/$1" -o jsonpath='{.status.phase}')"
+              case "$phase" in
+                Succeeded) return 0 ;;
+                Failed) return 1 ;;
+              esac
+              sleep 1
+            done
+            echo "pod $1 is still $phase" >&2
+            exit 1
+          }
+          health client role=client
+          if health stranger role=other; then
+            echo "a pod outside networkPolicy.from reached the proxy" >&2
+            exit 1
+          fi
+
+      - name: Show the cluster
+        if: failure()
+        run: |
+          kubectl get all,pvc,networkpolicy -A
+          kubectl describe pods
+          # A failed test pod is kept for its logs.
+          kubectl logs proxy-test-health --tail=50 || true
+          kubectl logs deployment/proxy --all-containers --tail=200
