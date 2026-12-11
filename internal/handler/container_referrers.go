@@ -3,13 +3,10 @@ package handler
 import (
 	"cmp"
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -71,84 +68,24 @@ func (h *ContainerHandler) serveReferrers(w http.ResponseWriter, r *http.Request
 	// Same identity shape as manifests (registry, name, reference, variant);
 	// the oci-referrers ecosystem keeps the rows apart.
 	cacheKey := h.containerManifestCacheKey(registryURL, name, digest, query.Encode())
-	cached, err := h.loadContainerReferrers(r.Context(), cacheKey)
-	if err != nil {
-		h.proxy.Logger.Warn("failed to read cached container referrers", "error", err)
-		cached = nil
-	}
-	if cached != nil && h.containerTagsFresh(cached) {
-		h.writeContainerReferrers(w, r, registryURL, cached, false)
-		return
-	}
-
 	upstreamURL := fmt.Sprintf("%s/v2/%s/referrers/%s", registryURL, name, digest)
 	if encoded := query.Encode(); encoded != "" {
 		upstreamURL += "?" + encoded
 	}
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, upstreamURL, nil)
-	if err != nil {
-		h.containerError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to create request")
-		return
+	listing := containerListing{
+		ecosystem: containerReferrersCacheEcosystem, key: cacheKey, url: upstreamURL, accept: containerReferrersMediaType,
+		load: h.loadContainerReferrers, store: h.storeContainerReferrers,
 	}
-	req.Header.Set("Accept", containerReferrersMediaType)
-	if cached != nil && cached.etag != "" {
-		req.Header.Set("If-None-Match", cached.etag)
+	res := h.getListing(r.Context(), listing)
+	switch {
+	case res.relay != nil:
+		defer func() { _ = res.relay.Body.Close() }()
+		h.proxy.relayResponse(w, r, res.relay, copyContainerReferrersHeaders)
+	case res.err != nil:
+		h.serveStaleReferrersOrError(w, r, registryURL, res.doc, res.err)
+	default:
+		h.writeContainerReferrers(w, r, registryURL, res.doc, false)
 	}
-
-	resp, err := h.proxy.HTTPClient.Do(req)
-	if err != nil {
-		h.serveStaleReferrersOrError(w, r, registryURL, cached, err)
-		return
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode == http.StatusNotModified && cached != nil {
-		cached.fetchedAt = time.Now()
-		if err := h.storeContainerReferrers(r.Context(), cacheKey, cached); err != nil {
-			h.proxy.Logger.Warn("failed to refresh cached container referrers", "error", err)
-		}
-		h.writeContainerReferrers(w, r, registryURL, cached, false)
-		return
-	}
-	if resp.StatusCode != http.StatusOK {
-		if shouldServeStaleManifest(resp.StatusCode) && cached != nil {
-			h.serveStaleReferrersOrError(w, r, registryURL, cached,
-				fmt.Errorf("upstream returned status %d", resp.StatusCode))
-			return
-		}
-		// Upstream errors reach the client as sent. Only a 404 tells it the
-		// registry has no referrers API, so it falls back to the sha256-<hex>
-		// tag schema served as manifests.
-		h.proxy.relayResponse(w, r, resp, copyContainerReferrersHeaders)
-		return
-	}
-
-	body, err := h.proxy.ReadMetadata(resp.Body)
-	if err != nil {
-		h.serveStaleReferrersOrError(w, r, registryURL, cached, fmt.Errorf("reading referrers: %w", err))
-		return
-	}
-	if !json.Valid(body) {
-		h.serveStaleReferrersOrError(w, r, registryURL, cached, errors.New("upstream referrers response is not JSON"))
-		return
-	}
-	referrers := &cachedContainerTags{
-		body:        body,
-		contentType: resp.Header.Get(headerContentType),
-		etag:        resp.Header.Get(headerETag),
-		// Stored as sent upstream and rewritten when served, so a row shared
-		// by several client paths to the same registry links back correctly.
-		link:      strings.Join(resp.Header.Values("Link"), ", "),
-		size:      int64(len(body)),
-		fetchedAt: time.Now(),
-	}
-	if referrers.contentType == "" {
-		referrers.contentType = containerReferrersMediaType
-	}
-	if err := h.storeContainerReferrers(r.Context(), cacheKey, referrers); err != nil {
-		h.proxy.Logger.Warn("failed to cache container referrers", "error", err)
-	}
-	h.writeContainerReferrers(w, r, registryURL, referrers, false)
 }
 
 // serveStaleReferrersOrError serves a cached index when the upstream cannot
