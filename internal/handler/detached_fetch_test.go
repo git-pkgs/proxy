@@ -51,6 +51,10 @@ func (f *gatedFetcher) Head(context.Context, string) (int64, string, error) {
 	return 0, "", nil
 }
 
+func (f *gatedFetcher) HeadWithHeaders(ctx context.Context, url string, _ http.Header) (int64, string, error) {
+	return f.Head(ctx, url)
+}
+
 const detachedFetchURL = "https://geo.mirror.pkgbuild.com/extra/os/x86_64/big-1.0-1-x86_64.pkg.tar.zst"
 
 // startCancelledFetch starts a fetch under ctx, waits until it reached the

@@ -183,6 +183,10 @@ func (f *mockFetcher) Head(_ context.Context, _ string) (int64, string, error) {
 	return 0, "", nil
 }
 
+func (f *mockFetcher) HeadWithHeaders(ctx context.Context, url string, _ http.Header) (int64, string, error) {
+	return f.Head(ctx, url)
+}
+
 // setupTestProxy creates a Proxy with a real DB (SQLite in temp dir) and mock storage/fetcher.
 func setupTestProxy(t testing.TB) (*Proxy, *database.DB, *mockStorage, *mockFetcher) {
 	t.Helper()
