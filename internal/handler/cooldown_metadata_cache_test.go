@@ -528,7 +528,7 @@ func TestCondaCooldownConcurrentRequestsShareFetch(t *testing.T) {
 	for i := range clients {
 		wg.Go(func() { recorders[i] = getWith(t, routes, condaRepodataPath, nil) })
 	}
-	key := metadataCoalesceKey("conda", h.metadataCacheKey(condaRepodataPath), u.URL+condaRepodataPath, "*/*", "gzip", false)
+	key := metadataCoalesceKey("conda", h.metadataCacheKey(condaRepodataPath), u.URL+condaRepodataPath, "*/*", "gzip", false) + "\x00stored"
 	waitForMetadataWaiters(t, proxy, key, clients-1)
 	release.Do(func() { close(u.gate) })
 	wg.Wait()

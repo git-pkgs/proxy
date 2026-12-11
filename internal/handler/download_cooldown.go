@@ -107,7 +107,7 @@ type publishIndexEntry struct {
 }
 
 // publishIndex reuses parsed documents by digest, or for a minute without one.
-func publishIndex[V any](p *Proxy, key string, load func() metadataResult, build func(metadataResult) (V, error)) (V, error) { //nolint:ireturn // Supports timestamp maps and Helm lookups.
+func publishIndex[V any](p *Proxy, key string, load func() metadataResult, build func(*metadataResult) (V, error)) (V, error) { //nolint:ireturn // Supports timestamp maps and Helm lookups.
 	c := &p.sharedProxy().publishIndexes
 	fresh := func() (V, bool) {
 		c.mu.Lock()
@@ -129,7 +129,7 @@ func publishIndex[V any](p *Proxy, key string, load func() metadataResult, build
 		if index, ok := keptPublishIndex(p, key, res); ok {
 			return index, nil
 		}
-		index, err := build(res)
+		index, err := build(&res)
 		if err != nil {
 			return nil, err
 		}
@@ -209,7 +209,7 @@ func storePublishIndex(p *Proxy, key string, res metadataResult, index any, refe
 // fetched again (refetch) and the index built from what upstream lists now.
 // Downloads that find it missing from the same index share one refetch, and
 // for a minute after it later ones use the refetched index.
-func listingPublishIndex[V any](p *Proxy, key string, load, refetch func() metadataResult, build func(metadataResult) (V, error), lists func(V) bool) (V, error) { //nolint:ireturn // V is what build returns.
+func listingPublishIndex[V any](p *Proxy, key string, load, refetch func() metadataResult, build func(*metadataResult) (V, error), lists func(V) bool) (V, error) { //nolint:ireturn // V is what build returns.
 	// loaded is what the index was built from, unless an index built
 	// earlier was reused.
 	var loaded *metadataResult
@@ -230,7 +230,7 @@ func listingPublishIndex[V any](p *Proxy, key string, load, refetch func() metad
 		if index, ok := keptPublishIndex(p, key, res); ok {
 			return index, nil
 		}
-		index, err := build(res)
+		index, err := build(&res)
 		if err != nil {
 			return nil, err
 		}

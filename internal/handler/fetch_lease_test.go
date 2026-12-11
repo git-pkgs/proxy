@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/git-pkgs/cooldown"
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/metrics/prom"
 	"github.com/git-pkgs/registries/fetch"
@@ -427,4 +428,64 @@ func TestFetchLeaseNotUsedOnSQLite(t *testing.T) {
 		t.Fatalf("awaitFetchLease = %v, %v; want to fetch at once", outcome, err)
 	}
 	release(false)
+}
+
+func TestCondaRefetchSharesLeaseAcrossInstances(t *testing.T) {
+	a, b, _ := sharedInstances(t)
+	c := condaCooldownCase(t)
+	var requests atomic.Int32
+	entered, release := make(chan struct{}), make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		times := map[string]time.Time{cooldownOldVersion: time.Now().Add(-30 * 24 * time.Hour)}
+		switch requests.Add(1) {
+		case 1:
+			w.Header().Set(headerETag, `"before"`)
+		case 2:
+			if got := r.Header.Get("If-None-Match"); got != `"before"` {
+				t.Errorf("refresh validator = %q", got)
+			}
+			close(entered)
+			<-release
+			times[cooldownRecentVersion] = time.Now()
+		}
+		c.metadata(w, r, times)
+	}))
+	defer upstream.Close()
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	for _, p := range []*Proxy{a, b} {
+		p.CacheMetadata = true
+		p.MetadataTTL = time.Hour
+		p.Cooldown = &cooldown.Config{Default: "7d"}
+		p.HTTPClient = upstream.Client()
+	}
+	c.seedCachedArtifact(t, a, cooldownRecentVersion)
+	first, second := c.handler(a, upstream.URL), c.handler(b, upstream.URL)
+	if w := getWith(t, first, "/conda-forge/noarch/repodata.json", nil); w.Code != http.StatusOK {
+		t.Fatalf("warming cache: %d %s", w.Code, w.Body.String())
+	}
+	results := make(chan int, 2)
+	download := func(h http.Handler) {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, c.path(cooldownRecentVersion), nil))
+		results <- w.Code
+	}
+	waits := testutil.ToFloat64(prom.FetchLeaseWaits.WithLabelValues(prom.CacheKindMetadata))
+	go download(first)
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first download did not revalidate repodata")
+	}
+	go download(second)
+	waitForLeaseWaits(t, prom.CacheKindMetadata, waits)
+	unblock()
+	for range 2 {
+		if code := <-results; code != http.StatusNotFound {
+			t.Errorf("download in cooldown: status %d", code)
+		}
+	}
+	if n := requests.Load(); n != 2 {
+		t.Errorf("repodata requests = %d, want one initial fetch and one refresh", n)
+	}
 }

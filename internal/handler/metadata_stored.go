@@ -51,9 +51,9 @@ func (p *Proxy) storedMetadata(ctx context.Context, ecosystem, cacheKey, upstrea
 		p.recordMetadataRead(entry)
 		return metadataResult{entry: entry, fromCache: true}
 	}
-	key := metadataCoalesceKey(ecosystem, cacheKey, upstreamURL, accept, acceptEncoding, false) + "\x00stored"
+	key := storedMetadataKey(ecosystem, cacheKey, upstreamURL, accept, acceptEncoding)
 	miss := func(ctx context.Context) metadataResult {
-		return p.storedMetadataMiss(ctx, key, ecosystem, cacheKey, upstreamURL, accept, acceptEncoding, validate, gone)
+		return p.storedMetadataMiss(ctx, key, ecosystem, cacheKey, upstreamURL, accept, acceptEncoding, validate, gone, nil)
 	}
 	// A copy the caller named as gone is not usable, so it waits.
 	if usableStoredMetadataFor(entry, acceptEncoding) && p.servesWhileRefreshing(ecosystem, entry) {
@@ -65,16 +65,29 @@ func (p *Proxy) storedMetadata(ctx context.Context, ecosystem, cacheKey, upstrea
 	return miss(ctx)
 }
 
+func storedMetadataKey(ecosystem, cacheKey, upstreamURL, accept, acceptEncoding string) string {
+	return metadataCoalesceKey(ecosystem, cacheKey, upstreamURL, accept, acceptEncoding, false) + "\x00stored"
+}
+
 // storedMetadataMiss fetches a document storedMetadata found no fresh copy
-// of, sharing the fetch among concurrent callers with the same key.
-func (p *Proxy) storedMetadataMiss(ctx context.Context, key, ecosystem, cacheKey, upstreamURL, accept, acceptEncoding string, validate func(io.Reader) error, gone string) metadataResult {
+// of, sharing the fetch among concurrent callers with the same key. A forced
+// refresh waits for the cached row to change, including a 304 that only
+// advances fetched_at.
+func (p *Proxy) storedMetadataMiss(ctx context.Context, key, ecosystem, cacheKey, upstreamURL, accept, acceptEncoding string, validate func(io.Reader) error, gone string, revalidate *database.MetadataCacheEntry) metadataResult {
+	state := func(ctx context.Context) (*database.MetadataCacheEntry, bool) {
+		entry, fresh := p.storedMetadataEntryState(ctx, ecosystem, cacheKey, acceptEncoding, gone)
+		if fresh && revalidate != nil && entry.ContentDigest == revalidate.ContentDigest && entry.FetchedAt.Time.Equal(revalidate.FetchedAt.Time) {
+			return entry, false
+		}
+		return entry, fresh
+	}
 	res, _ := p.coalesceMetadata(ctx, key, func(fetchCtx context.Context) metadataResult {
-		entry, fresh := p.storedMetadataEntryState(fetchCtx, ecosystem, cacheKey, acceptEncoding, gone)
+		entry, fresh := state(fetchCtx)
 		if fresh {
 			return metadataResult{entry: entry}
 		}
 		release, outcome, err := p.awaitFetchLease(fetchCtx, metrics.CacheKindMetadata, key, func() bool {
-			entry, fresh = p.storedMetadataEntryState(fetchCtx, ecosystem, cacheKey, acceptEncoding, gone)
+			entry, fresh = state(fetchCtx)
 			return fresh
 		})
 		if err != nil {

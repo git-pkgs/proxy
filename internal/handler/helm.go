@@ -327,11 +327,11 @@ func (h *HelmHandler) downloadChartLookup(r *http.Request, repository, upstreamU
 	}, func() metadataResult {
 		return h.proxy.refetchLacking(r.Context(), helmMetadataEcosystem, cacheKey,
 			upstreamURL+"/"+helmIndexFilename, helmIndexAccept, "", nil)
-	}, func(res metadataResult) (*helmChartLookup, error) {
+	}, func(res *metadataResult) (*helmChartLookup, error) {
 		if res.err != nil {
 			return nil, res.err
 		}
-		return h.chartLookup(repository, upstreamURL, res)
+		return h.chartLookup(repository, upstreamURL, *res)
 	}, func(charts *helmChartLookup) bool {
 		return charts.Lists(digest, filename)
 	})
