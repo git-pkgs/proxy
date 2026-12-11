@@ -62,6 +62,7 @@
     <div class="px-6 py-4 border-b border-gray-200 dark:border-gray-800">
         <h2 class="text-lg font-semibold">Changes</h2>
     </div>
+    <p id="diff-omitted" class="hidden px-6 pt-4 text-sm text-gray-500 dark:text-gray-400"></p>
     <div id="diff-content" class="p-6"></div>
 </div>
 
@@ -104,7 +105,12 @@ async function loadDiff() {
 
         // Convert to unified diff format for diff2html
         let unifiedDiff = '';
+        const omitted = [];
         for (const file of data.files) {
+            // A text file over the diff size limits is listed without a diff.
+            if (!file.diff && !file.is_binary && file.type !== 'deleted') {
+                omitted.push(file.path);
+            }
             if (file.diff) {
                 unifiedDiff += file.diff + '\n';
             } else if (file.type === 'deleted') {
@@ -114,6 +120,8 @@ async function loadDiff() {
                 if (!file.diff) {
                     unifiedDiff += `--- /dev/null\n+++ b/${file.path}\n`;
                 }
+            } else if (file.type === 'modified' && !file.is_binary) {
+                unifiedDiff += `--- a/${file.path}\n+++ b/${file.path}\n`;
             }
 
             // Add note for binary files
@@ -121,6 +129,12 @@ async function loadDiff() {
                 unifiedDiff += `diff --git a/${file.path} b/${file.path}\n`;
                 unifiedDiff += `Binary file ${file.path} has changed\n\n`;
             }
+        }
+
+        if (omitted.length) {
+            const note = document.getElementById('diff-omitted');
+            note.textContent = 'Too large to show a diff: ' + omitted.join(', ');
+            note.classList.remove('hidden');
         }
 
         if (unifiedDiff) {
