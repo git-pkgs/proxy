@@ -62,6 +62,10 @@ func (f *gateFetcher) FetchWithHeaders(ctx context.Context, _ string, _ http.Hea
 
 func (f *gateFetcher) Head(context.Context, string) (int64, string, error) { return 0, "", nil }
 
+func (f *gateFetcher) HeadWithHeaders(ctx context.Context, url string, _ http.Header) (int64, string, error) {
+	return f.Head(ctx, url)
+}
+
 // sharedInstances returns two proxies sharing one Postgres database and one
 // storage, as two replicas would. It skips without PROXY_DATABASE_URL.
 func sharedInstances(t *testing.T) (*Proxy, *Proxy, *database.DB) {

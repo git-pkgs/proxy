@@ -1,9 +1,13 @@
 package handler
 
 import (
+	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/git-pkgs/registries/fetch"
 )
 
 type filenameDownload struct {
@@ -42,13 +46,60 @@ func (p *Proxy) handleFilenameDownload(w http.ResponseWriter, r *http.Request, d
 	}
 
 	downloadURL := d.upstreamURL + r.URL.Path
-	result, err := p.StreamAcquire(r.Context(), ArtifactRequest{
+	req := ArtifactRequest{
 		Ecosystem: d.ecosystem, Name: name, Version: version, Filename: filename, DownloadURL: downloadURL,
-	})
+	}
+	if r.Method == http.MethodHead && p.ProbeArtifactHeaders && !p.DirectServe && (p.Scanners == nil || !p.Scanners.Enabled()) && p.probeFilename(w, r, req, d.fetchErr) {
+		return
+	}
+	result, err := p.StreamAcquire(r.Context(), req)
 	if err != nil {
 		p.serveArtifactError(w, err, d.fetchErr)
 		return
 	}
 
 	ServeArtifactRequest(w, r, result)
+}
+
+func (p *Proxy) probeFilename(w http.ResponseWriter, r *http.Request, req ArtifactRequest, fetchErr string) bool {
+	ctx := r.Context()
+	prepared, err := p.prepare(ctx, req)
+	if err != nil {
+		p.serveArtifactError(w, err, fetchErr)
+		return true
+	}
+	cached, err := p.checkCache(ctx, prepared.pkgPURL, prepared.versionPURL, req.Filename)
+	if err != nil {
+		p.serveArtifactError(w, err, fetchErr)
+		return true
+	}
+	if cached != nil {
+		ServeArtifactRequest(w, r, cached)
+		return true
+	}
+	if err := p.upstreamHeld(req.DownloadURL); err != nil {
+		p.serveArtifactError(w, err, fetchErr)
+		return true
+	}
+	size, mediaType, err := p.Fetcher.Head(ctx, req.DownloadURL)
+	// A registry can refuse HEAD and still serve the GET.
+	var status *fetch.StatusError
+	if errors.As(err, &status) || errors.Is(err, fetch.ErrUpstreamDown) {
+		return false
+	}
+	if errors.Is(err, fetch.ErrNotFound) {
+		err = ErrUpstreamNotFound
+	}
+	if err != nil {
+		p.serveArtifactError(w, err, fetchErr)
+		return true
+	}
+	if size >= 0 {
+		w.Header().Set(headerContentLength, strconv.FormatInt(size, 10))
+	}
+	if mediaType != "" {
+		w.Header().Set(headerContentType, mediaType)
+	}
+	w.WriteHeader(http.StatusOK)
+	return true
 }

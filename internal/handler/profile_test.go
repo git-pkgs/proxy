@@ -35,6 +35,7 @@ func TestWithCooldownCopiesProxyFields(t *testing.T) {
 	p.HostedEnabled = true
 	p.GradleMaxUploadSize = 4096
 	p.NPMFullMetadata = true
+	p.ProbeArtifactHeaders = true
 	p.DirectServe = true
 	p.DirectServeTTL = time.Minute
 	p.RateLimits = registryclient.NewRateLimitGate(http.DefaultTransport)

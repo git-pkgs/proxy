@@ -292,6 +292,10 @@ func (f *recordingFetcher) Head(_ context.Context, url string) (int64, string, e
 	return 0, "", f.record(url)
 }
 
+func (f *recordingFetcher) HeadWithHeaders(ctx context.Context, url string, _ http.Header) (int64, string, error) {
+	return f.Head(ctx, url)
+}
+
 func (f *recordingFetcher) fetched() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
