@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"strings"
 )
 
@@ -58,4 +59,53 @@ func listedSHA256(files []fileDigest, filename string) (sum string, listed bool)
 		return sum, true
 	}
 	return "", false
+}
+
+// SimpleFileSHA256 reads the archive or sidecar digest for a matching file URL.
+func SimpleFileSHA256(body []byte, filename, target, pageURL string) string {
+	var doc struct {
+		Files []struct {
+			Filename string
+			URL      string
+			Hashes   json.RawMessage
+			Core     json.RawMessage `json:"core-metadata"`
+			Dist     json.RawMessage `json:"dist-info-metadata"`
+		}
+	}
+	base, err := url.Parse(pageURL)
+	if err != nil || json.Unmarshal(body, &doc) != nil {
+		return ""
+	}
+	archive := strings.TrimSuffix(filename, MetadataSuffix)
+	for _, file := range doc.Files {
+		if file.Filename != archive {
+			continue
+		}
+		u, err := base.Parse(file.URL)
+		if err != nil || file.URL == "" {
+			continue
+		}
+		u.Fragment = ""
+		hashes := file.Hashes
+		if filename != archive {
+			u.Path += MetadataSuffix
+			if u.RawPath != "" {
+				u.RawPath += MetadataSuffix
+			}
+			hashes = file.Core
+			if len(hashes) == 0 {
+				hashes = file.Dist
+			}
+		}
+		if u.String() != target {
+			continue
+		}
+		var digest struct{ SHA256 string }
+		if json.Unmarshal(hashes, &digest) == nil && len(digest.SHA256) == sha256HexLen {
+			if _, err := hex.DecodeString(digest.SHA256); err == nil {
+				return strings.ToLower(digest.SHA256)
+			}
+		}
+	}
+	return ""
 }
