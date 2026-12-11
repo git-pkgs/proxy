@@ -405,6 +405,8 @@ upstream:
   #   - basic: Authorization header with Basic auth (username:password)
   #   - header: Custom header name and value
   #   - ecr: AWS ECR auto-refreshing token via the AWS SDK credential chain
+  #   - gcp: Google OAuth2 access token from Application Default Credentials
+  #     (Workload Identity, attached service account), refreshed before expiry
   auth:
     # Example: npm with bearer token
     # "https://registry.npmjs.org":
@@ -434,6 +436,14 @@ upstream:
     # is inferred from the private ECR hostname)
     # "https://123456789012.dkr.ecr.eu-west-1.amazonaws.com":
     #   type: ecr
+
+    # Example: Google Artifact Registry repositories in one project (1h access
+    # tokens auto-refreshed from Application Default Credentials, so GKE
+    # Workload Identity / attached service accounts /
+    # GOOGLE_APPLICATION_CREDENTIALS all work; the identity needs
+    # roles/artifactregistry.reader)
+    # "https://europe-west3-npm.pkg.dev/my-project":
+    #   type: gcp
 
 # Git repository cache, used when upstream.git is set
 # git:

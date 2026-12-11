@@ -1256,9 +1256,9 @@ This field has no environment variable, as with the other named upstream maps.
 
 Configure authentication for private upstream registries. The same authentication-aware client is used for metadata and artifact downloads, and credentials can reference environment variables using `${VAR_NAME}` syntax.
 
-The `type` is `bearer`, `basic`, `header` or `ecr`; any other value fails the configuration check. An entry that ends up with nothing to send, such as a token whose `${VAR_NAME}` is unset, is still the match for its scope, so requests under it go out without credentials. The proxy logs a warning naming each such entry at startup, except an `ecr` entry: it gets its token from AWS when a request needs one, and a failed fetch is logged as an error then.
+The `type` is `bearer`, `basic`, `header`, `ecr` or `gcp`; any other value fails the configuration check. An entry that ends up with nothing to send, such as a token whose `${VAR_NAME}` is unset, is still the match for its scope, so requests under it go out without credentials. The proxy logs a warning naming each such entry at startup, except an `ecr` or `gcp` entry: it gets its token from AWS or Google when a request needs one, and a failed fetch is logged as an error then. A failed `gcp` fetch is logged with the kind of failure, such as `credentials_file_missing`, `no_credentials`, `metadata_unavailable` or `timeout`, the stage it failed at, and the HTTP status and OAuth2 error code where there is one, but not the error message, which can quote credential material such as a subject token.
 
-A redirect only gets an entry's credentials when the request it started from was given the same ones. A redirect from another upstream into a scope, or from one scope into another with different ones, goes out without them, so it can't reach past the routes `generic_paths` and a git upstream's `repos` allow. A redirect to a URL no entry covers is followed as before.
+A redirect only gets an entry's credentials when the request it started from was given the same ones. A redirect from another upstream into a scope, or from one scope into another with different ones, goes out without them, so it can't reach past the routes `generic_paths` and a git upstream's `repos` allow. A redirect to a URL no entry covers is followed as before. For `ecr` and `gcp` entries, "the same" means the same kind of token, for the same region or the same scopes and username, rather than the same token value, so a token refreshed in the middle of a redirect doesn't drop the credentials.
 
 OCI registries that return a Bearer challenge from a `/v2/{repository}/…` endpoint are handled automatically. The proxy discovers the token realm from `WWW-Authenticate`, applies any configured credentials for the token URL, and reuses the token until shortly before it expires. The token is always requested for pull access to the repository being fetched (`repository:{repository}:pull`), whatever scope the challenge names. If the token URL redirects, the redirected request only carries credentials when the redirect target is configured with the same ones as the token URL, so a token URL that redirects to a token service with its own credentials needs those credentials configured for both.
 
@@ -1348,6 +1348,51 @@ upstream:
       type: ecr
 ```
 
+### Google Cloud
+
+Google Artifact Registry, and other Google APIs served over HTTP, accept OAuth2 access tokens, which expire after an hour. The `gcp` auth type gets one from [Application Default Credentials](https://docs.cloud.google.com/docs/authentication/application-default-credentials) when a request needs it, caches it, and refreshes it shortly before expiry, so no static credential appears in the config file. A token is sent only to URLs under the entry's scope, like any other entry's credentials. Since the token works on every Google API the identity can reach, a `gcp` entry's URL must use `https`, except for `localhost` and loopback addresses; any other `http` URL fails the configuration check. This uses Artifact Registry repositories of any mode (standard, remote or virtual) as upstreams:
+
+```yaml
+upstream:
+  npm: "https://europe-west3-npm.pkg.dev/my-project/npm-remote"
+  maven: "https://europe-west3-maven.pkg.dev/my-project/maven-remote"
+  pypi: "https://europe-west3-python.pkg.dev/my-project/pypi-remote"
+  pypi_download: "https://europe-west3-python.pkg.dev/my-project/pypi-remote"
+  go: "https://europe-west3-go.pkg.dev/my-project/go-remote"
+  oci:
+    gar: "https://europe-west3-docker.pkg.dev"
+  auth:
+    "https://europe-west3-npm.pkg.dev/my-project":
+      type: gcp
+    "https://europe-west3-maven.pkg.dev/my-project":
+      type: gcp
+    "https://europe-west3-python.pkg.dev/my-project":
+      type: gcp
+    "https://europe-west3-go.pkg.dev/my-project":
+      type: gcp
+    "https://europe-west3-docker.pkg.dev":
+      type: gcp
+```
+
+Docker repositories put the project in the path after `/v2/`, so their entry has to cover the whole host. Artifact Registry's Python repositories serve the simple API but not PyPI's JSON API, so the proxy serves their files without the SHA-256 check described under [changing an upstream](#changing-an-upstream), and cooldown has no publish times to filter them by.
+
+The token is sent as `Authorization: Bearer <token>`, the form Artifact Registry documents for its Docker API and that npm's `_authToken` produces. Setting `username` sends it as Basic authentication instead, with the token as the password, the form Artifact Registry's Python and Node.js authentication guides use, with the username `oauth2accesstoken`. Use it for a repository that refuses the Bearer form:
+
+```yaml
+upstream:
+  auth:
+    "https://europe-west3-python.pkg.dev/my-project":
+      type: gcp
+      username: oauth2accesstoken
+```
+
+`username` can reference an environment variable with `${VAR_NAME}`, like the other credentials; one that expands to nothing sends the Bearer form, and the proxy logs a warning naming the entry at startup. A username with a colon in it, after expansion, fails the configuration check.
+
+`scopes` sets the OAuth2 scopes the token is requested with. It defaults to `https://www.googleapis.com/auth/cloud-platform`, Google's general scope for Cloud APIs; what the token can do is then limited by the identity's IAM roles. The proxy only reads, so to narrow the token further you can set `scopes` to `https://www.googleapis.com/auth/cloud-platform.read-only`, which Artifact Registry's API lists for its read methods; check that your repositories accept it for package downloads before relying on it. A `gcp` entry takes no `token`, `password`, `header_name`, `header_value` or `region`, and `scopes` applies to no other type; either fails the configuration check.
+
+Application Default Credentials cover GKE Workload Identity Federation, the service account attached to a GCE instance, Cloud Run service or other Google Cloud runtime, a credentials file named by `GOOGLE_APPLICATION_CREDENTIALS` (a service account key, or a workload identity federation configuration for running outside Google Cloud), and the user credentials `gcloud auth application-default login` stores. The credentials are looked up once for each set of scopes, on the first fetch that succeeds in finding them, and reused after that, so a change to which credentials apply, such as a new `GOOGLE_APPLICATION_CREDENTIALS` file, takes a restart. Grant the identity `roles/artifactregistry.reader` on the repositories, or on the project. On GKE, the Helm chart doesn't set a service account, so the pods run as their namespace's `default` Kubernetes service account. Grant the role to that service account's principal, `principal://iam.googleapis.com/projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/PROJECT_ID.svc.id.goog/subject/ns/NAMESPACE/sa/default`, or annotate it with `iam.gke.io/gcp-service-account` to act as a Google service account that has the role.
+
+Like `ecr`, nothing is fetched at startup. A token is refreshed about four minutes before it expires; requests keep using it while the refresh runs in the background, so only a request with no unexpired token waits for a fetch. When no credentials can be found or a fetch fails or takes longer than 10 seconds, the error is logged, a request with no unexpired token goes out without credentials, so the client gets the upstream's 401, and the next attempt waits 30 seconds. A token that was fetched earlier is used until it expires, and one that arrives after the 10 seconds is still cached for the requests that follow. A token that is already expired when it arrives counts as a failed fetch.
 ### URL Matching
 
 Auth keys must be absolute URLs. Matching compares the scheme, host, effective port, and path-segment prefix, preventing credentials for `registry.example.com` from being sent to a lookalike host such as `registry.example.com.evil.test`. The longest matching scope wins, so you can configure different credentials for different paths:

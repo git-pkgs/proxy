@@ -131,6 +131,7 @@ type Server struct {
 	healthCache *healthCache
 	accessLog   *accesslog.Logger
 	ecr         *ecrTokens
+	gcp         *gcpTokens
 	breakers    *breakerMonitor
 	rateLimits  *upstreamhttp.SharedRateLimitGate
 	activity    *upstreamhttp.UpstreamActivity
@@ -234,6 +235,7 @@ func New(cfg *config.Config, logger *slog.Logger, buildInfo BuildInfo) (*Server,
 		healthCache: hc,
 		accessLog:   activityLog,
 		ecr:         newECRTokens(logger),
+		gcp:         newGCPTokens(logger),
 		activity:    upstreamhttp.NewUpstreamActivity(upstreamHosts(&cfg.Upstream)),
 	}
 	closeAccessLog = false
@@ -553,7 +555,8 @@ func (s *Server) newUpstreamClients(artifactTimeout time.Duration) (metadataClie
 		holdStore = s.db
 	}
 	s.rateLimits = upstreamhttp.NewSharedRateLimitGate(gate, holdStore, s.logger)
-	authTransport := upstreamhttp.NewTransport(s.rateLimits, upstreamhttp.AuthFunc(s.authForURL))
+	authTransport := upstreamhttp.NewTransport(s.rateLimits, upstreamhttp.AuthFunc(s.authForURL)).
+		WithCredentialIdentity(s.authIdentityForURL)
 	metadata := *safeClient
 	metadata.Timeout = s.cfg.ParseHTTPTimeout()
 	metadata.Transport = authTransport
@@ -567,7 +570,7 @@ func (s *Server) newUpstreamClients(artifactTimeout time.Duration) (metadataClie
 // container handler with the same OCI routes for mirroring images. Artifact
 // downloads have no overall time limit; the caller cancels through ctx.
 func NewMirrorProxy(cfg *config.Config, db *database.DB, store storage.Storage, logger *slog.Logger) (*handler.Proxy, *handler.ContainerHandler) {
-	s := &Server{cfg: cfg, db: db, storage: store, logger: logger, ecr: newECRTokens(logger)}
+	s := &Server{cfg: cfg, db: db, storage: store, logger: logger, ecr: newECRTokens(logger), gcp: newGCPTokens(logger)}
 	metadataClient, artifactClient := s.newUpstreamClients(0)
 	fetcher := fetch.NewFetcher(fetch.WithHTTPClient(artifactClient), fetch.WithMaxArtifactSize(cfg.ParseArtifactMaxSize()))
 	proxy := handler.NewProxy(db, store, fetcher, nil, logger)
@@ -584,7 +587,7 @@ func NewMirrorGit(cfg *config.Config, proxy *handler.Proxy, logger *slog.Logger)
 	if len(cfg.Upstream.Git) == 0 {
 		return nil, nil, nil
 	}
-	s := &Server{cfg: cfg, logger: logger, ecr: newECRTokens(logger)}
+	s := &Server{cfg: cfg, logger: logger, ecr: newECRTokens(logger), gcp: newGCPTokens(logger)}
 	_, artifactClient := s.newUpstreamClients(0)
 	if err := s.configureGitCache(artifactClient); err != nil {
 		return nil, nil, err
@@ -803,7 +806,40 @@ func (s *Server) authForURL(url string) (headerName, headerValue string) {
 		}
 		return s.ecr.header(region)
 	}
+	if strings.EqualFold(auth.Type, "gcp") {
+		return s.gcp.header(auth.UsernameExpanded(), auth.Scopes)
+	}
 	return auth.Header()
+}
+
+// authIdentityForURL names the credentials authForURL gives url, without the
+// current value of an ecr or gcp token, so redirect checks see the same
+// credentials when the token is refreshed between two lookups. It returns ""
+// when there are none.
+func (s *Server) authIdentityForURL(url string) string {
+	auth := s.cfg.Upstream.AuthForURL(url)
+	if auth == nil {
+		return ""
+	}
+	switch {
+	case strings.EqualFold(auth.Type, "ecr"):
+		region := auth.Region
+		if region == "" {
+			region = ecrRegion(url)
+		}
+		return "ecr\x00" + region
+	case strings.EqualFold(auth.Type, "gcp"):
+		scopes := auth.Scopes
+		if len(scopes) == 0 {
+			scopes = []string{gcpDefaultScope}
+		}
+		return "gcp\x00" + gcpScopeKey(scopes) + "\x00" + auth.UsernameExpanded()
+	}
+	name, value := auth.Header()
+	if name == "" || value == "" {
+		return ""
+	}
+	return "header\x00" + strings.ToLower(name) + "\x00" + value
 }
 
 func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {

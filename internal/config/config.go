@@ -1497,14 +1497,16 @@ func authURLPort(value *url.URL) string {
 
 // AuthConfig configures authentication for an upstream registry.
 type AuthConfig struct {
-	// Type is the authentication type: "bearer", "basic", "header", or "ecr".
+	// Type is the authentication type: "bearer", "basic", "header", "ecr", or
+	// "gcp".
 	Type string `json:"type" yaml:"type"`
 
 	// Token is used for bearer authentication.
 	// Can reference environment variables with ${VAR_NAME} syntax.
 	Token string `json:"token" yaml:"token"`
 
-	// Username is used for basic authentication.
+	// Username is used for basic authentication. For type "gcp" it switches
+	// from a Bearer header to Basic with the access token as the password.
 	Username string `json:"username" yaml:"username"`
 
 	// Password is used for basic authentication.
@@ -1522,6 +1524,10 @@ type AuthConfig struct {
 	// If empty, the region is inferred from private ECR registry URLs before
 	// falling back to the AWS SDK default region chain.
 	Region string `json:"region" yaml:"region"`
+
+	// Scopes are the OAuth2 scopes requested from Google Application Default
+	// Credentials (for type "gcp"). If empty, the cloud-platform scope is used.
+	Scopes []string `json:"scopes" yaml:"scopes"`
 }
 
 // Default returns a Config with sensible defaults.
@@ -2467,6 +2473,12 @@ func ParseSize(s string) (int64, error) {
 	return num, nil
 }
 
+// UsernameExpanded returns the username with ${VAR} references expanded, as
+// Header does for basic authentication.
+func (a *AuthConfig) UsernameExpanded() string {
+	return expandEnv(a.Username)
+}
+
 // Header returns the HTTP header name and value for this auth config.
 // Returns empty strings if the config is invalid or incomplete.
 func (a *AuthConfig) Header() (name, value string) {
@@ -2507,8 +2519,47 @@ func (u *UpstreamConfig) validateAuth() error {
 		}
 		switch strings.ToLower(auth.Type) {
 		case "bearer", "basic", "header", "ecr":
+			if len(auth.Scopes) > 0 {
+				return fmt.Errorf("invalid upstream.auth %q: scopes only apply to type gcp", authScopeName(pattern))
+			}
+		case "gcp":
+			if err := auth.validateGCP(pattern); err != nil {
+				return fmt.Errorf("invalid upstream.auth %q: %w", authScopeName(pattern), err)
+			}
 		default:
-			return fmt.Errorf("invalid upstream.auth %q: unknown type %q, must be bearer, basic, header or ecr", authScopeName(pattern), auth.Type)
+			return fmt.Errorf("invalid upstream.auth %q: unknown type %q, must be bearer, basic, header, ecr or gcp", authScopeName(pattern), auth.Type)
+		}
+	}
+	return nil
+}
+
+// validateGCP rejects static credentials on a gcp entry, which would
+// otherwise be ignored in favour of the Application Default Credentials token,
+// a scope a token could be sent to in cleartext, and a username that would
+// make a malformed Basic credential.
+func (a AuthConfig) validateGCP(pattern string) error {
+	// A Google access token works on every Google API the identity can
+	// reach, so it only goes to a loopback address without TLS.
+	if scope, err := parseAuthURL(pattern); err == nil && !strings.EqualFold(scope.Scheme, "https") && !isLoopbackHost(scope.Hostname()) {
+		return errors.New("type gcp sends a Google access token, so its URL must use https")
+	}
+	if strings.Contains(a.UsernameExpanded(), ":") {
+		return errors.New("type gcp sends the username in a Basic credential, which cannot have a colon in the username")
+	}
+	for _, field := range []struct{ name, value string }{
+		{"token", a.Token},
+		{"password", a.Password},
+		{"header_name", a.HeaderName},
+		{"header_value", a.HeaderValue},
+		{"region", a.Region},
+	} {
+		if field.value != "" {
+			return fmt.Errorf("type gcp gets its token from Application Default Credentials and does not take %s", field.name)
+		}
+	}
+	for _, scope := range a.Scopes {
+		if strings.TrimSpace(scope) == "" {
+			return errors.New("type gcp has an empty scope")
 		}
 	}
 	return nil
@@ -2524,11 +2575,33 @@ func authScopeName(pattern string) string {
 	return (&url.URL{Scheme: parsed.Scheme, Host: parsed.Host, Path: parsed.Path, RawPath: parsed.RawPath}).String()
 }
 
-// An ECR entry gets its credentials from AWS.
+// isLoopbackHost reports whether host is localhost or a loopback IP address.
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// gcpUsernameUnset lists gcp entries whose username is set but expands to
+// nothing, so their token is sent as Bearer rather than Basic.
+func (u *UpstreamConfig) gcpUsernameUnset() []string {
+	var scopes []string
+	for pattern, auth := range u.Auth {
+		if strings.EqualFold(auth.Type, "gcp") && auth.Username != "" && auth.UsernameExpanded() == "" {
+			scopes = append(scopes, authScopeName(pattern))
+		}
+	}
+	slices.Sort(scopes)
+	return scopes
+}
+
+// An ECR entry gets its credentials from AWS, a GCP entry from Google.
 func (u *UpstreamConfig) authWithoutCredentials() []string {
 	var scopes []string
 	for pattern, auth := range u.Auth {
-		if strings.EqualFold(auth.Type, "ecr") {
+		if strings.EqualFold(auth.Type, "ecr") || strings.EqualFold(auth.Type, "gcp") {
 			continue
 		}
 		if name, value := auth.Header(); name == "" || value == "" {

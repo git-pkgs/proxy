@@ -36,11 +36,18 @@ const (
 // AuthFunc returns a configured authentication header for a URL.
 type AuthFunc func(url string) (headerName, headerValue string)
 
+// CredentialIdentityFunc names the configured credentials for a URL without
+// their current value, or returns "" when there are none. Two URLs with the
+// same name get the same credentials, even when a token behind them is
+// refreshed between two lookups.
+type CredentialIdentityFunc func(url string) string
+
 // Transport adds configured authentication and follows OCI Bearer challenges.
 type Transport struct {
-	base       http.RoundTripper
-	authForURL AuthFunc
-	retryWait  func(context.Context, time.Duration) error
+	base         http.RoundTripper
+	authForURL   AuthFunc
+	credentialID CredentialIdentityFunc
+	retryWait    func(context.Context, time.Duration) error
 
 	mu         sync.Mutex
 	tokens     map[string]cachedToken
@@ -77,6 +84,26 @@ func NewTransport(base http.RoundTripper, authForURL AuthFunc) *Transport {
 		tokens:     make(map[string]cachedToken),
 		challenges: make(map[string]bearerChallenge),
 	}
+}
+
+// WithCredentialIdentity makes the transport decide whether two URLs have the
+// same credentials by identity, rather than by comparing the headers authForURL
+// returns for them, which differ when a token is refreshed between the two
+// lookups. It returns t.
+func (t *Transport) WithCredentialIdentity(identity CredentialIdentityFunc) *Transport {
+	t.credentialID = identity
+	return t
+}
+
+// sameCredentials reports whether upstream.auth gives the two URLs the same
+// credentials.
+func (t *Transport) sameCredentials(a, b string) bool {
+	if t.credentialID != nil {
+		return t.credentialID(a) == t.credentialID(b)
+	}
+	name, value := t.authForURL(a)
+	otherName, otherValue := t.authForURL(b)
+	return sameHeader(name, value, otherName, otherValue)
 }
 
 // RoundTrip implements http.RoundTripper.
@@ -135,8 +162,7 @@ func (t *Transport) redirectKeepsCredentials(req *http.Request) bool {
 	if name == "" || value == "" {
 		return true
 	}
-	originName, originValue := t.authForURL(redirectOrigin(req).URL.String())
-	return sameHeader(name, value, originName, originValue)
+	return t.sameCredentials(req.URL.String(), redirectOrigin(req).URL.String())
 }
 
 // redirectOrigin returns the request a chain of redirects started from, or
@@ -177,7 +203,7 @@ func (t *Transport) trustedWithToken(requestURL *url.URL, challenge bearerChalle
 	if realmName == "" || realmValue == "" {
 		return true
 	}
-	if name, value := t.authForURL(requestURL.String()); sameHeader(name, value, realmName, realmValue) {
+	if t.sameCredentials(requestURL.String(), challenge.realm) {
 		return true
 	}
 	realm, err := url.Parse(challenge.realm)
@@ -433,9 +459,7 @@ func (t configuredTransport) sameCredentials(u *url.URL) bool {
 	if t.parent.authForURL == nil {
 		return true
 	}
-	name, value := t.parent.authForURL(u.String())
-	realmName, realmValue := t.parent.authForURL(t.realm)
-	return sameHeader(name, value, realmName, realmValue)
+	return t.parent.sameCredentials(u.String(), t.realm)
 }
 
 func (t *Transport) cachedTokenForRequest(req *http.Request) string {
