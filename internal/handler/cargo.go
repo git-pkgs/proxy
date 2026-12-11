@@ -36,6 +36,7 @@ type CargoHandler struct {
 	indexURL    string
 	downloadURL string
 	proxyURL    string
+	scope       repositoryScope
 }
 
 // NewCargoHandler creates a new cargo protocol handler.
@@ -53,6 +54,12 @@ func NewCargoHandler(proxy *Proxy, proxyURL, indexURL, downloadURL string) *Carg
 		downloadURL: strings.TrimSuffix(downloadURL, "/"),
 		proxyURL:    strings.TrimSuffix(proxyURL, "/"),
 	}
+}
+
+// ForRepository serves the handler's upstreams as the named repository name.
+func (h *CargoHandler) ForRepository(name string) *CargoHandler {
+	h.scope = newRepositoryScope(name, "cargo", h.indexURL, h.downloadURL)
+	return h
 }
 
 // Routes returns the HTTP handler for cargo requests.
@@ -97,7 +104,7 @@ func (h *CargoHandler) handleConfig(w http.ResponseWriter, r *http.Request) {
 // handleIndex proxies the crate index from upstream.
 func (h *CargoHandler) handleIndex(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if name == "" {
+	if !pathSegments(name) {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
@@ -107,7 +114,7 @@ func (h *CargoHandler) handleIndex(w http.ResponseWriter, r *http.Request) {
 	indexPath := h.buildIndexPath(name)
 	upstreamURL := fmt.Sprintf("%s/%s", h.indexURL, indexPath)
 
-	body, contentType, err := h.proxy.FetchOrCacheMetadata(r.Context(), "cargo", name, upstreamURL, "text/plain")
+	body, contentType, err := h.proxy.FetchOrCacheMetadata(r.Context(), "cargo", h.scope.key(name), upstreamURL, "text/plain")
 	if err != nil {
 		if errors.Is(err, ErrUpstreamNotFound) {
 			http.Error(w, "not found", http.StatusNotFound)
@@ -149,7 +156,9 @@ func (h *CargoHandler) filterOptions() cargo.Options {
 			h.proxy.Logger.Info("cooldown: filtering cargo version",
 				"crate", name, "version", version,
 				"published", publishedAt.Format(time.RFC3339))
-			h.proxy.recordWithheld("cargo", name, version, publishedAt)
+			if h.scope.sharesVersions() {
+				h.proxy.recordWithheld("cargo", name, version, publishedAt)
+			}
 		},
 		OnInvalidEntry: func(err error) {
 			h.proxy.Logger.Error("failed to parse json entry in index", "error", err)
@@ -172,7 +181,7 @@ func (h *CargoHandler) filterOptions() cargo.Options {
 // is fetched again (readListed).
 func (h *CargoHandler) publishTime(r *http.Request, name, version string) (time.Time, bool, error) {
 	upstreamURL := fmt.Sprintf("%s/%s", h.indexURL, h.buildIndexPath(name))
-	listed, err := readListed(r.Context(), h.proxy, "cargo", name, upstreamURL, "text/plain", "",
+	listed, err := readListed(r.Context(), h.proxy, "cargo", h.scope.key(name), upstreamURL, "text/plain", "",
 		func(res metadataResult) (listedTime, bool, error) {
 			published, ok, listed, err := cargo.PublishTime(res.body, version)
 			return listedTime{published, ok}, listed, err
@@ -190,18 +199,23 @@ func (h *CargoHandler) handleDownload(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	version := r.PathValue("version")
 
-	if name == "" || version == "" {
+	if !pathSegments(name, version) {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
 
 	filename := fmt.Sprintf("%s-%s.crate", name, version)
+	cacheFilename := h.scope.filename(filename)
+	storedName := name
+	if !h.scope.sharesVersions() {
+		storedName = ""
+	}
 
 	h.proxy.Logger.Debug("cargo download request",
 		"crate", name, "version", version, "filename", filename)
 
 	if h.proxy.withholdInCooldown(w, r, downloadVersion{
-		ecosystem: "cargo", policyName: name, storedName: name, version: version, cacheName: name, filename: filename,
+		ecosystem: "cargo", policyName: name, storedName: storedName, version: version, cacheName: name, filename: cacheFilename,
 		lookup: func() (time.Time, bool, bool, error) {
 			published, ok, err := h.publishTime(r, name, version)
 			return published, ok, false, err
@@ -217,7 +231,7 @@ func (h *CargoHandler) handleDownload(w http.ResponseWriter, r *http.Request) {
 		url.PathEscape(filename),
 	)
 	result, err := h.proxy.StreamAcquire(r.Context(), ArtifactRequest{
-		Ecosystem: "cargo", Name: name, Version: version, Filename: filename, DownloadURL: downloadURL,
+		Ecosystem: "cargo", Name: name, Version: version, Filename: cacheFilename, DownloadURL: downloadURL,
 	})
 	if err != nil {
 		h.proxy.serveArtifactError(w, err, "failed to fetch crate")

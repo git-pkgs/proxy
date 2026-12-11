@@ -303,6 +303,17 @@ upstream:
   debian_repositories:
     security: "https://security.debian.org/debian-security"
 
+  # Named repositories, each served at /repo/{name}/ next to the defaults
+  # (e.g. /repo/corp/cargo/, /repo/corp/pypi/simple/). An entry takes the
+  # keys of upstream itself; so far cargo with cargo_download, and pypi with
+  # pypi_download.
+  # repositories:
+  #   corp:
+  #     cargo: "https://cargo.corp.example/index"
+  #     cargo_download: "https://cargo.corp.example/crates"
+  #     pypi: "https://pypi.corp.example"
+  #     pypi_download: "https://files.corp.example"
+
   # RPM repository URL (used by /rpm endpoint)
   rpm: "https://dl.fedoraproject.org/pub/fedora/linux"
 

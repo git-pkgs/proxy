@@ -43,6 +43,7 @@ type PyPIHandler struct {
 	upstreamURL string
 	downloadURL string
 	proxyURL    string
+	scope       repositoryScope
 }
 
 // PyPI files are stored under pkg:pypi/{name}, the name taken from the
@@ -67,6 +68,12 @@ func NewPyPIHandlerWithUpstreams(proxy *Proxy, proxyURL, upstreamURL, downloadUR
 		downloadURL: configuredUpstreamURL(downloadURL, pypiDownloadUpstream),
 		proxyURL:    strings.TrimSuffix(proxyURL, "/"),
 	}
+	return h
+}
+
+// ForRepository serves the handler's upstreams as the named repository name.
+func (h *PyPIHandler) ForRepository(name string) *PyPIHandler {
+	h.scope = newRepositoryScope(name, "pypi", h.upstreamURL, h.downloadURL)
 	return h
 }
 
@@ -97,7 +104,7 @@ func (h *PyPIHandler) handleSimpleIndex(w http.ResponseWriter, r *http.Request) 
 // handleSimplePackage serves the simple API package page with rewritten links.
 func (h *PyPIHandler) handleSimplePackage(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if name == "" {
+	if !pathSegments(name) {
 		http.Error(w, "invalid package name", http.StatusBadRequest)
 		return
 	}
@@ -106,7 +113,7 @@ func (h *PyPIHandler) handleSimplePackage(w http.ResponseWriter, r *http.Request
 
 	upstreamURL := fmt.Sprintf("%s/simple/%s/", h.upstreamURL, name)
 	accept := selectPyPISimpleRepresentation(r.Header.Get("Accept"))
-	cacheKey := pypiSimpleCacheKey(name, accept)
+	cacheKey := h.scope.key(pypiSimpleCacheKey(name, accept))
 
 	// Rewritten pages go through the rewrite cache, keyed by the upstream
 	// page, its content type and the versions filtered out. Without cooldown
@@ -320,7 +327,7 @@ func (h *PyPIHandler) fetchFilteredVersions(r *http.Request, name string) (map[s
 	for version, publishedAt := range times {
 		if !publishedAt.IsZero() && !h.proxy.cooldown().IsAllowed("pypi", packagePURL, publishedAt) {
 			filtered[version] = true
-			h.proxy.recordWithheldPyPI(name, version, publishedAt)
+			h.recordWithheld(name, version, publishedAt)
 		}
 	}
 
@@ -334,7 +341,7 @@ func (h *PyPIHandler) fetchFilteredVersions(r *http.Request, name string) (map[s
 // upload time, zero for a release without one. A package the JSON API
 // doesn't know gets nil; any other failure is an error.
 func (h *PyPIHandler) fetchReleaseTimes(r *http.Request, name string) (map[string]time.Time, error) {
-	body, _, err := h.proxy.FetchOrCacheMetadata(r.Context(), "pypi", name+"/json", h.jsonURL(name))
+	body, _, err := h.proxy.FetchOrCacheMetadata(r.Context(), "pypi", h.jsonKey(name), h.jsonURL(name))
 	if errors.Is(err, ErrUpstreamNotFound) {
 		return nil, nil
 	}
@@ -343,6 +350,18 @@ func (h *PyPIHandler) fetchReleaseTimes(r *http.Request, name string) (map[strin
 	}
 
 	return h.parseReleaseTimes(body)
+}
+
+// recordWithheld records a held back release, except for a named repository.
+func (h *PyPIHandler) recordWithheld(name, version string, publishedAt time.Time) {
+	if h.scope.sharesVersions() {
+		h.proxy.recordWithheldPyPI(name, version, publishedAt)
+	}
+}
+
+// jsonKey is the metadata cache key of a package's JSON API document.
+func (h *PyPIHandler) jsonKey(name string) string {
+	return h.scope.key(name + "/json")
 }
 
 // jsonURL is the upstream's JSON API document for a package.
@@ -357,13 +376,13 @@ func (h *PyPIHandler) jsonURL(name string) string {
 // may have sent. A cached file is checked only against a document the
 // metadata cache holds within its TTL.
 func (h *PyPIHandler) declaredDigest(r *http.Request, name, version, filename string) string {
-	if _, hit := h.proxy.cachedMetadataState(r.Context(), "pypi", name+"/json", nil); hit != nil {
+	if _, hit := h.proxy.cachedMetadataState(r.Context(), "pypi", h.jsonKey(name), nil); hit != nil {
 		return pypiDigest(hit.body, filename)
 	}
-	if cached, err := h.proxy.HasCachedArtifact(r.Context(), "pypi", name, version, filename); err != nil || cached {
+	if cached, err := h.proxy.HasCachedArtifact(r.Context(), "pypi", name, version, h.scope.filename(filename)); err != nil || cached {
 		return ""
 	}
-	res := h.proxy.fetchMetadataDocument(r.Context(), "pypi", name+"/json", h.jsonURL(name), contentTypeJSON, nil)
+	res := h.proxy.fetchMetadataDocument(r.Context(), "pypi", h.jsonKey(name), h.jsonURL(name), contentTypeJSON, nil)
 	if res.err != nil || res.stale {
 		if err := cmp.Or(res.err, res.upstreamErr); !errors.Is(err, ErrUpstreamNotFound) {
 			h.proxy.Logger.Warn("pypi: could not read the JSON API, serving the file unchecked",
@@ -409,7 +428,7 @@ func (h *PyPIHandler) metadataOptions() pypi.Options {
 		OnFiltered: func(name, version string) {
 			h.proxy.Logger.Info("policy: filtering pypi version", "package", name, "version", version)
 		},
-		OnWithheld: h.proxy.recordWithheldPyPI,
+		OnWithheld: h.recordWithheld,
 	}
 }
 
@@ -428,7 +447,7 @@ func (h *PyPIHandler) rewriteSimpleJSON(body []byte, filteredVersions map[string
 // handleJSON serves the JSON API package metadata.
 func (h *PyPIHandler) handleJSON(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if name == "" {
+	if !pathSegments(name) {
 		http.Error(w, "invalid package name", http.StatusBadRequest)
 		return
 	}
@@ -436,7 +455,7 @@ func (h *PyPIHandler) handleJSON(w http.ResponseWriter, r *http.Request) {
 	h.proxy.Logger.Debug("pypi json request", "package", name)
 
 	upstreamURL := fmt.Sprintf("%s/pypi/%s/json", h.upstreamURL, name)
-	h.proxyAndRewriteJSON(w, r, upstreamURL, name+"/json")
+	h.proxyAndRewriteJSON(w, r, upstreamURL, h.jsonKey(name))
 }
 
 // handleVersionJSON serves the JSON API version metadata.
@@ -444,7 +463,7 @@ func (h *PyPIHandler) handleVersionJSON(w http.ResponseWriter, r *http.Request) 
 	name := r.PathValue("name")
 	version := r.PathValue("version")
 
-	if name == "" || version == "" {
+	if !pathSegments(name, version) {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
@@ -456,7 +475,7 @@ func (h *PyPIHandler) handleVersionJSON(w http.ResponseWriter, r *http.Request) 
 	h.proxy.Logger.Debug("pypi version json request", "package", name, "version", version)
 
 	upstreamURL := fmt.Sprintf("%s/pypi/%s/%s/json", h.upstreamURL, name, version)
-	h.proxyAndRewriteJSON(w, r, upstreamURL, name+"/"+version)
+	h.proxyAndRewriteJSON(w, r, upstreamURL, h.scope.key(name+"/"+version))
 }
 
 // proxyAndRewriteJSON fetches JSON metadata and rewrites download URLs.
@@ -526,7 +545,7 @@ func (h *PyPIHandler) versionInCooldown(r *http.Request, name, version string, s
 		return false, nil
 	}
 
-	publishedAt, err := readListed(r.Context(), h.proxy, "pypi", name+"/json", h.jsonURL(name), contentTypeJSON, "",
+	publishedAt, err := readListed(r.Context(), h.proxy, "pypi", h.jsonKey(name), h.jsonURL(name), contentTypeJSON, "",
 		func(res metadataResult) (time.Time, bool, error) {
 			if res.stale {
 				return time.Time{}, false, res.upstreamErr
@@ -575,7 +594,7 @@ func releaseTime(times map[string]time.Time, version string) (newest time.Time, 
 // moves forward: a request that read an older document leaves a newer one,
 // and gets that newer time back.
 func (h *PyPIHandler) storeUploadTime(name, version string, publishedAt time.Time) time.Time {
-	if h.proxy.DB == nil {
+	if h.proxy.DB == nil || !h.scope.sharesVersions() {
 		return publishedAt
 	}
 	packagePURL, versionPURL, err := packagePURLStrings("pypi", name, version)
@@ -600,7 +619,7 @@ func (h *PyPIHandler) storeUploadTime(name, version string, publishedAt time.Tim
 //     cached. A file that is not cached may be one uploaded since, so it goes
 //     to the JSON API, which also stores the release's current time.
 func (h *PyPIHandler) storedCooldown(r *http.Request, name, version, filename string) (inCooldown, answered bool) {
-	if h.proxy.DB == nil || !h.proxy.cooldownApplies("pypi", name) {
+	if h.proxy.DB == nil || !h.scope.sharesVersions() || !h.proxy.cooldownApplies("pypi", name) {
 		return false, false
 	}
 	packagePURL, versionPURL, err := packagePURLStrings("pypi", name, version)
@@ -614,7 +633,7 @@ func (h *PyPIHandler) storedCooldown(r *http.Request, name, version, filename st
 	if !h.proxy.cooldown().IsAllowed("pypi", packagePURL, published) {
 		return true, true
 	}
-	cached, err := h.proxy.HasCachedArtifact(r.Context(), "pypi", name, version, filename)
+	cached, err := h.proxy.HasCachedArtifact(r.Context(), "pypi", name, version, h.scope.filename(filename))
 	return false, err == nil && cached
 }
 
@@ -649,7 +668,7 @@ func (h *PyPIHandler) handleDownload(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 		if err != nil {
-			if !h.proxy.serveCachedDespiteCooldownError(w, r, "pypi", name, version, filename, err) {
+			if !h.proxy.serveCachedDespiteCooldownError(w, r, "pypi", name, version, h.scope.filename(filename), err) {
 				h.proxy.writeCooldownLookupError(w, "pypi", name, err)
 			}
 			return
@@ -679,7 +698,7 @@ func (h *PyPIHandler) handleDownload(w http.ResponseWriter, r *http.Request) {
 	upstreamURL := fmt.Sprintf("%s/%s", h.downloadURL, path)
 
 	result, err := h.proxy.StreamAcquire(r.Context(), ArtifactRequest{
-		Ecosystem: "pypi", Name: name, Version: version, Filename: filename, DownloadURL: upstreamURL,
+		Ecosystem: "pypi", Name: name, Version: version, Filename: h.scope.filename(filename), DownloadURL: upstreamURL,
 		Digest: declared,
 	})
 	if err != nil {

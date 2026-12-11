@@ -916,6 +916,11 @@ type UpstreamConfig struct {
 	// Example: {"security": "https://security.debian.org/debian-security"}.
 	DebianRepositories map[string]string `json:"debian_repositories" yaml:"debian_repositories"`
 
+	// Repositories are named repositories, each served at /repo/{name}/ next
+	// to the default upstreams. An entry takes the keys of upstream itself
+	// for the ecosystems it serves; see RepositoryUpstreams.
+	Repositories map[string]RepositoryUpstreams `json:"repositories" yaml:"repositories"`
+
 	// RPM is the upstream RPM repository base URL.
 	// Default: https://dl.fedoraproject.org/pub/fedora/linux
 	RPM string `json:"rpm" yaml:"rpm"`
@@ -1125,6 +1130,9 @@ func (u *UpstreamConfig) Validate() error {
 				name,
 			)
 		}
+	}
+	if err := u.validateRepositories(); err != nil {
+		return err
 	}
 	return validateRPMRepositoryPaths(u.RPMRepositoryPaths)
 }

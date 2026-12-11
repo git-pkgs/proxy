@@ -517,6 +517,7 @@ func (s *Server) mountProtocolHandlersAt(r chi.Router, proxy *handler.Proxy, bas
 		git = handler.NewGitHandler(proxy, s.git, s.cfg.Upstream).WithBaseURL(baseURL)
 	}
 	protocol.Mount(r, proxy, s.cfg, baseURL, git)
+	s.mountRepositories(r, proxy, baseURL)
 	return git
 }
 
