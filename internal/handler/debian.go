@@ -225,7 +225,7 @@ func (h *DebianHandler) releaseListing(r *http.Request, repository, upstreamURL,
 			if release == nil {
 				continue
 			}
-			sum := debianReleaseSHA256(release.body, strings.TrimPrefix(path, dir+"/"))
+			sum := DebianReleaseSHA256(release.body, strings.TrimPrefix(path, dir+"/"))
 			if sum != "" && (found == nil || release.fetchedAt.After(found.fetchedAt)) {
 				found, want = release, sum
 			}

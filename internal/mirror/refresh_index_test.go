@@ -4,44 +4,83 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path"
 	"slices"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/handler"
 )
 
 // indexServer serves repository index documents that a test can change.
 type indexServer struct {
 	*httptest.Server
-	mu   sync.Mutex
-	docs map[string][]byte
+	mu       sync.Mutex
+	docs     map[string]indexDocument
+	requests []string
+}
+
+type indexDocument struct {
+	body     []byte
+	encoding string
 }
 
 func newIndexServer(t *testing.T) *indexServer {
 	t.Helper()
-	s := &indexServer{docs: map[string][]byte{}}
+	s := &indexServer{docs: map[string]indexDocument{}}
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
-		body, ok := s.docs[r.URL.Path]
+		doc, ok := s.docs[r.URL.Path]
+		etag := fmt.Sprintf("\"%x\"", sha256.Sum256(doc.body))
+		s.requests = append(s.requests, r.URL.Path+" "+r.Header.Get("If-None-Match"))
 		s.mu.Unlock()
 		if !ok {
 			http.NotFound(w, r)
 			return
 		}
-		_, _ = w.Write(body)
+		w.Header().Set("ETag", etag)
+		if r.Header.Get("If-None-Match") == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		if doc.encoding != "" {
+			w.Header().Set("Content-Encoding", doc.encoding)
+		}
+		_, _ = w.Write(doc.body)
 	}))
 	t.Cleanup(s.Close)
 	return s
 }
 
 func (s *indexServer) set(path string, body []byte) {
+	s.setEncoded(path, body, "")
+}
+
+func (s *indexServer) setEncoded(path string, body []byte, encoding string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.docs[path] = body
+	s.docs[path] = indexDocument{body: body, encoding: encoding}
+}
+
+func (s *indexServer) resetRequests() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.requests = nil
+}
+
+func (s *indexServer) checkRequests(t *testing.T, want ...string) {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !slices.Equal(s.requests, want) {
+		t.Errorf("upstream requests %q, want %q", s.requests, want)
+	}
 }
 
 func gzipped(t *testing.T, s string) []byte {
@@ -242,16 +281,23 @@ func TestRefreshRPMIndex(t *testing.T) {
 	repomdFor := func(href string) []byte {
 		return []byte(`<repomd><data type="primary"><location href="` + href + `"/></data></repomd>`)
 	}
-	idx.set(base+"/repodata/repomd.xml", repomdFor("repodata/aaaa-primary.xml.gz"))
+	oldDoc := repomdFor("repodata/aaaa-primary.xml.gz")
+	idx.set(base+"/repodata/repomd.xml", oldDoc)
 	idx.set(base+"/repodata/aaaa-primary.xml.gz", primary("10"))
 	clientFetchesCurl(t, m, "rpm", idx.URL+base+"/repodata/repomd.xml",
 		"rpm", "8.6.0-10.fc40", "updates/40/Everything/x86_64/Packages/c/curl-8.6.0-10.fc40.x86_64.rpm", idx.URL+base+"/Packages/c/curl-8.6.0-10.fc40.x86_64.rpm")
 
-	idx.set(base+"/repodata/repomd.xml", repomdFor("repodata/bbbb-primary.xml.gz"))
-	idx.set(base+"/repodata/bbbb-primary.xml.gz", primary("11"))
+	const primaryPath = "repodata/bbbb-primary.xml.gz"
+	index := primary("11")
+	doc := fmt.Sprintf(`<repomd><data type="primary"><checksum type="sha256">%x</checksum><location href="%s"/></data></repomd>`, sha256.Sum256(index), primaryPath)
+	idx.setEncoded(base+"/repodata/repomd.xml", gzipped(t, doc), "gzip")
+	idx.set(base+"/"+primaryPath, index)
+	cacheIndex(t, m, "rpm", idx.URL+base+"/"+primaryPath)
+	idx.resetRequests()
 	fetcher.reset()
 	progress := refreshOnce(t, m)
 
+	idx.checkRequests(t, fmt.Sprintf("%s/repodata/repomd.xml \"%x\"", base, sha256.Sum256(oldDoc)))
 	want := []string{idx.URL + base + "/Packages/c/curl-8.6.0-11.fc40.x86_64.rpm"}
 	if !slices.Equal(fetcher.fetched(), want) || progress.Completed != 1 {
 		t.Fatalf("progress = %+v, fetched %v; want %v", progress, fetcher.fetched(), want)
@@ -324,5 +370,75 @@ func TestRefreshIndexWithoutRecordedURLDoesNothing(t *testing.T) {
 
 	if progress := refreshOnce(t, m); progress.Completed != 0 || progress.Failed != 0 || len(fetcher.fetched()) != 0 {
 		t.Errorf("progress = %+v, fetched %v; want nothing", progress, fetcher.fetched())
+	}
+}
+
+func cacheIndex(t *testing.T, m *Mirror, ecosystem, url string) {
+	t.Helper()
+	if _, _, err := m.proxy.FetchOrCacheMetadata(t.Context(), ecosystem, "key:"+url, url, "*/*"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func debianCacheEntry(t *testing.T, m *Mirror, url string) *database.MetadataCacheEntry {
+	t.Helper()
+	entry, err := m.db.GetMetadataCache("debian", "key:"+url)
+	if err != nil || entry == nil {
+		t.Fatalf("cached %s = %v, %v", url, entry, err)
+	}
+	return entry
+}
+
+func TestRefreshUsesCachedDebianIndexes(t *testing.T) {
+	for _, location := range []string{"canonical", "by-hash"} {
+		t.Run(location, func(t *testing.T) {
+			m, fetcher, idx := setupIndexRefresh(t)
+			m.proxy.MetadataTTL = time.Hour
+			const release = "/debian/dists/stable/InRelease"
+			const packages = "/debian/dists/stable/main/binary-amd64/Packages.gz"
+			const oldFile = "pool/main/c/curl/curl_1.0-1_amd64.deb"
+			const newFile = "pool/main/c/curl/curl_1.0-2_amd64.deb"
+			index := gzipped(t, "Package: curl\nFilename: "+newFile+"\n\n")
+			digest := sha256.Sum256(index)
+			doc := []byte(fmt.Sprintf("Suite: stable\nSHA256:\n %x %d main/binary-amd64/Packages.gz\n", digest, len(index)))
+			idx.set(release, doc)
+			idx.set(packages, index)
+			cachedPath := packages
+			if location == "by-hash" {
+				cachedPath = fmt.Sprintf("%s/by-hash/SHA256/%x", path.Dir(packages), digest)
+				idx.set(cachedPath, index)
+			}
+			clientFetchesCurl(t, m, "debian", idx.URL+release, "deb", "1.0-1", oldFile, idx.URL+"/debian/"+oldFile)
+			cacheIndex(t, m, "debian", idx.URL+cachedPath)
+			accessed := time.Now().UTC().Add(-30 * time.Minute).Truncate(time.Second)
+			if _, err := m.db.Exec(m.db.Rebind("UPDATE metadata_cache SET last_accessed_at = ? WHERE ecosystem = ? AND name IN (?, ?)"),
+				accessed, "debian", "key:"+idx.URL+release, "key:"+idx.URL+cachedPath); err != nil {
+				t.Fatal(err)
+			}
+
+			conditional := fmt.Sprintf("%s \"%x\"", release, sha256.Sum256(doc))
+			idx.resetRequests()
+			fetcher.reset()
+			progress := refreshOnce(t, m)
+			idx.checkRequests(t, conditional)
+			if progress.Completed != 1 || progress.Failed != 0 || !slices.Equal(fetcher.fetched(), []string{idx.URL + "/debian/" + newFile}) {
+				t.Fatalf("refresh = %+v, fetched %v", progress, fetcher.fetched())
+			}
+			for cached, wrongBody := range map[string][]byte{release: []byte("Suite: old\n"), cachedPath: gzipped(t, "Package: other\n")} {
+				entry := debianCacheEntry(t, m, idx.URL+cached)
+				if !entry.LastAccessedAt.Valid || !entry.LastAccessedAt.Time.Equal(accessed) {
+					t.Errorf("%s last accessed = %v, want %v", cached, entry.LastAccessedAt, accessed)
+				}
+				if _, _, err := m.proxy.Storage.Store(t.Context(), entry.StoragePath, bytes.NewReader(wrongBody)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			idx.resetRequests()
+			progress = refreshOnce(t, m)
+			idx.checkRequests(t, conditional, release+" ", packages+" ")
+			if progress.Completed != 0 || progress.Failed != 0 {
+				t.Errorf("refresh after corrupting cached indexes = %+v", progress)
+			}
+		})
 	}
 }
