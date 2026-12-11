@@ -49,7 +49,12 @@ func pruneDuringPull(t *testing.T, db *DB, now time.Time, point string, pull fun
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
-	if err := db.PruneImageManifests(testTagRepo, 0, now.Add(time.Minute)); err != nil {
+	err := db.PruneImageManifests(testTagRepo, 0, now.Add(time.Minute))
+	// Only this prune races a pull. A later one starting another would leave
+	// it writing while the test closes the database, which Windows then
+	// cannot remove.
+	imagePruneHook = nil
+	if err != nil {
 		t.Fatalf("PruneImageManifests: %v", err)
 	}
 	if err := <-pulled; err != nil {
@@ -111,7 +116,6 @@ func TestPruneImageManifestsKeepsAManifestTaggedMeanwhile(t *testing.T) {
 			t.Run(tc.name+" at "+point, func(t *testing.T) {
 				defer func(n int) { imagePruneBatch = n }(imagePruneBatch)
 				imagePruneBatch = 1
-				defer func() { imagePruneHook = nil }()
 
 				runWithBothDatabases(t, func(t *testing.T, db *DB) {
 					now := time.Now()

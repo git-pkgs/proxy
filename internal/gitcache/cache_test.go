@@ -1010,7 +1010,10 @@ func TestCloneChecksUpstreamOnce(t *testing.T) {
 func TestInfoRefsRefusedWhileRefusalStands(t *testing.T) {
 	upstream := newFakeUpstream(t)
 	upstream.newRepo("repo")
-	tc := newTestCache(t, upstream.server.URL, func(o *Options) { o.RefreshWait = 100 * time.Millisecond })
+	// RefreshWait is over only once the test says so, so the check that finds
+	// the refusal is waited for however slow the runner is.
+	waitOver := make(chan time.Time)
+	tc := newTestCache(t, upstream.server.URL, func(o *Options) { o.refreshWaitOver = waitOver })
 	tc.clone(t, "repo")
 
 	upstream.status.Store(http.StatusForbidden)
@@ -1020,6 +1023,7 @@ func TestInfoRefsRefusedWhileRefusalStands(t *testing.T) {
 	upstream.status.Store(0)
 	release := upstream.holdRequests()
 	defer release()
+	close(waitOver)
 	// Protocol v0 advertises the refs in the info/refs response itself.
 	if out, err := tryGit(t, "", "-c", "protocol.version=0", "ls-remote", tc.url("repo")); err == nil {
 		t.Errorf("advertised refs while the refusal stands:\n%s", out)
