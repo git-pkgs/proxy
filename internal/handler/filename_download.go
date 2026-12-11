@@ -82,8 +82,9 @@ func (p *Proxy) probeFilename(w http.ResponseWriter, r *http.Request, req Artifa
 		return true
 	}
 	size, mediaType, err := p.Fetcher.Head(ctx, req.DownloadURL)
+	// A registry can refuse HEAD and still serve the GET.
 	var status *fetch.StatusError
-	if errors.As(err, &status) && status.Code == http.StatusMethodNotAllowed {
+	if errors.As(err, &status) || errors.Is(err, fetch.ErrUpstreamDown) {
 		return false
 	}
 	if errors.Is(err, fetch.ErrNotFound) {

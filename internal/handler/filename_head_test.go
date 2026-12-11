@@ -70,3 +70,41 @@ func testGemHead(t *testing.T, probe bool) {
 		t.Errorf("registry methods %v, want %v", methods, want)
 	}
 }
+
+func TestGemHeadFallsBackWhenRegistryRefusesHead(t *testing.T) {
+	for _, code := range []int{http.StatusForbidden, http.StatusMethodNotAllowed, http.StatusNotImplemented} {
+		t.Run(strconv.Itoa(code), func(t *testing.T) {
+			const body = "gem bytes"
+			var methods []string
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				methods = append(methods, r.Method)
+				if r.Method == http.MethodHead {
+					w.WriteHeader(code)
+					return
+				}
+				_, _ = io.WriteString(w, body)
+			}))
+			defer upstream.Close()
+			p, db, _, _ := setupTestProxy(t)
+			f := fetch.NewFetcher(fetch.WithHTTPClient(upstream.Client()))
+			defer func() { _ = f.Close() }()
+			p.Fetcher = f
+			p.ProbeArtifactHeaders = true
+			routes := NewGemHandlerWithUpstream(p, "http://proxy", upstream.URL).Routes()
+
+			req := httptest.NewRequest(http.MethodHead, "/gems/demo-1.0.gem", nil)
+			w := httptest.NewRecorder()
+			routes.ServeHTTP(w, req.WithContext(ServingHead(req.Context())))
+
+			if w.Code != http.StatusOK || w.Header().Get(headerContentLength) != strconv.Itoa(len(body)) {
+				t.Fatalf("HEAD = %d, length %s", w.Code, w.Header().Get(headerContentLength))
+			}
+			if want := []string{http.MethodHead, http.MethodGet}; !slices.Equal(methods, want) {
+				t.Errorf("registry methods %v, want %v", methods, want)
+			}
+			if record, err := db.GetArtifact("pkg:gem/demo@1.0", "demo-1.0.gem"); err != nil || record == nil {
+				t.Fatalf("cached archive = %v, err %v", record, err)
+			}
+		})
+	}
+}
