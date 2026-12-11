@@ -96,16 +96,19 @@ func Version(packageName, specifier string, packument []byte, options Options) (
 // map, which cooldown needs. A full document without a time map, as some
 // registries serve, is not abbreviated, and neither is anything that is not
 // a JSON object.
+//
+// Only the member names decide it, so they are read without checking the
+// values: a document with a malformed value is still told apart, and is
+// rejected later, when it is rewritten.
 func Abbreviated(body []byte) bool {
 	var hasTime, hasModified bool
-	err := jsonscan.EachMember(body, func(m jsonscan.Member) error {
-		switch key := m.Key(body); {
+	err := jsonscan.EachKeyLoose(body, func(key []byte) {
+		switch {
 		case jsonscan.KeyIs(key, "time"):
 			hasTime = true
 		case jsonscan.KeyIs(key, "modified"):
 			hasModified = true
 		}
-		return nil
 	})
 	return err == nil && hasModified && !hasTime
 }
@@ -204,11 +207,8 @@ type npmPackument struct {
 // indexNPMPackument reads the document once: the versions object and each
 // entry's dist member are found in the same pass as the top-level members.
 func indexNPMPackument(body []byte) (*npmPackument, error) {
-	if !json.Valid(body) {
-		return nil, errors.New("npm metadata is not valid JSON")
-	}
 	doc := &npmPackument{body: body, versionsAt: -1, timeAt: -1, tagsAt: -1}
-	_, err := jsonscan.WalkObject(body, 0, func(keyStart, keyEnd, valStart int) (int, error) {
+	end, err := jsonscan.WalkObject(body, 0, func(keyStart, keyEnd, valStart int) (int, error) {
 		key := body[keyStart:keyEnd]
 		isVersions := jsonscan.KeyIs(key, "versions")
 		var valEnd int
@@ -235,6 +235,9 @@ func indexNPMPackument(body []byte) (*npmPackument, error) {
 		doc.members = append(doc.members, jsonscan.Member{KeyStart: keyStart, KeyEnd: keyEnd, ValStart: valStart, ValEnd: valEnd})
 		return valEnd, nil
 	})
+	if err == nil && !jsonscan.OnlySpace(body[end:]) {
+		err = errors.New("npm metadata has content after the document")
+	}
 	return doc, err
 }
 

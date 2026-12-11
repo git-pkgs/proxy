@@ -973,7 +973,7 @@ func (h *NPMHandler) readVersionData(ctx context.Context, packumentURL, cacheKey
 	entry, _ := jsonscan.Lookup(res.body, "versions", version)
 	published, _, err := jsonscan.LookupString(res.body, "time", version)
 	if err != nil {
-		return npmVersionData{}, false, fmt.Errorf("parsing npm metadata: %w", err)
+		return npmVersionData{}, false, fmt.Errorf("parsing npm metadata: %w: %w", errMalformedMetadata, err)
 	}
 	return npmVersionData{entry: entry, published: published}, res.fromCache || res.stale, nil
 }
