@@ -91,8 +91,9 @@ func storedMetadataKey(ecosystem, cacheKey, upstreamURL, accept, acceptEncoding 
 }
 
 // storedMetadataMiss fetches a document storedMetadata found no fresh copy
-// of, sharing the fetch among concurrent callers with the same key. A forced refresh waits for the
-// cached row to change, including a 304 that only advances fetched_at.
+// of, sharing the fetch among concurrent callers with the same key. A forced
+// refresh waits for the cached row to change, including a 304 that only
+// advances fetched_at.
 func (p *Proxy) storedMetadataMiss(ctx context.Context, key, ecosystem, cacheKey, upstreamURL, accept, acceptEncoding string, validate func(io.Reader) error, gone string, revalidate *database.MetadataCacheEntry) metadataResult {
 	state := func(ctx context.Context) (*database.MetadataCacheEntry, bool) {
 		entry, fresh := p.storedMetadataEntryState(ctx, ecosystem, cacheKey, acceptEncoding, gone)

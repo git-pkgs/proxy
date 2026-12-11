@@ -187,7 +187,7 @@ func isCondaRepodataVariant(filename string) bool {
 	return strings.HasPrefix(filename, "repodata") || strings.HasPrefix(filename, "current_repodata")
 }
 
-// handleRepodataVariant serves repodata.json.bz2 from the metadata cache,
+// handleRepodataVariant serves compressed repodata from the metadata cache,
 // unless cooldown is on: the proxy filters only the JSON, so a compressed
 // copy would list versions still in cooldown.
 func (h *CondaHandler) handleRepodataVariant(w http.ResponseWriter, r *http.Request) {
@@ -561,7 +561,7 @@ func (h *CondaHandler) proxyCached(w http.ResponseWriter, r *http.Request) {
 	cacheKey := h.metadataCacheKey(r.URL.Path)
 	// Large JSON indexes can exceed the metadata limit uncompressed. Conda
 	// clients decode Content-Encoding, so cache and relay gzip verbatim. The
-	// already-compressed repodata.json.bz2 route must stay on identity.
+	// already-compressed .bz2 and .zst routes must stay on identity.
 	acceptEncoding := "identity"
 	if strings.HasSuffix(r.URL.Path, ".json") {
 		acceptEncoding = "gzip"
