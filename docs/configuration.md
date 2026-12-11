@@ -72,6 +72,7 @@ storage:
 | `storage.retention.default` | `PROXY_STORAGE_RETENTION_DEFAULT` | - | Evict artifacts not served for this long (e.g. "30d"); see [Retention](#retention) |
 | `storage.retention.sweep_interval` | `PROXY_STORAGE_RETENTION_SWEEP_INTERVAL` | - | How often expired artifacts are looked for (default: "10m", at least "1m") |
 | `storage.retention.keep_latest` | - | - | Keep this many of the newest cached versions of each package, or images of each repository, from eviction by age (default: 0); see [Retention](#retention) |
+| `storage.retention.metadata` | `PROXY_STORAGE_RETENTION_METADATA` | - | Delete the records of versions whose files were all evicted and that were not requested for this long (e.g. "90d"; default: off); see [Pruning metadata](#pruning-metadata) |
 
 `storage.max_size` counts cached artifacts and cached metadata documents (`cache_metadata`). When the total goes over the limit, the least recently served entries of either kind are evicted first; an evicted metadata document is fetched from upstream again on the next request for it. Pushed artifacts are not counted or evicted. An artifact replaced by a refetch stays in storage for at least an hour, or `storage.direct_serve_ttl` if longer, so requests already reading it can finish, and storage use can exceed the limit by what was replaced in that time.
 
@@ -180,6 +181,27 @@ An evicted artifact is fetched again from upstream on the next request. Packages
 Expired artifacts are not deleted right away. Their records are cleared and the files wait in the same queue a replaced artifact goes through, for at least an hour (or `storage.direct_serve_ttl` if longer), so downloads already in progress can finish. `storage.max_size` counts the space as free from the moment the record is cleared. Once that wait is over, each minute the queue is worked through for up to 30 seconds, pausing until the next minute after a delete fails. One sweep clears at most 10,000 artifacts, so the first sweep over a large, old cache spreads its evictions, and the downloads that bring popular artifacts back, over several intervals.
 
 With several proxies sharing one database and `database.hit_flush_interval` set, a proxy's sweep cannot see downloads another proxy has not written yet. Keep retention durations well above the flush interval.
+
+#### Pruning metadata
+
+Eviction, by retention or by `storage.max_size`, removes a file but keeps the records of its package and version, so the package and version counts on the dashboard and in `/stats` keep growing. Set `metadata` to delete those records once nobody has asked for the version for that long:
+
+```yaml
+storage:
+  retention:
+    metadata: "90d"
+```
+
+With each sweep, a version is deleted together with its artifact records when every one of its files has been evicted and none was requested within the period, counted from the eviction for a file that was never requested. A package goes once it has no versions left. The proxy keeps:
+
+- versions with a pushed (`local`) file,
+- versions a project's SBOM lists, and the packages such projects list,
+- container image repositories, which have tag or manifest records,
+- versions with no artifact record at all, such as those only cooldown or enrichment looked up.
+
+A pruned version is recorded again like a new one when it is next requested. What the proxy had stored for it is lost: its `published_at`, `license` and `integrity`, and the download count and last access time of its files. The publish time is looked up from upstream again where cooldown needs it. Stored vulnerability data is kept per package name and is not touched.
+
+`metadata` is off by default, as is `"0"` or an empty value. It runs with the retention sweep every `sweep_interval`, also when no retention rule is set, and deletes at most 10,000 versions per sweep.
 
 ### Amazon S3
 

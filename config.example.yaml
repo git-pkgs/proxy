@@ -126,6 +126,12 @@ storage:
     # blobs of this many images per repository, those a tag most recently
     # pointed at. 0 keeps none.
     # keep_latest: 2
+    # Delete the records of versions whose files have all been evicted and
+    # that were not requested for this long, then packages left without
+    # versions. Their published_at, license and integrity are lost. Pushed
+    # files, versions a project lists and container images are kept. Runs
+    # every sweep_interval, also without a retention rule. "0" or empty is off.
+    # metadata: "90d"
 
   # Store fetched artifacts. Set to false to stream every download from
   # upstream without storing it; metadata filtering, cooldown and the

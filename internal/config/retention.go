@@ -72,6 +72,10 @@ func (c *Config) RetentionRules(reg *retention.Registry) (retention.Rules, error
 	}
 	rules.KeepLatest = r.KeepLatest
 
+	if rules.Metadata, err = parseRetentionDuration("storage.retention.metadata", r.Metadata); err != nil {
+		return retention.Rules{}, err
+	}
+
 	for _, key := range sortedKeys(r.Ecosystems) {
 		field := "storage.retention.ecosystems." + key
 		if !retention.IsKnown(key) {
