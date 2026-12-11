@@ -116,6 +116,35 @@ func TestEachKeyLoose(t *testing.T) {
 	}
 }
 
+func TestWalkArrayNested(t *testing.T) {
+	doc := []byte(` [ 1 , [ "a]" , [ ] ] , {"k":[2]} , "x" ] tail`)
+	var got []string
+	var visit func(start int) (int, error)
+	visit = func(start int) (int, error) {
+		if doc[start] == '[' {
+			return WalkArray(doc, start, visit)
+		}
+		end, err := SkipValue(doc, start)
+		if err == nil {
+			got = append(got, string(doc[start:end]))
+		}
+		return end, err
+	}
+	end, err := WalkArray(doc, 0, visit)
+	if err != nil || string(doc[end:]) != " tail" {
+		t.Fatalf("end = %d, %v", end, err)
+	}
+	if want := []string{`1`, `"a]"`, `{"k":[2]}`, `"x"`}; !slices.Equal(got, want) {
+		t.Errorf("elements = %v, want %v", got, want)
+	}
+	for _, bad := range []string{`{}`, `[1`, `[1,`, `[1,]`, `[,1]`, `[1 2]`, `[`} {
+		doc = []byte(bad)
+		if _, err := WalkArray(doc, 0, visit); !errors.Is(err, ErrMalformed) {
+			t.Errorf("%s: err = %v, want ErrMalformed", bad, err)
+		}
+	}
+}
+
 func TestWalkObjectNested(t *testing.T) {
 	doc := []byte(` { "a" : 1 , "b":{"c":[true,{"x":"}"}], "d" : {} } ,"e":"x\"y" } tail`)
 	var got []string

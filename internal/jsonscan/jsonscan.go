@@ -469,33 +469,48 @@ func looseValue(data []byte, i int) int {
 // EachElement calls fn with each element of the array arr holds, in
 // order, and stops early with fn's error if fn returns one.
 func EachElement(arr []byte, fn func(element []byte) error) error {
-	i := skipJSONSpace(arr, 0)
-	if i >= len(arr) || arr[i] != '[' {
-		return ErrMalformed
+	_, err := WalkArray(arr, 0, func(start int) (int, error) {
+		end, err := skipJSONValue(arr, start)
+		if err != nil {
+			return 0, err
+		}
+		return end, fn(arr[start:end])
+	})
+	return err
+}
+
+// WalkArray visits the elements of the array starting at data[i] and returns
+// the index just past it. element is called with the index each element
+// starts at and returns the index just past it: from SkipValue to pass over
+// it, or from a nested WalkObject or WalkArray to visit it in the same pass.
+func WalkArray(data []byte, i int, element func(start int) (int, error)) (int, error) {
+	i = skipJSONSpace(data, i)
+	if i >= len(data) || data[i] != '[' {
+		return 0, ErrMalformed
 	}
-	i = skipJSONSpace(arr, i+1)
-	if i < len(arr) && arr[i] == ']' {
-		return nil
+	i = skipJSONSpace(data, i+1)
+	if i < len(data) && data[i] == ']' {
+		return i + 1, nil
 	}
 	for {
-		end, err := skipJSONValue(arr, i)
+		if i >= len(data) {
+			return 0, ErrMalformed
+		}
+		end, err := element(i)
 		if err != nil {
-			return err
+			return 0, err
 		}
-		if err := fn(arr[i:end]); err != nil {
-			return err
+		next := skipJSONSpace(data, end)
+		if next >= len(data) {
+			return 0, ErrMalformed
 		}
-		next := skipJSONSpace(arr, end)
-		if next >= len(arr) {
-			return ErrMalformed
-		}
-		switch arr[next] {
+		switch data[next] {
 		case ',':
-			i = skipJSONSpace(arr, next+1)
+			i = skipJSONSpace(data, next+1)
 		case ']':
-			return nil
+			return next + 1, nil
 		default:
-			return ErrMalformed
+			return 0, ErrMalformed
 		}
 	}
 }
