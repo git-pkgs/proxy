@@ -98,31 +98,34 @@ func runNamedRepositories(t *testing.T, driver string) {
 			t.Error(err)
 		}
 	}()
-	get := func(path string) (int, string) {
-		t.Helper()
-		resp, err := client.Get(cfg.BaseURL + path)
-		if err != nil {
-			t.Fatal(err)
+	// getter returns a GET helper that fails t, the subtest it runs in.
+	getter := func(t *testing.T) func(path string) (int, string) {
+		return func(path string) (int, string) {
+			t.Helper()
+			resp, err := client.Get(cfg.BaseURL + path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			body, err := io.ReadAll(resp.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return resp.StatusCode, string(body)
 		}
-		defer func() { _ = resp.Body.Close() }()
-		body, err := io.ReadAll(resp.Body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return resp.StatusCode, string(body)
 	}
 
 	t.Run("metadata", func(t *testing.T) {
-		assertRepositoryMetadata(t, cfg.BaseURL, get)
+		assertRepositoryMetadata(t, cfg.BaseURL, getter(t))
 	})
 	t.Run("artifacts", func(t *testing.T) {
-		assertRepositoryArtifacts(t, get, publicCounts, corpCounts)
+		assertRepositoryArtifacts(t, getter(t), publicCounts, corpCounts)
 	})
 	t.Run("cooldown profile", func(t *testing.T) {
-		assertRepositoryCooldownProfile(t, cfg.BaseURL, get)
+		assertRepositoryCooldownProfile(t, cfg.BaseURL, getter(t))
 	})
 	t.Run("routing", func(t *testing.T) {
-		assertRepositoryRouting(t, get)
+		assertRepositoryRouting(t, getter(t))
 	})
 }
 
