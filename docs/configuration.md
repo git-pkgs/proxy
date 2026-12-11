@@ -1521,7 +1521,17 @@ check, such as `pkg:rubygems/...` for `pkg:gem/...` or `pkg:crates/...` for
 (for `proxy mirror` only; pulls are `oci`), `gem`, `generic`, `golang`, `helm`,
 `hex`, `maven`, `npm`, `nuget`, `oci`, `pub`, `pypi`, `rpm`, `swift` and
 `terraform`.
-An empty list disables the policy. Restart the proxy after changing the list.
+An empty list disables the policy.
+
+To apply a changed list without a restart, send `serve` a `SIGHUP`
+(`kill -HUP <pid>`, or `docker kill --signal=HUP <container>`). The proxy loads
+its configuration again, from the file, environment variables and flags as at
+startup, validates all of it as at startup, and applies the new denylist; any
+other change still takes a restart. If the configuration is invalid, or a Swift
+source repository can't be resolved, the reload is rejected with an error in the
+log and the current denylist stays in place. A download already being sent is
+not cut off. Cached metadata is not fetched again: the next request for it is
+filtered by the new list. Each replica reloads on its own signal.
 
 An entry can also be an object with the PURL and a reason, such as an advisory
 ID or a link, which the proxy adds to the `403` it answers for that version so
@@ -1573,8 +1583,9 @@ Names and versions are compared the way each ecosystem treats them:
   the source repository, as SBOM tools and GHSA advisories write it:
   `pkg:swift/github.com/apple/swift-nio@2.62.0`. The proxy looks a source
   repository up through `upstream.swift`'s `/identifiers` when `serve` or
-  `proxy mirror` starts and denies every identity listed for it; neither runs
-  when one can't be resolved.
+  `proxy mirror` starts, and when `serve` reloads the denylist, and denies
+  every identity listed for it; neither starts, and a reload is rejected, when
+  one can't be resolved.
 - An OCI entry names the repository as it is pulled through the proxy and a
   digest or tag: `pkg:oci/library/alpine@sha256:<digest>` refuses the blob or
   manifest with that digest, including a manifest a tag resolves to, and

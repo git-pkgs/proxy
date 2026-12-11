@@ -547,7 +547,7 @@ cooldown:
 # Exact versions to deny, independently of cooldown and scanning.
 # Metadata filtering: npm, PyPI and Cargo. Shared artifact downloads, including
 # cache hits, are blocked with 403; signed APT metadata is left unchanged.
-# Use versioned PURLs without qualifiers/subpaths. Restart after changes.
+# Use versioned PURLs without qualifiers/subpaths. Send SIGHUP to reload.
 # An entry may give a reason, shown to clients in the 403.
 # denylist:
 #   packages:

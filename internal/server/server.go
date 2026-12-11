@@ -76,6 +76,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/git-pkgs/proxy/internal/protocol"
@@ -140,6 +141,12 @@ type Server struct {
 	scheduler   *mirror.Scheduler
 	git         *gitcache.Cache
 	cooldown    *cooldownView
+
+	// proxy is the proxy serve configured, once it has, for ReloadDenylist.
+	proxy atomic.Pointer[handler.Proxy]
+	// reloadMu keeps denylist reloads in order, so the last one requested
+	// is the one that stays in place.
+	reloadMu sync.Mutex
 
 	// browseLimits overrides defaultBrowseLimits when set; tests use it.
 	browseLimits archives.StreamOptions
@@ -336,6 +343,7 @@ func (s *Server) serve(listener net.Listener) error {
 	if err := ConfigureDenylist(s.cfg, proxy); err != nil {
 		return err
 	}
+	s.proxy.Store(proxy)
 
 	if err := s.configureGitCache(artifactClient); err != nil {
 		return err

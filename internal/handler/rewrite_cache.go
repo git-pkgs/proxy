@@ -33,11 +33,11 @@ import (
 //
 // Entries are keyed by a hash of the raw document, so new bytes from upstream
 // are rewritten again rather than served stale. Everything else a rewrite
-// depends on is fixed for the life of the process: the proxy URL is part of
-// the key, and the denylist is loaded at startup. The exception is cooldown,
-// which depends on the time of the request: with cooldown on, entries expire
-// when the first version they held back leaves cooldown (see
-// cooldown_expiry.go).
+// depends on is part of the key or fixed for the life of the process: the
+// proxy URL and the denylist, which can be reloaded, are in the key (see
+// Proxy.rewriteKey). The exception is cooldown, which depends on the time of
+// the request: with cooldown on, entries expire when the first version they
+// held back leaves cooldown (see cooldown_expiry.go).
 //
 // Each entry keeps the ETag of its output, so clients can revalidate their
 // copy without the output being hashed again on every request. Dates are not
@@ -142,8 +142,9 @@ func metadataETag(out []byte) string {
 }
 
 // rewriteConfigNonce stands for the configuration a rewrite reads at startup,
-// such as the denylist and cooldown rules, in ETags derived from a rewrite's
-// inputs. It changes on every start, so no ETag outlives the configuration it
+// such as the cooldown rules, in ETags derived from a rewrite's inputs. A
+// reloaded denylist needs no part in them: what it changes, the versions
+// kept, is already one of the inputs. It changes on every start, so no ETag outlives the configuration it
 // was derived under.
 var rewriteConfigNonce = rand.Text()
 
@@ -199,6 +200,32 @@ func rewriteCacheKeyForDigest(ecosystem, proxyURL, name, digest string) string {
 	return strings.Join([]string{ecosystem, proxyURL, name, digest}, "\x00")
 }
 
+// rewriteKey is the rewrite cache's key for the document with the given
+// digest, or for in when the digest isn't known, as rewritten under the
+// proxy's current denylist. Entries rewritten under a denylist that has since
+// been replaced are never found again and age out of the cache. Without a
+// denylist the key is rewriteCacheKey's.
+//
+// current reports whether the denylist is still the one the key was made
+// under. A rewrite that reads the denylist only after rewriteKey, and is
+// cached only while current holds, was filtered by the denylist its key
+// names: a reload in between leaves its output uncached.
+func (p *Proxy) rewriteKey(ecosystem, proxyURL, name, digest string, in []byte) (key string, current func() bool) {
+	// The fingerprint keyed by and the generation checked come from one
+	// snapshot, so they name the same entries.
+	snapshot := p.Denylist.Snapshot()
+	current = func() bool { return p.Denylist.Snapshot().Generation == snapshot.Generation }
+	if digest != "" {
+		key = rewriteCacheKeyForDigest(ecosystem, proxyURL, name, digest)
+	} else {
+		key = rewriteCacheKey(ecosystem, proxyURL, name, in)
+	}
+	if snapshot.Fingerprint != "" {
+		key += "\x00denylist:" + snapshot.Fingerprint
+	}
+	return key, current
+}
+
 // get returns the cached rewrite for key, if there is one.
 func (c *rewriteCache) get(key string) (rewrittenMetadata, bool) {
 	if c == nil {
@@ -251,10 +278,16 @@ func (c *rewriteCache) remove(el *list.Element) {
 // rewrite itself always runs to completion, so the result is cached for the
 // next request.
 func (c *rewriteCache) rewrite(ctx context.Context, key string, in []byte, expiry func(start time.Time) time.Time, rewrite func([]byte) ([]byte, error)) (rewrittenMetadata, error) {
+	return c.rewriteKeeping(ctx, key, in, expiry, nil, rewrite)
+}
+
+// rewriteKeeping is rewrite that caches the result only if keep, when given,
+// reports true once the rewrite is done (see produce).
+func (c *rewriteCache) rewriteKeeping(ctx context.Context, key string, in []byte, expiry func(start time.Time) time.Time, keep func() bool, rewrite func([]byte) ([]byte, error)) (rewrittenMetadata, error) {
 	if c == nil {
 		return rewriteWithETag(in, rewrite)
 	}
-	return c.produce(ctx, key, expiry, func() (rewrittenMetadata, error) {
+	return c.produce(ctx, key, expiry, keep, func() (rewrittenMetadata, error) {
 		m, err := rewriteWithETag(in, rewrite)
 		if err == nil {
 			m.gzipped = gzipIfSmaller(m.plain)
@@ -264,8 +297,10 @@ func (c *rewriteCache) rewrite(ctx context.Context, key string, in []byte, expir
 }
 
 // produce is rewrite for a document that build makes with its validators
-// and gzip copy.
-func (c *rewriteCache) produce(ctx context.Context, key string, expiry func(start time.Time) time.Time, build func() (rewrittenMetadata, error)) (rewrittenMetadata, error) {
+// and gzip copy. It caches the result only if keep, when given, reports true
+// once build has returned; callers sharing the rewrite get the result either
+// way.
+func (c *rewriteCache) produce(ctx context.Context, key string, expiry func(start time.Time) time.Time, keep func() bool, build func() (rewrittenMetadata, error)) (rewrittenMetadata, error) {
 
 	c.mu.Lock()
 	if e, ok := c.lookup(key, c.clock()); ok {
@@ -291,7 +326,7 @@ func (c *rewriteCache) produce(ctx context.Context, key string, expiry func(star
 	defer func() {
 		c.mu.Lock()
 		delete(c.inFlight, key)
-		if f.err == nil {
+		if f.err == nil && (keep == nil || keep()) {
 			var expires time.Time
 			if expiry != nil {
 				expires = expiry(start)
@@ -349,7 +384,9 @@ func (c *rewriteCache) add(e *rewriteEntry) {
 // cachedRewrite rewrites a metadata document through the proxy's rewrite
 // cache and returns it with its validators. digest identifies in when the
 // metadata cache stored it, and is empty otherwise; when known it keys the
-// cache, so the document isn't hashed again.
+// cache, so the document isn't hashed again. rewrite reads the denylist when
+// it runs; denied versions a caller read before belong in digest, as
+// variantDigest puts them (see Proxy.rewriteKey).
 //
 // With cooldown on, the cached rewrite expires when the first version it
 // held back leaves cooldown, and after p.cooldownRewriteTTL at the latest. Its
@@ -368,10 +405,7 @@ func (p *Proxy) cachedRewrite(ctx context.Context, ecosystem, proxyURL, name str
 	cooldown := p.cooldownEnabled()
 
 	if p.rewrites != nil {
-		key := rewriteCacheKeyForDigest(ecosystem, proxyURL, name, digest)
-		if digest == "" {
-			key = rewriteCacheKey(ecosystem, proxyURL, name, in)
-		}
+		key, current := p.rewriteKey(ecosystem, proxyURL, name, digest, in)
 		var expiry func(time.Time) time.Time
 		if cooldown {
 			// Recording runs from before the rewrite until after it, so it
@@ -380,7 +414,7 @@ func (p *Proxy) cachedRewrite(ctx context.Context, ecosystem, proxyURL, name str
 			defer p.unwatchCooldown(rec)
 			expiry = func(start time.Time) time.Time { return p.cooldownExpiry(rec, start) }
 		}
-		m, err := p.rewrites.rewrite(ctx, key, in, expiry, rewriteOnly)
+		m, err := p.rewrites.rewriteKeeping(ctx, key, in, expiry, current, rewriteOnly)
 		if err == nil {
 			m.lastModified = p.metadataDate(ecosystem, proxyURL, name, m.etag)
 		}
@@ -406,7 +440,10 @@ func (p *Proxy) cachedRewrite(ctx context.Context, ecosystem, proxyURL, name str
 // memory uncompressed. rewrite is given a way to open the stored document,
 // as often as it needs to read it, and writes the rewritten document to w.
 // The result is cached under the same key cachedRewrite uses for the
-// document, and expires the same way with cooldown on.
+// document, and expires the same way with cooldown on. rewrite must read
+// the denylist itself, not be given what the caller read before: only then
+// does the result match the denylist its key was made under (see
+// Proxy.rewriteKey).
 //
 // It returns errMetadataNotStored without the rewrite cache, which the
 // result has to be kept in.
@@ -420,8 +457,8 @@ func (p *Proxy) streamedRewrite(ctx context.Context, ecosystem, proxyURL, name s
 		defer p.unwatchCooldown(rec)
 		expiry = func(start time.Time) time.Time { return p.cooldownExpiry(rec, start) }
 	}
-	key := rewriteCacheKeyForDigest(ecosystem, proxyURL, name, entry.ContentDigest.String)
-	m, err := p.rewrites.produce(ctx, key, expiry, func() (rewrittenMetadata, error) {
+	key, current := p.rewriteKey(ecosystem, proxyURL, name, entry.ContentDigest.String, nil)
+	m, err := p.rewrites.produce(ctx, key, expiry, current, func() (rewrittenMetadata, error) {
 		// The rewrite runs to completion for the cache even when the
 		// caller leaves.
 		readCtx := context.WithoutCancel(ctx)
@@ -509,7 +546,8 @@ func (p *Proxy) storedRewriteVariant(ecosystem, cacheKey, proxyURL, name string,
 	if variant != nil {
 		digest = variantDigest(digest, nil, variant(contentType)...)
 	}
-	m, ok := p.rewrites.get(rewriteCacheKeyForDigest(ecosystem, proxyURL, name, digest))
+	key, _ := p.rewriteKey(ecosystem, proxyURL, name, digest, nil)
+	m, ok := p.rewrites.get(key)
 	if !ok {
 		return rewrittenMetadata{}, "", false
 	}

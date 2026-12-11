@@ -158,7 +158,7 @@ func (h *CargoHandler) filterOptions() cargo.Options {
 	if policy := h.proxy.cooldown(); policy != nil {
 		o.Cooldown = policy
 	}
-	if h.proxy.Denylist != nil {
+	if !h.proxy.Denylist.Empty() {
 		o.Denied = func(name, version string) bool {
 			return h.proxy.versionDenied("cargo", name, version)
 		}
