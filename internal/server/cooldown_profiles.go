@@ -22,7 +22,6 @@ func (s *Server) mountCooldownProfiles(r chi.Router, proxy *handler.Proxy) error
 		profileProxy := proxy.WithCooldown(policy, cfg.Shortest(), cfg.Longest)
 		profileURL := strings.TrimRight(s.cfg.BaseURL, "/") + prefix
 		s.mountProtocolHandlersAt(profile, profileProxy, profileURL)
-		s.mountRepositories(profile, profileProxy, profileURL)
 		r.Mount(prefix, http.StripPrefix(prefix, profile))
 	}
 	return nil
