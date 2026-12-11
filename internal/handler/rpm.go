@@ -7,15 +7,12 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/git-pkgs/proxy/internal/metadata/rpm"
 	"github.com/git-pkgs/proxy/internal/retention"
 	"github.com/git-pkgs/purl"
 )
 
-const (
-	// Default upstream for Fedora packages
-	defaultRPMUpstream = "https://dl.fedoraproject.org/pub/fedora/linux"
-	rpmMatchCount      = 5 // full match + name + version + release + arch
-)
+const defaultRPMUpstream = "https://dl.fedoraproject.org/pub/fedora/linux"
 
 // Packages are stored as pkg:rpm/{name}, without a vendor and with the name's
 // case kept. Package rules may name a vendor the way PURLs usually do,
@@ -111,8 +108,7 @@ func cleanRPMPath(p string) string {
 // (Rocky and Alma on one mirror, say) can ship different bytes under one
 // filename.
 func (h *RPMHandler) handlePackageDownload(w http.ResponseWriter, r *http.Request, path string) {
-	// Parse the path to extract package info
-	name, version, arch := h.parseRPMPath(path)
+	name, version, arch := rpm.PathIdentity(path)
 	if name == "" {
 		// Can't parse, just proxy directly
 		h.proxyFile(w, r, path)
@@ -189,30 +185,4 @@ func (h *RPMHandler) metadataCacheKey(path string) string {
 // proxyFile proxies any file directly without caching.
 func (h *RPMHandler) proxyFile(w http.ResponseWriter, r *http.Request, path string) {
 	h.proxy.ProxyFile(w, r, fmt.Sprintf("%s/%s", h.upstreamURL, path))
-}
-
-// rpmPackagePattern matches .rpm filenames to extract name, version, release, and arch.
-// Format: {name}-{version}-{release}.{arch}.rpm
-// Examples:
-//   - nginx-1.24.0-1.fc39.x86_64.rpm
-//   - kernel-core-6.5.5-200.fc38.x86_64.rpm
-var rpmPackagePattern = regexp.MustCompile(`^(.+)-([^-]+)-([^-]+)\.([^.]+)\.rpm$`)
-
-// parseRPMPath extracts package info from a path containing an RPM filename.
-func (h *RPMHandler) parseRPMPath(path string) (name, version, arch string) {
-	// Get the filename
-	idx := strings.LastIndex(path, "/")
-	filename := path
-	if idx >= 0 {
-		filename = path[idx+1:]
-	}
-
-	// Parse the filename
-	matches := rpmPackagePattern.FindStringSubmatch(filename)
-	if len(matches) != rpmMatchCount {
-		return "", "", ""
-	}
-
-	// name, version-release, arch
-	return matches[1], matches[2] + "-" + matches[3], matches[4]
 }

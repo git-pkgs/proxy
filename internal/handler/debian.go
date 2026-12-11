@@ -6,18 +6,15 @@ import (
 	"fmt"
 	"net/http"
 	pathpkg "path"
-	"regexp"
 	"sort"
 	"strings"
 
+	"github.com/git-pkgs/proxy/internal/metadata/deb"
 	"github.com/git-pkgs/proxy/internal/retention"
 	"github.com/git-pkgs/purl"
 )
 
-const (
-	debianUpstream = "http://deb.debian.org/debian"
-	debMatchCount  = 4 // full match + name + version + arch
-)
+const debianUpstream = "http://deb.debian.org/debian"
 
 // Packages are stored as pkg:deb/{name}, without a vendor and whichever
 // configured archive they came from. Package rules may name a vendor the way
@@ -155,8 +152,7 @@ func (h *DebianHandler) handlePackageDownload(
 	r *http.Request,
 	repository, upstreamURL, path string,
 ) {
-	// Parse the path to extract package info
-	name, version, arch := h.parsePoolPath(path)
+	name, version, arch := deb.PathIdentity(path)
 	if name == "" {
 		// Can't parse, just proxy directly
 		h.proxyFile(w, r, upstreamURL, path)
@@ -293,22 +289,4 @@ func (h *DebianHandler) metadataCacheKeyFor(repository, upstreamURL, path string
 // proxyFile proxies any file directly without caching.
 func (h *DebianHandler) proxyFile(w http.ResponseWriter, r *http.Request, upstreamURL, path string) {
 	h.proxy.ProxyFile(w, r, fmt.Sprintf("%s/%s", upstreamURL, path))
-}
-
-// debPackagePattern matches .deb filenames to extract name, version, and arch.
-// Format: {name}_{version}_{arch}.deb
-var debPackagePattern = regexp.MustCompile(`^(.+)_([^_]+)_([^_]+)\.deb$`)
-
-// parsePoolPath extracts package info from a pool path.
-// Example: pool/main/n/nginx/nginx_1.18.0-6_amd64.deb
-func (h *DebianHandler) parsePoolPath(path string) (name, version, arch string) {
-	filename := path[strings.LastIndex(path, "/")+1:]
-
-	// Parse the filename
-	matches := debPackagePattern.FindStringSubmatch(filename)
-	if len(matches) != debMatchCount {
-		return "", "", ""
-	}
-
-	return matches[1], matches[2], matches[3]
 }

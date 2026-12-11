@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/git-pkgs/proxy/internal/handler"
+	"github.com/git-pkgs/proxy/internal/metadata/deb"
 	"github.com/git-pkgs/registries"
 )
 
@@ -115,7 +116,7 @@ func (m *Mirror) mirrorDeb(ctx context.Context, pv PackageVersion, tracker *prog
 		return
 	}
 	path := strings.TrimPrefix(artifact.URL, archiveURL+"/")
-	name, fileVersion, _ := handler.OSPackageIdentity("deb", path)
+	name, fileVersion, _ := deb.PathIdentity(path)
 	if name == "" {
 		fail(fmt.Errorf("%s isn't a package file the Debian handler serves", path))
 		return
