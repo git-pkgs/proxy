@@ -115,7 +115,7 @@ func (h *PyPIHandler) handleSimplePackage(w http.ResponseWriter, r *http.Request
 	cooldown := h.proxy.cooldownApplies("pypi", name)
 	if !cooldown {
 		if stored, contentType, ok := h.proxy.storedRewriteVariant("pypi", cacheKey, h.proxyURL, cacheKey, func(contentType string) []string {
-			return simpleRewriteVariant(contentType, nil)
+			return h.simpleRewriteVariant(name, contentType, nil)
 		}); ok {
 			ensureVaryAccept(w.Header())
 			serveRewrittenMetadataAs(w, r, stored, contentType)
@@ -150,7 +150,7 @@ func (h *PyPIHandler) handleSimplePackage(w http.ResponseWriter, r *http.Request
 	}
 
 	isJSON := isJSONMediaType(contentType)
-	digest := variantDigest(upstream.digest, upstream.body, simpleRewriteVariant(contentType, filteredVersions)...)
+	digest := variantDigest(upstream.digest, upstream.body, h.simpleRewriteVariant(name, contentType, filteredVersions)...)
 	rewritten, err := h.proxy.cachedRewrite(r.Context(), "pypi", h.proxyURL, cacheKey, upstream.body, digest, func(body []byte) ([]byte, []string, error) {
 		if isJSON {
 			out, err := h.rewriteSimpleJSON(name, body, filteredVersions)
@@ -184,9 +184,15 @@ func (h *PyPIHandler) handleSimplePackage(w http.ResponseWriter, r *http.Request
 
 // simpleRewriteVariant returns what a simple page rewrite depends on besides
 // the upstream page: its content type, which picks the HTML or JSON rewrite,
-// and the versions filtered out.
-func simpleRewriteVariant(contentType string, filtered map[string]bool) []string {
-	return append([]string{contentType}, slices.Sorted(maps.Keys(filtered))...)
+// the versions filtered out and, when the denylist covers name, the denylist
+// the rewrite reads. Without the rewrite cache the page's ETag comes from
+// these, so a reload that changes which versions are denied changes it too.
+func (h *PyPIHandler) simpleRewriteVariant(name, contentType string, filtered map[string]bool) []string {
+	parts := append([]string{contentType}, slices.Sorted(maps.Keys(filtered))...)
+	if h.proxy.Denylist.Covers(canonicalPackagePURL("pypi", name)) {
+		parts = append(parts, "denylist:"+h.proxy.Denylist.Fingerprint())
+	}
+	return parts
 }
 
 func selectPyPISimpleRepresentation(accept string) string {
