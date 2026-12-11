@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"path"
@@ -56,6 +57,11 @@ var mavenChecksums = map[string]func() hash.Hash{
 
 func (h *MavenHandler) cooldownEnabled() bool {
 	return h.proxy.Cooldown != nil && h.proxy.Cooldown.Enabled()
+}
+
+// cooldownApplies reports whether cooldown applies to a package.
+func (h *MavenHandler) cooldownApplies(group, artifact string) bool {
+	return h.cooldownEnabled() && h.proxy.Cooldown.For("maven", mavenPackagePURL(group, artifact)) != 0
 }
 
 func mavenPackagePURL(group, artifact string) string {
@@ -131,15 +137,10 @@ func (h *MavenHandler) publishTime(ctx context.Context, source mavenSource, arti
 // cooldown check is to run after the download. It does so only for those
 // files of a version whose time is not stored yet; for anything else the
 // check runs before. Both files are deployed with the version, and
-// whichever a client fetches first gives its time.
+// whichever a client fetches first gives its time, also with cooldown off.
 func (h *MavenHandler) cooldownFromDownload(ctx context.Context, source mavenSource, urlPath, version string) (context.Context, bool) {
-	if !h.cooldownEnabled() || strings.HasSuffix(version, mavenSnapshot) {
-		return ctx, false
-	}
-	artifactDir := path.Dir(path.Dir(urlPath))
-	group, artifact, ok := mavenCoordinates(artifactDir)
-	if base := artifact + "-" + version; !ok || !usableMavenVersion(version) ||
-		(path.Base(urlPath) != base+".pom" && path.Base(urlPath) != base+".module") {
+	group, artifact, ok := publishFile(urlPath, version)
+	if !ok {
 		return ctx, false
 	}
 	versionPURL, packagePURL, store := h.mavenTimeKey(source, group, artifact, version)
@@ -151,10 +152,141 @@ func (h *MavenHandler) cooldownFromDownload(ctx context.Context, source mavenSou
 	}
 	return WithUpstreamLastModified(ctx, func(published time.Time) {
 		if err := h.proxy.DB.SetVersionPublishedAt(versionPURL, packagePURL, published); err != nil {
-			h.proxy.Logger.Warn("cooldown: could not store maven publish time",
+			h.proxy.Logger.Warn("could not store maven publish time",
 				"group", group, "artifact", artifact, "version", version, "error", err)
 		}
-	}), true
+	}), h.cooldownEnabled()
+}
+
+// publishFile returns the coordinates of a release's .pom or Gradle
+// .module. ok is false for any other file and for a SNAPSHOT.
+func publishFile(urlPath, version string) (group, artifact string, ok bool) {
+	if strings.HasSuffix(version, mavenSnapshot) || !usableMavenVersion(version) {
+		return "", "", false
+	}
+	group, artifact, ok = mavenCoordinates(path.Dir(path.Dir(urlPath)))
+	base := artifact + "-" + version
+	if !ok || (path.Base(urlPath) != base+".pom" && path.Base(urlPath) != base+".module") {
+		return "", "", false
+	}
+	return group, artifact, true
+}
+
+// pomTimeWait bounds a request's wait for a lookup, pomTimeLookup the lookup,
+// and pomTimeRetry the pause before a timeless lookup or a timed-out wait.
+var (
+	pomTimeWait   = time.Second
+	pomTimeLookup = 30 * time.Second
+	pomTimeRetry  = 5 * time.Minute
+)
+
+// maxTimeLookups bounds timeLookups.
+const maxTimeLookups = 10000
+
+// timeLookup is a read of a version's publish time from upstream.
+type timeLookup struct {
+	done      chan struct{} // closed when published is set
+	published time.Time
+	retry     time.Time // zero while running
+}
+
+// servePublishTime sets Last-Modified on a release's .pom or .module to the
+// version's publish time. cached is false for a file fetched just now.
+func (h *MavenHandler) servePublishTime(w http.ResponseWriter, r *http.Request, source mavenSource, urlPath, version string, cached bool) {
+	group, artifact, ok := publishFile(urlPath, version)
+	if !ok {
+		return
+	}
+	versionPURL, _, ok := h.mavenTimeKey(source, group, artifact, version)
+	if !ok {
+		return
+	}
+	var published time.Time
+	if stored, ok := h.proxy.storedPublishTime(versionPURL); ok {
+		published = stored
+	} else if !h.cooldownApplies(group, artifact) {
+		// With cooldown, checkCooldown has already asked upstream.
+		published = h.waitTime(r.Context(), h.lookupTime(source, path.Dir(path.Dir(urlPath)), version, versionPURL, cached))
+	}
+	if published.IsZero() {
+		return
+	}
+	// Never later than the response (RFC 9110 8.8.2.1); a client's cooldown
+	// then holds a future-dated version, as the proxy's does.
+	w.Header().Set(headerLastModified, minTime(published, time.Now()).UTC().Format(http.TimeFormat))
+}
+
+// lookupTime returns key's lookup, starting one in the background unless one
+// runs or ended under pomTimeRetry ago; nil when timeLookups is full.
+func (h *MavenHandler) lookupTime(source mavenSource, artifactDir, version, key string, cached bool) *timeLookup {
+	h.timeMu.Lock()
+	defer h.timeMu.Unlock()
+	now := time.Now()
+	if l := h.timeLookups[key]; l != nil && (l.retry.IsZero() || now.Before(l.retry)) {
+		return l
+	}
+	if len(h.timeLookups) >= maxTimeLookups {
+		// Drop ended lookups that may run again.
+		maps.DeleteFunc(h.timeLookups, func(_ string, l *timeLookup) bool {
+			return !l.retry.IsZero() && !now.Before(l.retry)
+		})
+		if len(h.timeLookups) >= maxTimeLookups {
+			return nil
+		}
+	}
+	if h.timeLookups == nil {
+		h.timeLookups = make(map[string]*timeLookup)
+	}
+	l := &timeLookup{done: make(chan struct{})}
+	h.timeLookups[key] = l
+	// A file fetched just now gave no time: record an ended lookup.
+	if !cached {
+		l.retry = now.Add(pomTimeRetry)
+		close(l.done)
+		return l
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), pomTimeLookup)
+		defer cancel()
+		published, err := h.publishTime(ctx, source, artifactDir, version)
+		if err != nil {
+			h.proxy.Logger.Debug("could not read maven publish time", "version", key, "error", err)
+		}
+		h.timeMu.Lock()
+		l.published, l.retry = published, time.Now().Add(pomTimeRetry)
+		h.timeMu.Unlock()
+		close(l.done)
+	}()
+	return l
+}
+
+// waitTime returns l's time, waiting at most pomTimeWait. After a wait
+// times out, requests don't wait for pomTimeRetry.
+func (h *MavenHandler) waitTime(ctx context.Context, l *timeLookup) time.Time {
+	if l == nil {
+		return time.Time{}
+	}
+	select {
+	case <-l.done:
+		return l.published
+	default:
+	}
+	h.timeMu.Lock()
+	skip := time.Now().Before(h.noWaitUntil)
+	h.timeMu.Unlock()
+	if skip {
+		return time.Time{}
+	}
+	select {
+	case <-l.done:
+		return l.published
+	case <-time.After(pomTimeWait):
+		h.timeMu.Lock()
+		h.noWaitUntil = time.Now().Add(pomTimeRetry)
+		h.timeMu.Unlock()
+	case <-ctx.Done():
+	}
+	return time.Time{}
 }
 
 // pomLastModified sends a HEAD request for a .pom and returns its
@@ -202,7 +334,7 @@ func (h *MavenHandler) checkCooldown(w http.ResponseWriter, r *http.Request, sou
 	}
 	artifactDir := path.Dir(path.Dir(urlPath))
 	group, artifact, ok := mavenCoordinates(artifactDir)
-	if !ok || h.proxy.Cooldown.For("maven", mavenPackagePURL(group, artifact)) == 0 {
+	if !ok || !h.cooldownApplies(group, artifact) {
 		return false
 	}
 	published, err := h.publishTime(r.Context(), source, artifactDir, version)
