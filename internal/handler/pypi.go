@@ -104,7 +104,7 @@ func (h *PyPIHandler) handleSimpleIndex(w http.ResponseWriter, r *http.Request) 
 // handleSimplePackage serves the simple API package page with rewritten links.
 func (h *PyPIHandler) handleSimplePackage(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if name == "" {
+	if !pathSegments(name) {
 		http.Error(w, "invalid package name", http.StatusBadRequest)
 		return
 	}
@@ -451,7 +451,7 @@ func (h *PyPIHandler) rewriteSimpleJSON(body []byte, filteredVersions map[string
 // handleJSON serves the JSON API package metadata.
 func (h *PyPIHandler) handleJSON(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if name == "" {
+	if !pathSegments(name) {
 		http.Error(w, "invalid package name", http.StatusBadRequest)
 		return
 	}
@@ -467,7 +467,7 @@ func (h *PyPIHandler) handleVersionJSON(w http.ResponseWriter, r *http.Request) 
 	name := r.PathValue("name")
 	version := r.PathValue("version")
 
-	if name == "" || version == "" {
+	if !pathSegments(name, version) {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}

@@ -18,6 +18,17 @@ type repositoryScope string
 // Cargo package name starts with "_", so a default key can't equal one.
 const repositoryScopePrefix = "_repo/"
 
+// pathSegments reports whether every value is one non-empty path segment.
+// PathValue decodes %2F, so a name with a slash could reach a scoped key.
+func pathSegments(values ...string) bool {
+	for _, v := range values {
+		if v == "" || strings.Contains(v, "/") {
+			return false
+		}
+	}
+	return true
+}
+
 func newRepositoryScope(name string, upstreams ...string) repositoryScope {
 	digest := sha256.Sum256([]byte(strings.Join(upstreams, "\x00")))
 	return repositoryScope(name + "-" + hex.EncodeToString(digest[:repositoryScopeHashBytes]))

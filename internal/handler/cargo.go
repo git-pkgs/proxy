@@ -104,7 +104,7 @@ func (h *CargoHandler) handleConfig(w http.ResponseWriter, r *http.Request) {
 // handleIndex proxies the crate index from upstream.
 func (h *CargoHandler) handleIndex(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if name == "" {
+	if !pathSegments(name) {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
@@ -199,7 +199,7 @@ func (h *CargoHandler) handleDownload(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	version := r.PathValue("version")
 
-	if name == "" || version == "" {
+	if !pathSegments(name, version) {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
