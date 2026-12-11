@@ -337,10 +337,7 @@ func (s *Server) serve(listener net.Listener) error {
 	proxy.HostedComposerVendors = s.cfg.Hosted.ComposerVendors
 	proxy.NPMFullMetadata = s.cfg.Upstream.NPMFullMetadata
 	proxy.GradleMaxUploadSize = s.cfg.ParseGradleBuildCacheMaxUploadSize()
-	proxy.ProbeArtifactHeaders = s.cfg.ParseArtifactMaxSize() == 0
-	proxy.DirectServe = s.cfg.Storage.DirectServe
-	proxy.DirectServeTTL = s.cfg.ParseDirectServeTTL()
-	proxy.StreamArtifacts = !s.cfg.Storage.CacheArtifacts
+	configureArtifacts(proxy, s.cfg)
 	if err := ConfigureDenylist(s.cfg, proxy); err != nil {
 		return err
 	}
@@ -615,6 +612,14 @@ func configureMetadata(proxy *handler.Proxy, cfg *config.Config) {
 	proxy.MetadataMaxSize = cfg.ParseMetadataMaxSize()
 	proxy.MetadataStreamMaxSize = cfg.ParseMetadataStreamMaxSize()
 	proxy.SetMetadataRewriteCacheSize(cfg.ParseMetadataRewriteCacheSize())
+}
+
+// configureArtifacts applies the artifact serving settings to proxy.
+func configureArtifacts(proxy *handler.Proxy, cfg *config.Config) {
+	proxy.ProbeArtifactHeaders = cfg.ParseArtifactMaxSize() == 0
+	proxy.DirectServe = cfg.Storage.DirectServe
+	proxy.DirectServeTTL = cfg.ParseDirectServeTTL()
+	proxy.StreamArtifacts = !cfg.Storage.CacheArtifacts
 }
 
 func configureScanning(proxy *handler.Proxy, cfg config.ScanningConfig, baseURL string, logger *slog.Logger) (*scanner.Group, error) {
