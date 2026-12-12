@@ -2,6 +2,7 @@ package hex
 
 import (
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 )
@@ -24,6 +25,10 @@ const (
 type IssuerKey struct {
 	Key    Key
 	Signer *Signer
+	// RevokedAt is when a revoked intermediate key was revoked. The
+	// signing key list published then is the lowest one clients accept
+	// from that on.
+	RevokedAt time.Time
 }
 
 // IssuerConfig holds the keys of a repository the proxy signs itself.
@@ -60,7 +65,9 @@ type Issuer struct {
 }
 
 // NewIssuer checks that cfg has a private key for an active key of each
-// tier it signs with, and returns its Issuer.
+// tier it signs with, at most as many usable keys in a tier as a file can
+// carry signatures, and a revocation time for each revoked intermediate key,
+// and returns its Issuer.
 func NewIssuer(cfg IssuerConfig) (*Issuer, error) {
 	iss := &Issuer{cfg: cfg, listAt: [2]int64{-1, -1}}
 	var err error
@@ -73,8 +80,16 @@ func NewIssuer(cfg IssuerConfig) (*Issuer, error) {
 	if iss.signingSigners, err = signersOf("signing", cfg.SigningKeys, false, true); err != nil {
 		return nil, err
 	}
-	if iss.freshnessSigners, err = signersOf("freshness", cfg.FreshnessKeys, false, false); err != nil {
+	// Freshness keys may be left out, which turns the check off in
+	// clients, but listed ones need a signer: clients reject every response
+	// whose header no listed key signs.
+	if iss.freshnessSigners, err = signersOf("freshness", cfg.FreshnessKeys, false, len(cfg.FreshnessKeys) > 0); err != nil {
 		return nil, err
+	}
+	for _, k := range cfg.IntermediateKeys {
+		if !k.Key.usable(false) && k.RevokedAt.IsZero() {
+			return nil, errors.New("hex signing: a revoked intermediate key needs the time it was revoked")
+		}
 	}
 	return iss, nil
 }
@@ -94,6 +109,9 @@ func signersOf(tier string, keys []IssuerKey, root, required bool) ([]*Signer, e
 	}
 	if required && len(out) == 0 {
 		return nil, errors.New("hex signing: no active " + tier + " key")
+	}
+	if len(out) > maxSignatures {
+		return nil, fmt.Errorf("hex signing: %d usable %s keys, more than the %d signatures clients read", len(out), tier, maxSignatures)
 	}
 	return out, nil
 }
@@ -132,12 +150,13 @@ func (iss *Issuer) KeyLists(now time.Time) (KeyLists, error) {
 		RootKeys:         publicKeys(iss.cfg.RootKeys),
 	}
 	// A revoked intermediate key may have signed signing key lists of its
-	// own; clients accept none older than the start of this period.
+	// own. Clients accept none older than the one published when it was
+	// revoked: the list of that period, of this generation, which the
+	// revocation raised. The floor stays put as later lists are published.
 	for _, k := range iss.cfg.IntermediateKeys {
 		if !k.Key.usable(false) {
-			start := ip * int64(intermediatePeriod/time.Second)
-			intermediate.MinSigningKeysVersion = iss.version(start / int64(signingPeriod/time.Second))
-			break
+			floor := iss.version(min(periodIndex(k.RevokedAt, signingPeriod), sp))
+			intermediate.MinSigningKeysVersion = max(intermediate.MinSigningKeysVersion, floor)
 		}
 	}
 	signing := SigningKeys{

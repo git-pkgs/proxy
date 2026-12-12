@@ -54,9 +54,14 @@ type HexKeyConfig struct {
 	PublicKeyFile string `json:"public_key_file" yaml:"public_key_file"`
 	// Status is active (default), retiring (root keys only) or revoked.
 	Status string `json:"status" yaml:"status"`
-	// RetiresAt is when a retiring root key stops signing (RFC 3339),
-	// shown in the warning clients print.
+	// RetiresAt is the date clients show in the warning they print for a
+	// retiring root key (RFC 3339). It is advisory: the proxy signs with
+	// the key until its status changes.
 	RetiresAt string `json:"retires_at" yaml:"retires_at"`
+	// RevokedAt is when a revoked key was revoked (RFC 3339). A revoked
+	// intermediate key needs it: clients accept no signing key list older
+	// than the one published then.
+	RevokedAt string `json:"revoked_at" yaml:"revoked_at"`
 }
 
 // Enabled reports whether the proxy signs the Hex registry.
@@ -109,12 +114,27 @@ func (k HexKeyConfig) validate(root bool) error {
 		if k.PrivateKeyFile == "" && k.PublicKeyFile == "" {
 			return fmt.Errorf("a revoked key needs private_key_file or public_key_file")
 		}
+		if k.RetiresAt != "" {
+			return fmt.Errorf("retires_at is for retiring root keys")
+		}
+		if k.RevokedAt != "" {
+			at, err := time.Parse(time.RFC3339, k.RevokedAt)
+			if err != nil {
+				return fmt.Errorf("revoked_at: %w", err)
+			}
+			if at.After(time.Now()) {
+				return fmt.Errorf("revoked_at %s is in the future", k.RevokedAt)
+			}
+		}
 		return nil
 	default:
 		return fmt.Errorf("status %q must be active, retiring or revoked", k.Status)
 	}
 	if k.PrivateKeyFile == "" {
 		return fmt.Errorf("an active or retiring key needs private_key_file")
+	}
+	if k.RevokedAt != "" {
+		return fmt.Errorf("revoked_at is for revoked keys")
 	}
 	if k.RetiresAt != "" {
 		if k.Status != "retiring" {

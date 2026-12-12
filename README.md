@@ -323,8 +323,12 @@ Registry metadata served without cooldown and the signing key lists are relayed 
 To keep signature verification on with a cooldown, let the proxy [sign the registry](docs/configuration.md#hex-registry-signing) with root keys of its own and point Hex (v2.8.0 or later) at them instead of using a mirror:
 
 ```bash
+unset HEX_UNSAFE_REGISTRY
+mix hex.config unsafe_registry --delete
 mix hex.repo set hexpm --url http://localhost:8080/hex --root-key proxy-root.pub.pem
 ```
+
+This replaces `HEX_UNSAFE_REGISTRY` above: with it set, or `unsafe_registry` stored in the Hex config, Hex doesn't check the signatures at all.
 
 ### pub.dev (Dart/Flutter)
 

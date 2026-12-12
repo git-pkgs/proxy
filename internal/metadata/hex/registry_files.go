@@ -56,28 +56,6 @@ func FilterVersions(payload []byte, withheld map[string]map[string]bool) ([]byte
 	})
 }
 
-// VersionsPackages returns the versions the Versions payload lists for the
-// packages in names.
-func VersionsPackages(payload []byte, names map[string]bool) (map[string][]string, error) {
-	listed := map[string][]string{}
-	_, err := filterPackages(payload, func(pkg []byte) ([]byte, bool, error) {
-		name, err := packageName(pkg)
-		if err != nil || !names[name] {
-			return pkg, true, err
-		}
-		var versions []string
-		err = eachField(pkg, func(num protowire.Number, typ protowire.Type, v []byte, _ uint64) error {
-			if num == fieldVersionsVersions && typ == protowire.BytesType {
-				versions = append(versions, string(v))
-			}
-			return nil
-		})
-		listed[name] = versions
-		return pkg, true, err
-	})
-	return listed, err
-}
-
 // filterPackages rebuilds a Names or Versions payload with each package
 // message as keep returns it, leaving out those it drops.
 func filterPackages(payload []byte, keep func(pkg []byte) ([]byte, bool, error)) ([]byte, error) {

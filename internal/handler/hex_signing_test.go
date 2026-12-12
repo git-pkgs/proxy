@@ -7,11 +7,13 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -104,13 +106,20 @@ type fakeHexpm struct {
 	t   *testing.T
 	now func() time.Time
 
-	mu       sync.Mutex
-	issuer   *hexmeta.Issuer
-	files    map[string][]byte // payloads by path
-	releases map[string]map[string]time.Time
-	tamper   bool
+	mu     sync.Mutex
+	issuer *hexmeta.Issuer
+	// fileIssuer signs the registry files when set, issuer otherwise.
+	fileIssuer *hexmeta.Issuer
+	files      map[string][]byte // payloads by path
+	releases   map[string]map[string]time.Time
+	tamper     bool
 
 	keyListFetches atomic.Int32
+	// listingReads counts the reads of the listing's first page.
+	listingReads atomic.Int32
+	// onListingPage, when set, runs before a page of the listing is
+	// served, with f.mu held.
+	onListingPage func(page int)
 }
 
 func newFakeHexpm(t *testing.T, now func() time.Time, issuer *hexmeta.Issuer) *fakeHexpm {
@@ -143,24 +152,7 @@ func (f *fakeHexpm) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write(lists.Signing)
 		}
 	case r.URL.Path == "/api/packages" && r.URL.Query().Get("sort") == "updated_at":
-		var page []map[string]any
-		if r.URL.Query().Get("page") == "1" {
-			for name, releases := range f.releases {
-				var rs []hexRelease
-				var updated time.Time
-				for v, at := range releases {
-					rs = append(rs, hexRelease{Version: v, InsertedAt: at.Format(time.RFC3339Nano)})
-					if at.After(updated) {
-						updated = at
-					}
-				}
-				page = append(page, map[string]any{"name": name, "updated_at": updated.Format(time.RFC3339Nano), "releases": rs})
-			}
-			slices.SortFunc(page, func(a, b map[string]any) int {
-				return -compareStrings(a["updated_at"].(string), b["updated_at"].(string))
-			})
-		}
-		_ = json.NewEncoder(w).Encode(page)
+		f.serveListing(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/packages/"):
 		releases := f.releases[r.URL.Path[len("/api/packages/"):]]
 		var rs []hexRelease
@@ -174,7 +166,11 @@ func (f *fakeHexpm) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		signed, err := f.issuer.SignFile(f.resource(r.URL.Path), payload)
+		issuer := f.issuer
+		if f.fileIssuer != nil {
+			issuer = f.fileIssuer
+		}
+		signed, err := issuer.SignFile(f.resource(r.URL.Path), payload)
 		if err != nil {
 			f.t.Error(err)
 		}
@@ -184,6 +180,39 @@ func (f *fakeHexpm) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/octet-stream")
 		_, _ = w.Write(signed)
 	}
+}
+
+// serveListing serves a page of the package listing sorted by updated_at.
+// f.mu is held.
+func (f *fakeHexpm) serveListing(w http.ResponseWriter, r *http.Request) {
+	pageNum, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	perPage, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
+	if pageNum == 1 {
+		f.listingReads.Add(1)
+	}
+	if f.onListingPage != nil {
+		f.onListingPage(pageNum)
+	}
+	page := []map[string]any{}
+	for name, releases := range f.releases {
+		var rs []hexRelease
+		var updated time.Time
+		for v, at := range releases {
+			rs = append(rs, hexRelease{Version: v, InsertedAt: at.Format(time.RFC3339Nano)})
+			if at.After(updated) {
+				updated = at
+			}
+		}
+		page = append(page, map[string]any{"name": name, "updated_at": updated.Format(time.RFC3339Nano), "releases": rs})
+	}
+	slices.SortFunc(page, func(a, b map[string]any) int {
+		if c := -compareStrings(a["updated_at"].(string), b["updated_at"].(string)); c != 0 {
+			return c
+		}
+		return compareStrings(a["name"].(string), b["name"].(string))
+	})
+	start := min((pageNum-1)*perPage, len(page))
+	_ = json.NewEncoder(w).Encode(page[start:min(start+perPage, len(page))])
 }
 
 func compareStrings(a, b string) int {
@@ -265,6 +294,12 @@ type hexSigningSetup struct {
 
 func setupHexSigning(t *testing.T, cooldownDuration string) *hexSigningSetup {
 	t.Helper()
+	return setupHexSigningProxy(t, cooldownDuration, testProxy())
+}
+
+// setupHexSigningProxy is setupHexSigning on proxy.
+func setupHexSigningProxy(t *testing.T, cooldownDuration string, proxy *Proxy) *hexSigningSetup {
+	t.Helper()
 	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
 	s := &hexSigningSetup{now: &now}
 	clock := func() time.Time { return *s.now }
@@ -276,7 +311,7 @@ func setupHexSigning(t *testing.T, cooldownDuration string) *hexSigningSetup {
 	t.Cleanup(srv.Close)
 
 	proxyIssuer := hexTestIssuer(t, newHexTestSigner(t))
-	s.proxy = testProxy()
+	s.proxy = proxy
 	s.proxy.now = clock
 	s.proxy.HexSigning = &HexSigning{Issuer: proxyIssuer, UpstreamTrust: upIssuer.Trust()}
 	// As served by default: with the rewrite cache, a signed file's ETag is
@@ -296,6 +331,11 @@ func setupHexSigning(t *testing.T, cooldownDuration string) *hexSigningSetup {
 func (s *hexSigningSetup) publish(name, version string, at time.Time) {
 	s.upstream.mu.Lock()
 	defer s.upstream.mu.Unlock()
+	s.publishLocked(name, version, at)
+}
+
+// publishLocked is publish with s.upstream.mu held.
+func (s *hexSigningSetup) publishLocked(name, version string, at time.Time) {
 	if s.upstream.releases[name] == nil {
 		s.upstream.releases[name] = map[string]time.Time{}
 	}
@@ -315,13 +355,54 @@ func (s *hexSigningSetup) publish(name, version string, at time.Time) {
 	s.upstream.files["/versions"] = hexVersionsPayload(packages, map[string][]int32{"phoenix": {0}})
 }
 
+// hexPayloadVersions returns the versions a Versions payload lists for
+// the package name: each package is field 1, with its name in field 1 and
+// its versions in field 2.
 func hexPayloadVersions(t *testing.T, payload []byte, name string) []string {
 	t.Helper()
-	listed, err := hexmeta.VersionsPackages(payload, map[string]bool{name: true})
-	if err != nil {
-		t.Fatal(err)
+	var listed []string
+	for rest := payload; len(rest) > 0; {
+		num, typ, n := protowire.ConsumeTag(rest)
+		if n < 0 {
+			t.Fatal(protowire.ParseError(n))
+		}
+		size := protowire.ConsumeFieldValue(num, typ, rest[n:])
+		if size < 0 {
+			t.Fatal(protowire.ParseError(size))
+		}
+		value := rest[n : n+size]
+		rest = rest[n+size:]
+		if num != 1 || typ != protowire.BytesType {
+			continue
+		}
+		pkg, _ := protowire.ConsumeBytes(value)
+		var pkgName string
+		var versions []string
+		for len(pkg) > 0 {
+			num, typ, n := protowire.ConsumeTag(pkg)
+			if n < 0 {
+				t.Fatal(protowire.ParseError(n))
+			}
+			size := protowire.ConsumeFieldValue(num, typ, pkg[n:])
+			if size < 0 {
+				t.Fatal(protowire.ParseError(size))
+			}
+			if typ == protowire.BytesType {
+				v, _ := protowire.ConsumeBytes(pkg[n : n+size])
+				switch num {
+				case 1:
+					pkgName = string(v)
+				case 2:
+					versions = append(versions, string(v))
+				}
+			}
+			pkg = pkg[n+size:]
+		}
+		if pkgName == name {
+			listed = versions
+		}
 	}
-	return listed[name]
+	return listed
 }
 
 func TestHexSignedRegistryWithCooldown(t *testing.T) {
@@ -420,6 +501,153 @@ func TestHexSignedRegistryFollowsUpstreamSigningKeys(t *testing.T) {
 	}
 }
 
+func TestHexSignedRegistryWithoutRewriteCache(t *testing.T) {
+	proxy, _, _, _ := setupTestProxy(t)
+	proxy.CacheMetadata = true
+	proxy.MetadataTTL = time.Hour
+	s := setupHexSigningProxy(t, "3d", proxy)
+	s.proxy.SetMetadataRewriteCacheSize(0)
+	s.publish("phoenix", "1.0.0", s.now.Add(-30*24*time.Hour))
+	s.publish("fresh", "0.1.0", s.now.Add(-time.Hour))
+
+	versions := s.client.get("/versions", hexmeta.ResourceVersions)
+	if got := hexPayloadVersions(t, versions, "fresh"); got != nil {
+		t.Fatalf("versions lists fresh %v, want nothing", got)
+	}
+	etag := getWith(t, s.client.h, "/versions", nil).Header().Get("ETag")
+
+	// Four days on, the upstream file is the same, but fresh has left
+	// cooldown, so the client's copy is out of date.
+	*s.now = s.now.Add(4 * 24 * time.Hour)
+	s.client.now = *s.now
+	s.client.updateKeys()
+	if w := getWith(t, s.client.h, "/versions", http.Header{"If-None-Match": {etag}}); w.Code != http.StatusOK {
+		t.Fatalf("GET /versions with the ETag from before cooldown ended: %d, want 200", w.Code)
+	}
+	versions = s.client.get("/versions", hexmeta.ResourceVersions)
+	if got := hexPayloadVersions(t, versions, "fresh"); !slices.Equal(got, []string{"0.1.0"}) {
+		t.Fatalf("versions lists fresh %v after cooldown", got)
+	}
+}
+
+func TestHexSignedRegistrySharesListingReads(t *testing.T) {
+	proxy, _, _, _ := setupTestProxy(t)
+	proxy.CacheMetadata = true
+	proxy.MetadataTTL = time.Hour
+	s := setupHexSigningProxy(t, "3d", proxy)
+	// Without the rewrite cache every request filters the file again.
+	s.proxy.SetMetadataRewriteCacheSize(0)
+	s.publish("phoenix", "1.0.0", s.now.Add(-30*24*time.Hour))
+	s.publish("fresh", "0.1.0", s.now.Add(-time.Hour))
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			if w := getWith(t, s.client.h, "/versions", nil); w.Code != http.StatusOK {
+				t.Errorf("GET /versions: %d", w.Code)
+			}
+		})
+	}
+	wg.Wait()
+	if n := s.upstream.listingReads.Load(); n != 1 {
+		t.Fatalf("listing read %d times for concurrent requests, want once", n)
+	}
+
+	// The names file was first seen after that read started, so it reads
+	// the listing again; after that both files share the read.
+	s.client.get("/names", hexmeta.ResourceNames)
+	s.client.get("/versions", hexmeta.ResourceVersions)
+	s.client.get("/names", hexmeta.ResourceNames)
+	if n := s.upstream.listingReads.Load(); n != 2 {
+		t.Fatalf("listing read %d times, want 2", n)
+	}
+}
+
+// publishFillers publishes n packages with a release in cooldown, an hour
+// old and older, which fill the first pages of the listing.
+func (s *hexSigningSetup) publishFillers(n int) {
+	for i := range n {
+		s.publish(fmt.Sprintf("filler%03d", i), "1.0.0", s.now.Add(-time.Hour-time.Duration(i)*time.Minute))
+	}
+}
+
+func TestHexSignedRegistryRereadsTheFirstListingPage(t *testing.T) {
+	s := setupHexSigning(t, "3d")
+	s.publishFillers(150)
+	// late is on the second page until it is updated.
+	s.publish("late", "0.9.0", s.now.Add(-30*24*time.Hour))
+	s.publish("late", "1.0.0", s.now.Add(-2*24*time.Hour))
+	moved := false
+	s.upstream.onListingPage = func(page int) {
+		if page == 2 && !moved {
+			// A release while the proxy reads the listing moves late to
+			// the first page, which the proxy has read already. The
+			// registry files show it later than the API.
+			moved = true
+			s.upstream.releases["late"]["1.1.0"] = *s.now
+		}
+	}
+
+	versions := s.client.get("/versions", hexmeta.ResourceVersions)
+	if got := hexPayloadVersions(t, versions, "late"); !slices.Equal(got, []string{"0.9.0"}) {
+		t.Fatalf("versions lists late %v, want [0.9.0]", got)
+	}
+}
+
+func TestHexSignedRegistryGivesUpOnAMovingListing(t *testing.T) {
+	s := setupHexSigning(t, "3d")
+	s.publishFillers(150)
+	published := 0
+	s.upstream.onListingPage = func(page int) {
+		if page != 2 {
+			return
+		}
+		// More packages are updated during each read than a page holds.
+		for range hexRecentPageSize {
+			published++
+			s.publishLocked(fmt.Sprintf("moving%04d", published), "1.0.0", s.now.Add(time.Duration(published)*time.Second))
+		}
+	}
+	if w := getWith(t, s.client.h, "/versions", nil); w.Code != http.StatusBadGateway {
+		t.Fatalf("GET /versions with a listing that keeps moving: %d, want 502", w.Code)
+	}
+	if n := s.upstream.listingReads.Load(); n != 2*maxHexRecentAttempts {
+		t.Fatalf("first listing page read %d times, want %d", n, 2*maxHexRecentAttempts)
+	}
+}
+
+func TestHexSignedRegistryReverifiesAfterUpstreamRevokesAKey(t *testing.T) {
+	s := setupHexSigning(t, "")
+	s.publish("phoenix", "1.0.0", s.now.Add(-time.Hour))
+	s.client.get("/packages/phoenix", hexmeta.ResourcePackage)
+
+	// Upstream revokes the signing key the cached file was verified with,
+	// but the file it serves is still signed with that key.
+	newKey := newHexTestSigner(t)
+	s.upstream.mu.Lock()
+	s.upstream.fileIssuer = s.upstream.issuer
+	iss, err := hexmeta.NewIssuer(hexmeta.IssuerConfig{
+		RootKeys:         []hexmeta.IssuerKey{{Key: s.upKey.Key(hexmeta.KeyActive), Signer: s.upKey}},
+		IntermediateKeys: []hexmeta.IssuerKey{{Key: s.upKey.Key(hexmeta.KeyActive), Signer: s.upKey}},
+		SigningKeys:      []hexmeta.IssuerKey{{Key: s.upKey.Key(hexmeta.KeyRevoked)}, {Key: newKey.Key(hexmeta.KeyActive), Signer: newKey}},
+		Generation:       1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.upstream.issuer = iss
+	s.upstream.mu.Unlock()
+
+	// Once the proxy has read the new lists, the signed file it made
+	// before isn't served again without verifying upstream's file.
+	*s.now = s.now.Add(2 * time.Hour)
+	s.client.now = *s.now
+	s.client.updateKeys()
+	if w := getWith(t, s.client.h, "/packages/phoenix", nil); w.Code != http.StatusBadGateway {
+		t.Fatalf("GET of a file signed with a revoked upstream key: %d, want 502", w.Code)
+	}
+}
+
 func TestLoadHexSigning(t *testing.T) {
 	dir := t.TempDir()
 	writeKey := func(name string, curve elliptic.Curve) string {
@@ -433,6 +661,21 @@ func TestLoadHexSigning(t *testing.T) {
 		}
 		path := filepath.Join(dir, name)
 		if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	writePublicKey := func(name string, curve elliptic.Curve) string {
+		key, err := ecdsa.GenerateKey(curve, rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		return path
@@ -461,6 +704,32 @@ func TestLoadHexSigning(t *testing.T) {
 	}
 	if len(v.Signing.SigningKeys) != 1 || len(v.Signing.FreshnessKeys) != 1 || v.Signing.SigningKeys[0].Algorithm != hexmeta.KeyAlgorithmP256SHA256 {
 		t.Fatalf("signing key list = %+v", v.Signing)
+	}
+
+	// One upstream key in two files counts once towards the threshold.
+	upstream := writePublicKey("upstream.pem", elliptic.P256())
+	_, err = LoadHexSigning(config.HexSigningConfig{
+		RootKeys:              []config.HexKeyConfig{{PrivateKeyFile: root}},
+		UpstreamRootKeys:      []string{upstream, upstream},
+		UpstreamRootThreshold: 2,
+	})
+	if err == nil || !strings.Contains(err.Error(), "1 different upstream root keys") {
+		t.Fatalf("threshold 2 with one upstream key in two files: %v", err)
+	}
+
+	// A revoked intermediate key needs the time it was revoked.
+	revoked := writePublicKey("revoked.pem", elliptic.P384())
+	for _, tc := range []struct {
+		revokedAt string
+		ok        bool
+	}{{"", false}, {"2026-12-01T00:00:00Z", true}} {
+		_, err := LoadHexSigning(config.HexSigningConfig{
+			RootKeys:         []config.HexKeyConfig{{PrivateKeyFile: root}},
+			IntermediateKeys: []config.HexKeyConfig{{PrivateKeyFile: root}, {PublicKeyFile: revoked, Status: "revoked", RevokedAt: tc.revokedAt}},
+		})
+		if (err == nil) != tc.ok || (err != nil && !strings.Contains(err.Error(), "time it was revoked")) {
+			t.Fatalf("revoked intermediate key with revoked_at %q: %v", tc.revokedAt, err)
+		}
 	}
 
 	if _, err := LoadHexSigning(config.HexSigningConfig{RootKeys: []config.HexKeyConfig{{PrivateKeyFile: filepath.Join(dir, "missing.pem")}}}); err == nil {

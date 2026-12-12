@@ -3,7 +3,9 @@ package handler
 import (
 	"context"
 	"crypto/ecdsa"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -65,19 +67,25 @@ func LoadHexSigning(cfg config.HexSigningConfig) (*HexSigning, error) {
 	trust := hexmeta.HexpmTrust()
 	if len(cfg.UpstreamRootKeys) > 0 {
 		trust = hexmeta.Trust{Threshold: 1}
+		seen := map[string]bool{}
 		for _, file := range cfg.UpstreamRootKeys {
 			key, err := readHexPublicKey(file)
 			if err != nil {
 				return nil, fmt.Errorf("hex.signing.upstream_root_keys: %w", err)
 			}
-			trust.RootKeys = append(trust.RootKeys, key)
+			// A key in two files signs once: lists are checked for that
+			// many different keys.
+			if id := string(hexmeta.KeyID(key.PublicKey)); !seen[id] {
+				seen[id] = true
+				trust.RootKeys = append(trust.RootKeys, key)
+			}
 		}
 	}
 	if cfg.UpstreamRootThreshold > 0 {
 		trust.Threshold = cfg.UpstreamRootThreshold
 	}
 	if trust.Threshold > len(trust.RootKeys) {
-		return nil, fmt.Errorf("hex.signing.upstream_root_threshold %d is more than the %d upstream root keys", trust.Threshold, len(trust.RootKeys))
+		return nil, fmt.Errorf("hex.signing.upstream_root_threshold %d is more than the %d different upstream root keys", trust.Threshold, len(trust.RootKeys))
 	}
 	return &HexSigning{Issuer: issuer, UpstreamTrust: trust}, nil
 }
@@ -148,6 +156,13 @@ func loadHexKey(k config.HexKeyConfig) (hexmeta.IssuerKey, error) {
 		}
 		key.Key.RetiresAt = t.Unix()
 	}
+	if k.RevokedAt != "" {
+		t, err := time.Parse(time.RFC3339, k.RevokedAt)
+		if err != nil {
+			return key, err
+		}
+		key.RevokedAt = t
+	}
 	return key, nil
 }
 
@@ -214,6 +229,19 @@ type hexSigned struct {
 	mu       sync.Mutex
 	upstream *hexmeta.VerifiedKeys
 	checked  time.Time
+	// upstreamID identifies the upstream key lists in upstream. A signed
+	// rewrite is cached under it, so lists that revoke a key the cached
+	// file was verified with make the next request verify it again.
+	upstreamID string
+
+	// recentMu guards recent, the last read of the Hex API's recently
+	// updated packages, which names and versions files share.
+	recentMu sync.Mutex
+	recent   *hexRecentRead
+	// seen records when the proxy first saw each upstream names or
+	// versions file, by resource: a read of the listing that started
+	// before then may miss releases the file has.
+	seen map[hexmeta.Resource]hexSeenFile
 
 	// hashes maps the ETag of a signed file the proxy served to the hash
 	// of its payload, which the freshness header of a 304 signs.
@@ -263,17 +291,33 @@ func (s *hexSigned) upstreamKeys(ctx context.Context, force bool) (*hexmeta.Veri
 		var v hexmeta.VerifiedKeys
 		if v, err = hexmeta.UpdateKeyLists(fetched, stored, s.UpstreamTrust, now); err == nil {
 			s.upstream, s.checked = &v, now
+			sum := sha256.Sum256(append(append([]byte(nil), v.Files.Intermediate...), v.Files.Signing...))
+			s.upstreamID = hex.EncodeToString(sum[:8])
 			return s.upstream, nil
 		}
 	}
 	// Lists verified before keep serving while they are valid, as clients
-	// keep their stored lists when an update fails.
+	// keep their stored lists when an update fails. The fetch took time, so
+	// that is checked at the time it ended.
+	now = s.h.proxy.clock()
 	if s.upstream != nil && !s.upstream.Expired(now) {
 		s.h.proxy.Logger.Warn("hex: keeping the upstream key lists verified before", "error", err)
 		s.checked = now
 		return s.upstream, nil
 	}
 	return nil, fmt.Errorf("verifying upstream hex key lists: %w", err)
+}
+
+// rewriteName returns the rewrite cache name of a signed file: name, with
+// the upstream key lists its upstream file is verified with. Reading them
+// first also refreshes them hourly when every file is a cache hit.
+func (s *hexSigned) rewriteName(ctx context.Context, name string) (string, error) {
+	if _, err := s.upstreamKeys(ctx, false); err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return "signed/" + name + "@" + s.upstreamID, nil
 }
 
 func (s *hexSigned) fetchUpstreamKeyLists(ctx context.Context) (hexmeta.KeyLists, error) {
@@ -390,15 +434,23 @@ func (s *hexSigned) serveKeyList(w http.ResponseWriter, r *http.Request) {
 }
 
 // serveRegistryFile serves names or versions: upstream's file, verified,
-// filtered by filter and signed by the proxy.
-func (s *hexSigned) serveRegistryFile(w http.ResponseWriter, r *http.Request, resource hexmeta.Resource, filter func(context.Context, []byte) ([]byte, error)) {
+// filtered by filter and signed by the proxy. filter is given when the
+// proxy first saw the upstream file.
+func (s *hexSigned) serveRegistryFile(w http.ResponseWriter, r *http.Request, resource hexmeta.Resource, filter func(context.Context, []byte, time.Time) ([]byte, error)) {
 	path := string(resource)
 	doc := s.h.proxy.lookupMetadata(r.Context(), "hex", path, s.h.upstreamURL+"/"+path, "*/*", "identity", nil)
 	if doc.err != nil {
 		s.h.proxy.writeMetadataFetchError(w, doc.err)
 		return
 	}
-	m, err := s.h.proxy.cachedRewrite(r.Context(), "hex", s.h.proxyURL, "signed/"+path, doc.body, doc.digest,
+	seen := s.seenAt(resource, doc.digest)
+	name, err := s.rewriteName(r.Context(), path)
+	if err != nil {
+		s.h.proxy.Logger.Error("hex: serving signed registry file", "resource", resource, "error", err)
+		http.Error(w, "failed to verify or sign registry file", http.StatusBadGateway)
+		return
+	}
+	m, err := s.h.proxy.cachedRewrite(r.Context(), "hex", s.h.proxyURL, name, doc.body, doc.digest,
 		func(in []byte) ([]byte, []string, error) {
 			body, err := s.h.proxy.decodedMetadataBody(metadataResult{body: in, contentEncoding: doc.contentEncoding})
 			if err != nil {
@@ -408,11 +460,16 @@ func (s *hexSigned) serveRegistryFile(w http.ResponseWriter, r *http.Request, re
 			if err != nil {
 				return nil, nil, err
 			}
-			if payload, err = filter(r.Context(), payload); err != nil {
+			if payload, err = filter(r.Context(), payload, seen); err != nil {
 				return nil, nil, err
 			}
 			out, err := s.sign(resource, payload)
-			return out, nil, err
+			// The filtered payload fixes the output, so its hash is what
+			// the ETag is made of when the rewrite isn't cached: the
+			// upstream file alone doesn't change when a release leaves
+			// cooldown.
+			hash := hexmeta.PayloadHash(payload)
+			return out, []string{hex.EncodeToString(hash[:])}, err
 		})
 	if err != nil {
 		s.h.proxy.Logger.Error("hex: serving signed registry file", "resource", resource, "error", err)
@@ -453,18 +510,67 @@ func (s *hexSigned) signedPackage(ctx context.Context, name string, gzipped []by
 	return out, versions, err
 }
 
-// recentWithheldPackage is the releases of a package in cooldown, and
-// whether that is every release it has.
-type recentWithheldPackage struct {
-	versions map[string]bool
-	all      bool
+// recentReleases maps each package of the Hex API listing that has a
+// release published within the longest cooldown to the publish times of
+// its releases.
+type recentReleases map[string]map[string]time.Time
+
+// hexRecentRead is one read of the Hex API listing of recently updated
+// packages, which the names and versions files share.
+type hexRecentRead struct {
+	// started is when the read began, by the wall clock. A file the proxy
+	// first saw before then can use it.
+	started time.Time
+	longest time.Duration
+	done    chan struct{}
+
+	packages recentReleases
+	err      error
 }
 
-// recentWithheld returns, for each package with a release in cooldown, the
-// releases of it in cooldown. Only packages updated within the longest
-// cooldown can have any, and the Hex API lists packages by updated_at, so
-// the listing is read down to the first package updated before that.
-func (s *hexSigned) recentWithheld(ctx context.Context) (map[string]recentWithheldPackage, error) {
+// expired reports whether a finished read is too old to serve another file.
+// One still running is waited for.
+func (r *hexRecentRead) expired() bool {
+	select {
+	case <-r.done:
+		return time.Since(r.started) >= hexRecentReuse
+	default:
+		return false
+	}
+}
+
+// hexSeenFile is an upstream names or versions file and when the proxy
+// first saw it, by the wall clock.
+type hexSeenFile struct {
+	digest string
+	at     time.Time
+}
+
+// hexRecentReuse is how long a read of the listing serves the names and
+// versions files that ask after it started. A file the proxy saw after the
+// read started gets a new read, so reusing it doesn't miss its releases.
+const hexRecentReuse = time.Minute
+
+// seenAt returns when the proxy first saw the upstream file of resource
+// with digest. A file without digest counts as seen now.
+func (s *hexSigned) seenAt(resource hexmeta.Resource, digest string) time.Time {
+	s.recentMu.Lock()
+	defer s.recentMu.Unlock()
+	f, ok := s.seen[resource]
+	if !ok || digest == "" || f.digest != digest {
+		f = hexSeenFile{digest: digest, at: time.Now()}
+		if s.seen == nil {
+			s.seen = make(map[hexmeta.Resource]hexSeenFile)
+		}
+		s.seen[resource] = f
+	}
+	return f.at
+}
+
+// recentReleases returns the packages that may have a release in
+// cooldown, from a read of the listing that started no earlier than
+// notBefore. Callers asking at the same time share one read.
+func (s *hexSigned) recentReleases(ctx context.Context, notBefore time.Time) (recentReleases, error) {
 	if s.h.proxy.LongestCooldown == nil || s.h.proxy.cooldown() == nil {
 		return nil, nil
 	}
@@ -472,78 +578,192 @@ func (s *hexSigned) recentWithheld(ctx context.Context) (map[string]recentWithhe
 	if longest <= 0 {
 		return nil, nil
 	}
-	cutoff := s.h.proxy.clock().Add(-longest)
-	withheld := map[string]recentWithheldPackage{}
-	for page := 1; page <= maxHexRecentPages; page++ {
-		url := fmt.Sprintf("%s/api/packages?sort=updated_at&per_page=%d&page=%d", s.h.apiURL, hexRecentPageSize, page)
-		// Read fresh rather than from the metadata cache: a cached page
-		// older than the names or versions file would miss its newest
-		// releases and let them through. The filtered file is cached.
-		res, err := s.h.proxy.fetchUpstreamMetadata(ctx, url, nil, contentTypeJSON, "")
+	s.recentMu.Lock()
+	r := s.recent
+	if r == nil || r.longest != longest || r.started.Before(notBefore) || r.expired() {
+		r = &hexRecentRead{started: time.Now(), longest: longest, done: make(chan struct{})}
+		s.recent = r
+		s.recentMu.Unlock()
+		// The read is shared, so it runs to the end when this caller
+		// leaves.
+		r.packages, r.err = s.readRecent(context.WithoutCancel(ctx), longest)
+		if r.err != nil {
+			s.recentMu.Lock()
+			if s.recent == r {
+				s.recent = nil
+			}
+			s.recentMu.Unlock()
+		}
+		close(r.done)
+		return r.packages, r.err
+	}
+	s.recentMu.Unlock()
+	select {
+	case <-r.done:
+		return r.packages, r.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// readRecent reads the listing of packages by updated_at down to the first
+// package updated before the longest cooldown, and returns those with a
+// release published within it. A package updated while the pages are read
+// moves to page one, which was read already, so page one is read again at
+// the end and what it lists taken in. When none of it was listed before,
+// more packages were updated than a page holds, and the read starts over.
+func (s *hexSigned) readRecent(ctx context.Context, longest time.Duration) (recentReleases, error) {
+	for range maxHexRecentAttempts {
+		cutoff := s.h.proxy.clock().Add(-longest)
+		out := recentReleases{}
+		first, more, err := s.readRecentPage(ctx, 1, cutoff, out)
 		if err != nil {
-			return nil, fmt.Errorf("reading recently updated hex packages: %w", err)
+			return nil, err
 		}
-		recent, err := hexmeta.RecentPackages(res.body)
+		pages := 1
+		for page := 2; more; page++ {
+			if page > maxHexRecentPages {
+				return nil, errHexTooManyRecent
+			}
+			if _, more, err = s.readRecentPage(ctx, page, cutoff, out); err != nil {
+				return nil, err
+			}
+			pages = page
+		}
+		if pages == 1 {
+			return out, nil
+		}
+		again, _, err := s.readRecentPage(ctx, 1, cutoff, out)
 		if err != nil {
-			return nil, fmt.Errorf("reading recently updated hex packages: %w", err)
+			return nil, err
 		}
-		for _, p := range recent {
-			if p.UpdatedAt.Before(cutoff) {
-				return withheld, nil
-			}
-			if !s.h.proxy.cooldownApplies("hex", p.Name) {
-				continue
-			}
-			versions := make([]string, 0, len(p.Releases))
-			for v := range p.Releases {
-				versions = append(versions, v)
-			}
-			o := s.h.cooldownOptions(timedDocuments{published: p.Releases})
-			// The package's own file records what it withholds when it is
-			// requested; the listing covers every recent package.
-			o.OnWithheld = nil
-			if w := hexmeta.Withheld(p.Name, versions, o); len(w) > 0 {
-				withheld[p.Name] = recentWithheldPackage{versions: w, all: len(w) == len(versions)}
-			}
-		}
-		if len(recent) < hexRecentPageSize {
-			return withheld, nil
+		if overlaps(first, again) {
+			return out, nil
 		}
 	}
-	return nil, errHexTooManyRecent
+	return nil, errHexListingMoving
+}
+
+// recentEntry identifies a package on a page of the listing at one update.
+type recentEntry struct {
+	name    string
+	updated time.Time
+}
+
+func overlaps(a, b []recentEntry) bool {
+	seen := make(map[recentEntry]bool, len(a))
+	for _, e := range a {
+		seen[e] = true
+	}
+	for _, e := range b {
+		if seen[e] {
+			return true
+		}
+	}
+	return false
+}
+
+// readRecentPage reads a page of the listing into out and returns the
+// packages it lists, and whether the next page can list packages updated
+// after cutoff.
+func (s *hexSigned) readRecentPage(ctx context.Context, page int, cutoff time.Time, out recentReleases) ([]recentEntry, bool, error) {
+	url := fmt.Sprintf("%s/api/packages?sort=updated_at&per_page=%d&page=%d", s.h.apiURL, hexRecentPageSize, page)
+	// Read fresh rather than from the metadata cache: a cached page older
+	// than the names or versions file would miss its newest releases and
+	// let them through. The filtered file is cached.
+	res, err := s.h.proxy.fetchUpstreamMetadata(ctx, url, nil, contentTypeJSON, "")
+	if err != nil {
+		return nil, false, fmt.Errorf("reading recently updated hex packages: %w", err)
+	}
+	recent, err := hexmeta.RecentPackages(res.body)
+	if err != nil {
+		return nil, false, fmt.Errorf("reading recently updated hex packages: %w", err)
+	}
+	entries := make([]recentEntry, 0, len(recent))
+	for _, p := range recent {
+		entries = append(entries, recentEntry{p.Name, p.UpdatedAt})
+		if p.UpdatedAt.Before(cutoff) {
+			return entries, false, nil
+		}
+		if !s.h.proxy.cooldownApplies("hex", p.Name) {
+			continue
+		}
+		for _, at := range p.Releases {
+			if !at.Before(cutoff) {
+				out[p.Name] = p.Releases
+				break
+			}
+		}
+	}
+	return entries, len(recent) == hexRecentPageSize, nil
 }
 
 // The Hex API lists at most hexRecentPageSize packages a page, and
 // maxHexRecentPages bounds the pages read for one names or versions file.
 const (
-	hexRecentPageSize = 100
-	maxHexRecentPages = 100
+	hexRecentPageSize    = 100
+	maxHexRecentPages    = 100
+	maxHexRecentAttempts = 3
 )
 
-var errHexTooManyRecent = errors.New("more hex packages updated within the longest cooldown than the proxy reads")
+var (
+	errHexTooManyRecent = errors.New("more hex packages updated within the longest cooldown than the proxy reads")
+	errHexListingMoving = errors.New("hex packages updated faster than the proxy reads the listing")
+)
 
-// filterVersions leaves the releases in cooldown out of a versions file.
-func (s *hexSigned) filterVersions(ctx context.Context, payload []byte) ([]byte, error) {
-	recent, err := s.recentWithheld(ctx)
+// recentWithheld returns the releases in cooldown now of each package of
+// recent that has one, and whether that is every release it has. Cooldown
+// is evaluated here, not when the listing was read, so a shared read holds
+// back no release that has left cooldown since, and the rewrite running
+// hears of each release it holds back for when its result expires.
+func (s *hexSigned) recentWithheld(recent recentReleases) map[string]recentWithheldPackage {
+	withheld := map[string]recentWithheldPackage{}
+	for name, releases := range recent {
+		versions := make([]string, 0, len(releases))
+		for v := range releases {
+			versions = append(versions, v)
+		}
+		o := s.h.cooldownOptions(timedDocuments{published: releases})
+		// The package's own file records what it withholds when it is
+		// requested; the listing covers every recent package.
+		o.OnWithheld = nil
+		if w := hexmeta.Withheld(name, versions, o); len(w) > 0 {
+			withheld[name] = recentWithheldPackage{versions: w, all: len(w) == len(versions)}
+		}
+	}
+	return withheld
+}
+
+// recentWithheldPackage is the releases of a package in cooldown, and
+// whether that is every release it has.
+type recentWithheldPackage struct {
+	versions map[string]bool
+	all      bool
+}
+
+// filterVersions leaves the releases in cooldown out of a versions file
+// the proxy first saw at seen.
+func (s *hexSigned) filterVersions(ctx context.Context, payload []byte, seen time.Time) ([]byte, error) {
+	recent, err := s.recentReleases(ctx, seen)
 	if err != nil {
 		return nil, err
 	}
-	withheld := make(map[string]map[string]bool, len(recent))
-	for name, p := range recent {
+	withheld := map[string]map[string]bool{}
+	for name, p := range s.recentWithheld(recent) {
 		withheld[name] = p.versions
 	}
 	return hexmeta.FilterVersions(payload, withheld)
 }
 
 // filterNames leaves the packages whose every release is in cooldown out
-// of a names file.
-func (s *hexSigned) filterNames(ctx context.Context, payload []byte) ([]byte, error) {
-	recent, err := s.recentWithheld(ctx)
+// of a names file the proxy first saw at seen.
+func (s *hexSigned) filterNames(ctx context.Context, payload []byte, seen time.Time) ([]byte, error) {
+	recent, err := s.recentReleases(ctx, seen)
 	if err != nil {
 		return nil, err
 	}
 	drop := map[string]bool{}
-	for name, p := range recent {
+	for name, p := range s.recentWithheld(recent) {
 		if p.all {
 			drop[name] = true
 		}

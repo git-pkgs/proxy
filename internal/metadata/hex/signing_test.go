@@ -25,7 +25,7 @@ func newTestSigner(t *testing.T, curve elliptic.Curve) *Signer {
 
 func active(s *Signer) IssuerKey { return IssuerKey{Key: s.Key(KeyActive), Signer: s} }
 
-func revoked(s *Signer) IssuerKey { return IssuerKey{Key: s.Key(KeyRevoked)} }
+func revoked(s *Signer) IssuerKey { return IssuerKey{Key: s.Key(KeyRevoked), RevokedAt: testNow} }
 
 type testRepo struct {
 	root, intermediate, signing, freshness *Signer
@@ -445,5 +445,79 @@ func TestTooManySignatures(t *testing.T) {
 	b, _ := EncodeSigned(ResourceNames, []byte("x"), signers)
 	if _, err := DecodeSigned(b); err == nil {
 		t.Fatal("decoded a message with too many signatures")
+	}
+}
+
+// The floor is the signing key list published at the revocation, so a list
+// published between the start of the intermediate period and the
+// revocation, signed by an intermediate key that stays active, is rejected
+// too. It stays put while later signing lists are published.
+func TestMinSigningVersionIsTheListAtRevocation(t *testing.T) {
+	repo := newTestRepo(t)
+	second := newTestSigner(t, elliptic.P256())
+	before := repo.config()
+	before.IntermediateKeys = []IssuerKey{active(repo.intermediate), active(second)}
+	earlier := testNow.Add(-2 * signingPeriod)
+	old := mustLists(t, mustIssuer(t, before), earlier)
+
+	after := repo.config()
+	revokedKey := revoked(repo.intermediate)
+	revokedKey.RevokedAt = testNow
+	after.IntermediateKeys = []IssuerKey{revokedKey, active(second)}
+	after.Generation = 1
+	iss := mustIssuer(t, after)
+	v, err := UpdateKeyLists(mustLists(t, iss, testNow), nil, iss.Trust(), testNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Intermediate.MinSigningKeysVersion != v.Signing.Version {
+		t.Fatalf("min_signing_keys_version = %d, want the signing list published at the revocation, %d", v.Intermediate.MinSigningKeysVersion, v.Signing.Version)
+	}
+	forged := KeyLists{Intermediate: v.Files.Intermediate, Signing: old.Signing}
+	if _, err := UpdateKeyLists(forged, nil, iss.Trust(), testNow); !errors.Is(err, ErrKeyListRollback) {
+		t.Fatalf("earlier list of the intermediate key still active: %v", err)
+	}
+
+	later := testNow.Add(2 * signingPeriod)
+	if periodIndex(later, intermediatePeriod) == periodIndex(testNow, intermediatePeriod) {
+		next, err := iss.KeyLists(later)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(next.Intermediate) != string(v.Files.Intermediate) {
+			t.Fatal("intermediate key list changed within its period")
+		}
+	}
+
+	missing := after
+	missing.IntermediateKeys = []IssuerKey{{Key: repo.intermediate.Key(KeyRevoked)}, active(second)}
+	if _, err := NewIssuer(missing); err == nil {
+		t.Fatal("accepted a revoked intermediate key without its revocation time")
+	}
+}
+
+func TestNewIssuerRejectsUnusableTiers(t *testing.T) {
+	repo := newTestRepo(t)
+	cfg := repo.config()
+	cfg.FreshnessKeys = []IssuerKey{revoked(repo.freshness)}
+	if _, err := NewIssuer(cfg); err == nil {
+		t.Error("accepted freshness keys of which none signs")
+	}
+	cfg.FreshnessKeys = nil
+	if _, err := NewIssuer(cfg); err != nil {
+		t.Errorf("no freshness keys: %v", err)
+	}
+
+	cfg = repo.config()
+	cfg.SigningKeys = nil
+	for range maxSignatures + 1 {
+		cfg.SigningKeys = append(cfg.SigningKeys, active(newTestSigner(t, elliptic.P256())))
+	}
+	if _, err := NewIssuer(cfg); err == nil {
+		t.Error("accepted more usable signing keys than signatures clients read")
+	}
+	cfg.SigningKeys = cfg.SigningKeys[:maxSignatures]
+	if _, err := NewIssuer(cfg); err != nil {
+		t.Errorf("%d signing keys: %v", maxSignatures, err)
 	}
 }
