@@ -350,6 +350,7 @@ Each upstream used by a built-in package route can be set in YAML or JSON under 
 | `upstream.go_sumdbs_offline` | `PROXY_UPSTREAM_GO_SUMDBS_OFFLINE` | `false` |
 | `upstream.generic_defaults` | `PROXY_UPSTREAM_GENERIC_DEFAULTS` | `false` (see [default generic upstreams](#default-generic-upstreams)) |
 | `upstream.go_vulndb` | `PROXY_UPSTREAM_GO_VULNDB` | `https://vuln.go.dev` |
+| `upstream.osv` | `PROXY_UPSTREAM_OSV` | `https://api.osv.dev/v1` |
 | `upstream.hex` | `PROXY_UPSTREAM_HEX` | `https://repo.hex.pm` |
 | `upstream.hex_api` | `PROXY_UPSTREAM_HEX_API` | `https://hex.pm` |
 | `upstream.pub` | `PROXY_UPSTREAM_PUB` | `https://pub.dev` |
@@ -922,6 +923,45 @@ for f in db modules vulns; do curl -sfo /dev/null "$base/index/$f.json.gz"; done
 curl -sf "$base/index/vulns.json" | jq -r '.[].id' |
   xargs -I{} curl -sfo /dev/null "$base/ID/{}.json.gz"
 ```
+
+### OSV vulnerability API
+
+```yaml
+upstream:
+
+  # The OSV API, served at /osv/v1.
+  osv: "https://api.osv.dev/v1"
+```
+
+The proxy serves the lookups of the [OSV API](https://google.github.io/osv.dev/api/)
+at `/osv/v1`: `POST /query`, `POST /querybatch` and `GET /vulns/{id}`. Point
+an OSV client's API base URL at `https://proxy.example.com/osv/v1`:
+
+```bash
+curl -d '{"package":{"ecosystem":"npm","name":"lodash"},"version":"4.17.20"}' \
+  https://proxy.example.com/osv/v1/query
+```
+
+The enrichment API's vulnerability lookups (`/api/vulns/...` and the
+vulnerabilities in `/api/package/...`) use the same handler in process, so
+they reach `upstream.osv` through the proxy's upstream client
+(`upstream.auth`, an egress proxy) and share its cache. They no longer go to
+`api.osv.dev` directly.
+
+With `cache_metadata` enabled, answers are kept for `metadata_ttl`, since OSV
+sends no caching headers. A query's answer is stored under a hash of its
+request body, compacted first so that whitespace doesn't matter; the same
+query sent to `query` and `querybatch` is stored twice. Entries from
+`/vulns/{id}` follow `metadata_ttl` too, as OSV updates an entry when its
+`modified` date changes. An answer that is not a JSON object is refused and
+not stored. When the API cannot be reached, stored answers are served however
+old, with a `Warning` header. Without `cache_metadata` the requests are
+forwarded and nothing is stored.
+
+A query must be a JSON object of at most 1 MiB; IDs may contain letters,
+digits, `-`, `_`, `.` and `:`. Anything else gets 400 or 404 without reaching
+the API. OSV's own refusals, such as 400 for a query it doesn't accept or 404
+for an unknown ID, are passed on with its status and body.
 
 ### Debian archives
 

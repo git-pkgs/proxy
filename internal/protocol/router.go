@@ -162,6 +162,17 @@ func Mount(r chi.Router, proxy *handler.Proxy, cfg *config.Config, baseURL strin
 	}
 }
 
+// OSVPrefix is where MountOSV serves the OSV vulnerability API.
+const OSVPrefix = "/osv/v1"
+
+// MountOSV serves the OSV vulnerability API at OSVPrefix, with the path
+// checks of the registry routes. It is not an ecosystem: it can't be turned
+// off, and cooldown profiles and named repositories don't serve it again.
+func MountOSV(r chi.Router, osv *handler.OSVHandler) {
+	r.With(sandboxUpstreamContent, rejectQueryInPath, rejectDoubleEscapedPath, rejectDotSegments).
+		Mount(OSVPrefix, http.StripPrefix(OSVPrefix, osv.Routes()))
+}
+
 // repositoryRegistries build the handlers a named repository of
 // upstream.repositories serves, by ecosystem key. They cover
 // config.RepositoryEcosystems.
@@ -247,7 +258,7 @@ func routeEcosystem(path string) string {
 }
 
 var metricNames = func() map[string]string {
-	names := map[string]string{"generic": "generic", "git": "git"}
+	names := map[string]string{"generic": "generic", "git": "git", "osv": "osv"}
 	for _, reg := range registries {
 		names[strings.TrimPrefix(reg.prefix, "/")] = reg.key
 	}

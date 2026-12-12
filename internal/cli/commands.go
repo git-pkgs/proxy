@@ -47,6 +47,7 @@ const serveEnvHelp = `Environment Variables:
   PROXY_UPSTREAM_GEM                  RubyGems upstream URL
   PROXY_UPSTREAM_GO                   Go module proxy upstream URL
   PROXY_UPSTREAM_GO_VULNDB            Go vulnerability database URL
+  PROXY_UPSTREAM_OSV                  OSV vulnerability API URL
   PROXY_UPSTREAM_HEX                  Hex repository upstream URL
   PROXY_UPSTREAM_HEX_API              Hex API upstream URL
   PROXY_UPSTREAM_PUB                  pub registry upstream URL

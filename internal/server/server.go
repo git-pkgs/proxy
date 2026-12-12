@@ -263,9 +263,12 @@ func (s *Server) Start(listeners ...net.Listener) error {
 	return s.serve(listener)
 }
 
-// mountEnrichmentAPI registers the API endpoints for enrichment data.
-func (s *Server) mountEnrichmentAPI(r chi.Router) {
-	apiHandler := s.newAPIHandler(enrichment.New(s.logger))
+// mountEnrichmentAPI registers the API endpoints for enrichment data. Their
+// vulnerability lookups go through proxy's OSV handler, in process, so they
+// share its cache and reach upstream.osv as the /osv/v1 route does.
+func (s *Server) mountEnrichmentAPI(r chi.Router, proxy *handler.Proxy) {
+	osv := handler.NewOSVHandler(proxy, s.cfg.Upstream.OSV).Routes()
+	apiHandler := s.newAPIHandler(enrichment.New(s.logger, enrichment.WithOSV(osv)))
 	r.Get("/api/package/{ecosystem}/*", apiHandler.HandlePackagePath)
 	r.Get("/api/vulns/{ecosystem}/*", apiHandler.HandleVulnsPath)
 	r.Post("/api/outdated", apiHandler.HandleOutdated)
@@ -430,7 +433,7 @@ func (s *Server) serve(listener net.Listener) error {
 		}
 	}
 
-	s.mountEnrichmentAPI(r)
+	s.mountEnrichmentAPI(r, proxy)
 
 	// Start background context (used by mirror jobs and cleanup)
 	bgCtx, bgCancel := context.WithCancel(context.Background())
@@ -509,7 +512,9 @@ func (s *Server) serve(listener net.Listener) error {
 // middleware to r, so it must be called before r has routes.
 func (s *Server) mountProtocolHandlers(r chi.Router, proxy *handler.Proxy) *handler.GitHandler {
 	r.Use(protocol.DecodeDoubleEscapedPath)
-	return s.mountProtocolHandlersAt(r, proxy, s.cfg.BaseURL)
+	git := s.mountProtocolHandlersAt(r, proxy, s.cfg.BaseURL)
+	protocol.MountOSV(r, handler.NewOSVHandler(proxy, s.cfg.Upstream.OSV))
+	return git
 }
 
 func (s *Server) mountProtocolHandlersAt(r chi.Router, proxy *handler.Proxy, baseURL string) *handler.GitHandler {

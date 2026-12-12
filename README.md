@@ -1482,6 +1482,8 @@ Registered when `cache_delete` is set. It has no authentication of its own.
 
 The proxy provides REST endpoints for package metadata enrichment, vulnerability scanning, and outdated detection.
 
+Vulnerability lookups go to the OSV API through the proxy's own `/osv/v1` route, which OSV clients can use too, so they follow `upstream.osv` and are cached with `cache_metadata`. See [OSV vulnerability API](docs/configuration.md#osv-vulnerability-api).
+
 | Endpoint | Description |
 |----------|-------------|
 | `GET /api/package/{ecosystem}/{name}` | Get package metadata |

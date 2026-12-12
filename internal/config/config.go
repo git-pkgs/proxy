@@ -810,6 +810,11 @@ type UpstreamConfig struct {
 	// Default: https://vuln.go.dev
 	GoVulnDB string `json:"go_vulndb" yaml:"go_vulndb"`
 
+	// OSV is the OSV vulnerability API served at /osv/v1, for OSV clients
+	// and the enrichment API's vulnerability lookups.
+	// Default: https://api.osv.dev/v1
+	OSV string `json:"osv" yaml:"osv"`
+
 	// Hex is the upstream Hex repository URL.
 	// Default: https://repo.hex.pm
 	Hex string `json:"hex" yaml:"hex"`
@@ -1565,6 +1570,7 @@ func Default() *Config {
 			Gem:                "https://rubygems.org",
 			Go:                 "https://proxy.golang.org",
 			GoVulnDB:           "https://vuln.go.dev",
+			OSV:                "https://api.osv.dev/v1",
 			Hex:                "https://repo.hex.pm",
 			HexAPI:             "https://hex.pm",
 			Pub:                "https://pub.dev",
@@ -1758,6 +1764,7 @@ func (c *Config) LoadFromEnv() {
 	setEnvString(&c.Upstream.Gem, "PROXY_UPSTREAM_GEM")
 	setEnvString(&c.Upstream.Go, "PROXY_UPSTREAM_GO")
 	setEnvString(&c.Upstream.GoVulnDB, "PROXY_UPSTREAM_GO_VULNDB")
+	setEnvString(&c.Upstream.OSV, "PROXY_UPSTREAM_OSV")
 	setEnvString(&c.Upstream.Hex, "PROXY_UPSTREAM_HEX")
 	setEnvString(&c.Upstream.HexAPI, "PROXY_UPSTREAM_HEX_API")
 	setEnvString(&c.Upstream.Pub, "PROXY_UPSTREAM_PUB")
