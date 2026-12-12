@@ -111,29 +111,48 @@ func resolveRetentionSources(ctx context.Context, logger *slog.Logger, resolvers
 	}
 }
 
-// ConfigureDenylist sets proxy's denylist from cfg, resolving Swift source
-// repositories through the upstream first. serve and proxy mirror call it
-// once proxy can fetch metadata. An entry that can't be resolved is an
-// error, so neither starts with a denylist that lets its versions through.
-// proxy keeps the *denylist.Policy it is given here for good, so views of it
-// made later share it and ReloadDenylist can replace its entries.
+// ConfigureDenylist sets proxy's denylist and cooldown exemptions from cfg,
+// resolving Swift source repositories through the upstream first. serve and
+// proxy mirror call it once proxy can fetch metadata. An entry that can't be
+// resolved is an error, so neither starts with a denylist that lets its
+// versions through. proxy keeps the *denylist.Policy values it is given here
+// for good, so views of it made later share them and ReloadDenylist can
+// replace their entries.
 func ConfigureDenylist(cfg *config.Config, proxy *handler.Proxy) error {
-	policy, err := resolveDenylist(cfg, proxy, cfg.Denylist.Entries())
+	policy, err := resolveDenylist(cfg, proxy, cfg.Denylist.Entries(), denylist.New)
 	if err != nil {
 		return fmt.Errorf("configuring denylist: %w", err)
+	}
+	exempt, err := resolveDenylist(cfg, proxy, cfg.Cooldown.ExemptEntries(), denylist.NewExemptions)
+	if err != nil {
+		return fmt.Errorf("configuring cooldown.exempt: %w", err)
 	}
 	if proxy.Denylist == nil {
 		proxy.Denylist = new(denylist.Policy)
 	}
+	if proxy.CooldownExempt == nil {
+		proxy.CooldownExempt = new(denylist.Policy)
+	}
 	proxy.Denylist.Replace(policy)
+	proxy.CooldownExempt.Replace(exempt)
 	return nil
 }
 
-// resolveDenylist builds the policy denying entries, with Swift source
-// repositories resolved through cfg's Swift upstream.
-func resolveDenylist(cfg *config.Config, proxy *handler.Proxy, entries []denylist.Entry) (*denylist.Policy, error) {
+// configureDenylist is ConfigureDenylist for serve, which also shows the
+// proxy's exemptions on the package pages.
+func (s *Server) configureDenylist(proxy *handler.Proxy) error {
+	if err := ConfigureDenylist(s.cfg, proxy); err != nil {
+		return err
+	}
+	s.cooldown.exempt = proxy.CooldownExempt
+	return nil
+}
+
+// resolveDenylist builds the policy newPolicy makes of entries, with Swift
+// source repositories resolved through cfg's Swift upstream.
+func resolveDenylist(cfg *config.Config, proxy *handler.Proxy, entries []denylist.Entry, newPolicy func([]denylist.Entry) (*denylist.Policy, error)) (*denylist.Policy, error) {
 	// Report a malformed entry before asking the upstream about any.
-	if _, err := denylist.New(entries); err != nil {
+	if _, err := newPolicy(entries); err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), sourceResolveTimeout)
@@ -142,5 +161,5 @@ func resolveDenylist(cfg *config.Config, proxy *handler.Proxy, entries []denylis
 	if err != nil {
 		return nil, err
 	}
-	return denylist.New(entries)
+	return newPolicy(entries)
 }

@@ -226,9 +226,9 @@ func loadServeConfig(opts *serveOptions) (*config.Config, error) {
 }
 
 // reloadDenylist loads serve's configuration again, validated as at startup,
-// and applies its denylist to srv. Anything else that changed takes a
-// restart. A configuration that fails to load or validate is rejected and the
-// current denylist kept.
+// and applies its denylist and cooldown exemptions to srv. Anything else that
+// changed takes a restart. A configuration that fails to load or validate is
+// rejected and the current lists kept.
 func reloadDenylist(opts *serveOptions, srv *server.Server, logger *slog.Logger) {
 	logger.Info("received SIGHUP, reloading denylist", "config", opts.configPath)
 	cfg, err := loadServeConfig(opts)
@@ -239,7 +239,8 @@ func reloadDenylist(opts *serveOptions, srv *server.Server, logger *slog.Logger)
 		logger.Error("denylist reload rejected, keeping the current denylist", "error", err)
 		return
 	}
-	logger.Info("reloaded denylist", "entries", len(cfg.Denylist.Packages))
+	logger.Info("reloaded denylist", "entries", len(cfg.Denylist.Packages),
+		"cooldown_exempt", len(cfg.Cooldown.Exempt))
 }
 
 type statsOptions struct {

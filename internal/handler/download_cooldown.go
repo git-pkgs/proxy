@@ -53,7 +53,7 @@ func (p *Proxy) withholdInCooldown(w http.ResponseWriter, r *http.Request, d dow
 
 func (p *Proxy) versionInCooldown(d downloadVersion) (bool, error) {
 	policyKey := canonicalPackagePURL(d.ecosystem, d.policyName)
-	if !p.cooldownApplies(d.ecosystem, d.policyName) {
+	if !p.cooldownApplies(d.ecosystem, d.policyName) || p.cooldownExempt(d.ecosystem, d.policyName, d.version) {
 		return false, nil
 	}
 

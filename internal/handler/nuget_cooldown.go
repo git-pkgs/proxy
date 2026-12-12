@@ -36,6 +36,7 @@ func (h *NuGetHandler) metadataOptions() nuget.Options {
 	o := nuget.Options{UpstreamURL: h.upstreamURL, ProxyURL: h.proxyURL, EvaluatedAt: time.Now()}
 	if h.proxy != nil {
 		o.Cooldown = h.proxy.cooldown()
+		o.Exempt = h.proxy.cooldownExemption("nuget")
 		o.OnWithheld = func(id, version string, publishedAt time.Time) {
 			h.proxy.recordWithheld("nuget", id, version, publishedAt)
 		}

@@ -251,6 +251,7 @@ func (h *HexHandler) filterPackage(name string, gzippedData []byte, docs timedDo
 		EvaluatedAt:     h.proxy.clock(),
 		Published:       docs.published,
 		WithholdUnknown: docs.withholdUnknown,
+		Exempt:          h.proxy.cooldownExemption("hex"),
 		OnWithheld:      h.cooldownFiltered,
 	})
 	if err != nil {

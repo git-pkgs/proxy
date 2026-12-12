@@ -318,7 +318,8 @@ func (h *PyPIHandler) fetchFilteredVersions(r *http.Request, name string) (map[s
 	filtered := make(map[string]bool)
 
 	for version, publishedAt := range times {
-		if !publishedAt.IsZero() && !h.proxy.cooldown().IsAllowed("pypi", packagePURL, publishedAt) {
+		if !publishedAt.IsZero() && !h.proxy.cooldown().IsAllowed("pypi", packagePURL, publishedAt) &&
+			!h.proxy.cooldownExempt("pypi", name, version) {
 			filtered[version] = true
 			h.proxy.recordWithheldPyPI(name, version, publishedAt)
 		}
@@ -406,6 +407,7 @@ func (h *PyPIHandler) metadataOptions() pypi.Options {
 		Denied: func(name, version string) bool {
 			return h.proxy.versionDenied("pypi", name, version)
 		},
+		Exempt: h.proxy.cooldownExemption("pypi"),
 		OnFiltered: func(name, version string) {
 			h.proxy.Logger.Info("policy: filtering pypi version", "package", name, "version", version)
 		},
@@ -522,7 +524,7 @@ func (h *PyPIHandler) rewriteJSONMetadata(body []byte) ([]byte, []string, error)
 // seen, when set, is called with each JSON API document read, and with nil
 // when the JSON API has none for the package.
 func (h *PyPIHandler) versionInCooldown(r *http.Request, name, version string, seen func(body []byte)) (bool, error) {
-	if !h.proxy.cooldownApplies("pypi", name) {
+	if !h.proxy.cooldownApplies("pypi", name) || h.proxy.cooldownExempt("pypi", name, version) {
 		return false, nil
 	}
 
@@ -602,6 +604,9 @@ func (h *PyPIHandler) storeUploadTime(name, version string, publishedAt time.Tim
 func (h *PyPIHandler) storedCooldown(r *http.Request, name, version, filename string) (inCooldown, answered bool) {
 	if h.proxy.DB == nil || !h.proxy.cooldownApplies("pypi", name) {
 		return false, false
+	}
+	if h.proxy.cooldownExempt("pypi", name, version) {
+		return false, true
 	}
 	packagePURL, versionPURL, err := packagePURLStrings("pypi", name, version)
 	if err != nil {

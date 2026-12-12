@@ -12,6 +12,7 @@ import (
 	"github.com/git-pkgs/cooldown"
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/database"
+	"github.com/git-pkgs/proxy/internal/denylist"
 )
 
 func testCooldownView(t *testing.T, cfg config.CooldownConfig) *cooldownView {
@@ -252,10 +253,28 @@ func TestAPIPackageCooldown(t *testing.T) {
 
 	now := time.Now()
 	published := now.Add(-time.Hour)
-	if got, want := h.cooldown.availableAt("npm", "lodash", published, now), published.Add(72*time.Hour); !got.Equal(want) {
+	if got, want := h.cooldown.availableAt("npm", "lodash", "pkg:npm/lodash@4.17.22", published, now), published.Add(72*time.Hour); !got.Equal(want) {
 		t.Errorf("availableAt = %v, want %v", got, want)
 	}
-	if got := h.cooldown.availableAt("npm", "lodash", now.Add(-96*time.Hour), now); !got.IsZero() {
+	if got := h.cooldown.availableAt("npm", "lodash", "pkg:npm/lodash@4.17.22", now.Add(-96*time.Hour), now); !got.IsZero() {
 		t.Errorf("availableAt after cooldown = %v, want zero", got)
+	}
+}
+
+func TestCooldownViewExemptVersion(t *testing.T) {
+	v := testCooldownView(t, config.CooldownConfig{Default: "3d"})
+	exempt, err := denylist.NewExemptions([]denylist.Entry{{PURL: "pkg:npm/lodash@4.17.22"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.exempt = new(denylist.Policy)
+	v.exempt.Replace(exempt)
+	now := time.Now()
+	published := now.Add(-time.Hour)
+	if got := v.availableAt("npm", "lodash", "pkg:npm/lodash@4.17.22", published, now); !got.IsZero() {
+		t.Errorf("availableAt for the exempt version = %v, want zero", got)
+	}
+	if got := v.availableAt("npm", "lodash", "pkg:npm/lodash@4.17.21", published, now); got.IsZero() {
+		t.Error("availableAt for another version = zero, want it held back")
 	}
 }

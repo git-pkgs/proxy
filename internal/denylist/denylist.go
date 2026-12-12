@@ -1,4 +1,6 @@
-// Package denylist implements an exact-version package policy.
+// Package denylist implements an exact-version package policy. The proxy
+// uses it for the denylist and, with NewExemptions, for the versions cooldown
+// lets through whatever their age.
 package denylist
 
 import (
@@ -163,6 +165,21 @@ func unmatchable(pkg *purl.PURL) string {
 // When entries for the same version give different reasons, the first
 // non-empty one is kept.
 func New(entries []Entry) (*Policy, error) {
+	return newList("denylist", entries, true)
+}
+
+// NewExemptions is New for cooldown.exempt: the same entries and matching,
+// naming the setting in its errors. Policy's methods then report the
+// versions cooldown lets through rather than the ones the proxy denies.
+// A conda channel is rejected too: cooldown applies to a conda package in
+// every channel alike, and so does an exemption.
+func NewExemptions(entries []Entry) (*Policy, error) {
+	return newList("cooldown exemption", entries, false)
+}
+
+// newList is New, with list naming the setting in errors. condaChannel
+// allows a conda entry to name a channel.
+func newList(list string, entries []Entry, condaChannel bool) (*Policy, error) {
 	if len(entries) == 0 {
 		return nil, nil
 	}
@@ -171,18 +188,18 @@ func New(entries []Entry) (*Policy, error) {
 		value := entry.PURL
 		reason := strings.TrimSpace(entry.Reason)
 		if strings.ContainsFunc(reason, unicode.IsControl) {
-			return nil, fmt.Errorf("invalid denylist reason for %q: control characters, such as line breaks, are not allowed", value)
+			return nil, fmt.Errorf("invalid %s reason for %q: control characters, such as line breaks, are not allowed", list, value)
 		}
 		pkg, err := purl.Parse(value)
 		if err != nil {
-			return nil, fmt.Errorf("invalid denylist package %q: %w", value, err)
+			return nil, fmt.Errorf("invalid %s package %q: %w", list, value, err)
 		}
-		if pkg.Version == "" || !allowedQualifiers(pkg) || pkg.Subpath != "" ||
+		if pkg.Version == "" || !allowedQualifiers(pkg, condaChannel) || pkg.Subpath != "" ||
 			strings.ContainsAny(pkg.Namespace+pkg.Name+pkg.Version, "*?[]<>=| \t\r\n") {
-			return nil, fmt.Errorf("invalid denylist package %q: expected an exact versioned PURL without qualifiers or subpath", value)
+			return nil, fmt.Errorf("invalid %s package %q: expected an exact versioned PURL without qualifiers or subpath", list, value)
 		}
 		if reason := unmatchable(pkg); reason != "" {
-			return nil, fmt.Errorf("invalid denylist package %q: %s", value, reason)
+			return nil, fmt.Errorf("invalid %s package %q: %s", list, value, reason)
 		}
 		id := identify(pkg)
 		key := id.key
@@ -236,9 +253,9 @@ func fingerprint(packages map[string]map[string]string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func allowedQualifiers(pkg *purl.PURL) bool {
+func allowedQualifiers(pkg *purl.PURL, condaChannel bool) bool {
 	for _, q := range pkg.Qualifiers {
-		if pkg.Type != "conda" || q.Key != "channel" {
+		if !condaChannel || pkg.Type != "conda" || q.Key != "channel" {
 			return false
 		}
 	}
