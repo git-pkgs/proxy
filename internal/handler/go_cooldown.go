@@ -26,8 +26,8 @@ func (h *GoHandler) cooldownEnabled() bool {
 	return h.proxy.Cooldown != nil && h.proxy.Cooldown.Enabled()
 }
 
-func (h *GoHandler) allowedAt(module string, published time.Time) bool {
-	if published.IsZero() {
+func (h *GoHandler) allowedAt(module, version string, published time.Time) bool {
+	if published.IsZero() || h.proxy.cooldownExempt("golang", module, version) {
 		return true
 	}
 	return h.proxy.cooldown().IsAllowed("golang", canonicalPackagePURL("golang", module), published)
@@ -119,7 +119,7 @@ func (h *GoHandler) storePublishTime(module, version string, published time.Time
 // checkCooldown answers a request for an exact version in cooldown, or whose
 // time couldn't be read, and reports whether it did.
 func (h *GoHandler) checkCooldown(w http.ResponseWriter, r *http.Request, escapedModule, module, version string) bool {
-	if !h.cooldownEnabled() {
+	if !h.cooldownEnabled() || h.proxy.cooldownExempt("golang", module, version) {
 		return false
 	}
 	published, err := h.publishTime(r.Context(), escapedModule, module, version)
@@ -129,7 +129,7 @@ func (h *GoHandler) checkCooldown(w http.ResponseWriter, r *http.Request, escape
 		http.Error(w, "failed to check cooldown", http.StatusBadGateway)
 		return true
 	}
-	if !h.allowedAt(module, published) {
+	if !h.allowedAt(module, version, published) {
 		h.refuseCooldown(w, module, version)
 		return true
 	}
@@ -151,6 +151,7 @@ func (h *GoHandler) allowedVersions(ctx context.Context, escapedModule, module s
 	return golang.FilterList(ctx, canonicalPackagePURL("golang", module), body, golang.CooldownOptions{
 		Cooldown:    h.proxy.cooldown(),
 		EvaluatedAt: time.Now(),
+		Exempt:      h.proxy.packageExemption("golang", module),
 		PublishTime: func(ctx context.Context, version string) (time.Time, error) {
 			return h.publishTime(ctx, escapedModule, module, version)
 		},
@@ -193,7 +194,7 @@ func (h *GoHandler) serveCooldownInfo(w http.ResponseWriter, r *http.Request, es
 		return
 	}
 	if info, err := golang.ParseInfo(body); err == nil && info.Version != "" {
-		if !h.allowedAt(module, info.Time) {
+		if !h.allowedAt(module, info.Version, info.Time) {
 			h.recordWithheld(module, info.Version, info.Time)
 			h.refuseCooldown(w, module, info.Version)
 			return
@@ -217,7 +218,7 @@ func (h *GoHandler) serveCooldownLatest(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	info, err := golang.ParseInfo(body)
-	if err != nil || h.allowedAt(module, info.Time) {
+	if err != nil || h.allowedAt(module, info.Version, info.Time) {
 		w.Header().Set(headerContentType, contentTypeJSON)
 		_, _ = w.Write(body)
 		return

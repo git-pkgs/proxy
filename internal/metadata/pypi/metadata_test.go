@@ -180,3 +180,20 @@ func TestRewriteJSONWithDisabledCooldown(t *testing.T) {
 		t.Errorf("kept = %q, %v; want every release and the urls", kept, err)
 	}
 }
+
+// An exempt release is kept, in releases and as the current version's urls.
+func TestRewriteJSONKeepsExemptReleases(t *testing.T) {
+	o := testOptions()
+	o.Exempt = func(name, version string) bool { return name == "Demo" && version == "3.0.0" }
+	o.OnWithheld = func(name, version string, _ time.Time) { t.Errorf("withheld %s@%s", name, version) }
+	out, kept, err := RewriteJSON([]byte(jsonDocument), o)
+	if err != nil {
+		t.Fatalf("RewriteJSON: %v", err)
+	}
+	if len(kept) != 4 {
+		t.Errorf("kept = %q, want every release and the urls", kept)
+	}
+	if !strings.Contains(string(out), "https://proxy.example/pypi/packages/packages/dd/demo-3.0.0-py3-none-any.whl") {
+		t.Errorf("urls of the exempt current version left out: %s", out)
+	}
+}

@@ -142,3 +142,16 @@ func TestDistURLs(t *testing.T) {
 		t.Error("PushedVersion")
 	}
 }
+
+func TestRewriteKeepsExemptVersions(t *testing.T) {
+	o := testOptions()
+	o.Exempt = func(name, version string) bool { return name == "acme/tool" && version == "2.0.0" }
+	o.OnCooldownFilter = func(name, version string, _ time.Time) { t.Errorf("filtered %s@%s", name, version) }
+	_, kept, err := Rewrite([]byte(minifiedDocument), o)
+	if err != nil {
+		t.Fatalf("Rewrite: %v", err)
+	}
+	if !slices.Equal(kept, []string{"acme/tool\x002.0.0", "acme/tool\x001.0.0"}) {
+		t.Errorf("kept = %q", kept)
+	}
+}

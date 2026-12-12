@@ -41,8 +41,11 @@ type Options struct {
 	ProxyURL       string
 	Cooldown       CooldownPolicy
 	DeniedVersions map[string]bool
-	EvaluatedAt    time.Time
-	LocalVersions  []LocalVersion
+	// Exempt reports the versions cooldown lets through whatever their age
+	// (cooldown.exempt). Nil exempts none.
+	Exempt        func(version string) bool
+	EvaluatedAt   time.Time
+	LocalVersions []LocalVersion
 	// Optional callbacks report changes synchronously without retaining events.
 	// OnTarballsRewritten is called at most once per document, with how many
 	// tarball URLs it pointed at the proxy, and not at all when none.
@@ -490,7 +493,8 @@ func (h *transformer) applyCooldownFiltering(metadata map[string]any, versions m
 		if err != nil {
 			continue
 		}
-		if !h.Cooldown.Evaluate("npm", packagePURL, publishedAt, h.EvaluatedAt).Allowed {
+		if !h.Cooldown.Evaluate("npm", packagePURL, publishedAt, h.EvaluatedAt).Allowed &&
+			(h.Exempt == nil || !h.Exempt(version)) {
 			if h.OnCooldownFilter != nil {
 				h.OnCooldownFilter(version, publishedStr)
 			}

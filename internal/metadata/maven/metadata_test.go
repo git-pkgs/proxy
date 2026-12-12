@@ -320,3 +320,29 @@ func TestUsableVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestFilterKeepsExemptVersionsAndWalksOn(t *testing.T) {
+	src := &timeSource{times: map[string]time.Time{
+		"1.0": now.Add(-30 * 24 * time.Hour),
+		"1.1": now.Add(-2 * 24 * time.Hour),
+		"1.2": now.Add(-time.Hour),
+	}}
+	body := metadataDoc(now.Add(-time.Hour), "1.2", "1.2", "1.0", "1.1", "1.2")
+	out, err := Filter("com/example/lib", []byte(body), Options{
+		Cooldown:    &windowPolicy{window: 3 * 24 * time.Hour},
+		EvaluatedAt: now,
+		PublishTime: src.lookup,
+		Exempt:      func(version string) bool { return version == "1.2" },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions, latest, release := versionsOf(t, out)
+	if !slices.Equal(versions, []string{"1.0", "1.2"}) || latest != "1.2" || release != "1.2" {
+		t.Errorf("versions %v latest %q release %q", versions, latest, release)
+	}
+	// The exempt version's time isn't read, and the walk goes past it.
+	if !slices.Equal(src.asked, []string{"1.1", "1.0"}) {
+		t.Errorf("asked %v", src.asked)
+	}
+}

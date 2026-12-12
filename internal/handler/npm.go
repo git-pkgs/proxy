@@ -733,6 +733,7 @@ func (h *NPMHandler) npmRewriteOptions(packageName string, local []npmLocalEntry
 		ProxyURL:       h.proxyURL,
 		Cooldown:       h.proxy.cooldown(),
 		DeniedVersions: h.proxy.Denylist.Versions(canonicalPackagePURL("npm", packageName)),
+		Exempt:         h.proxy.packageExemption("npm", packageName),
 		EvaluatedAt:    time.Now(),
 		LocalVersions:  local,
 		// Logged once per document: a line per version flooded debug logs,
@@ -1027,7 +1028,7 @@ func validateRegistryURL(what, raw, registryURL string) (string, error) {
 // public version, and moving a route to another upstream would keep the old
 // one's times.
 func (h *NPMHandler) versionInCooldown(packageName, version string, metadata func() (npmVersionData, error)) (bool, error) {
-	if !h.proxy.cooldownApplies("npm", packageName) {
+	if !h.proxy.cooldownApplies("npm", packageName) || h.proxy.cooldownExempt("npm", packageName, version) {
 		return false, nil
 	}
 

@@ -277,6 +277,20 @@ type CooldownConfig struct {
 	// PackagePatterns overrides the cooldown for packages whose PURLs match a glob.
 	// Exact package overrides take precedence over matching patterns.
 	PackagePatterns map[string]string `json:"package_patterns" yaml:"package_patterns"`
+
+	// Exempt lists exact versions, as versioned PURLs, that cooldown lets
+	// through whatever their age, such as a release that fixes a
+	// vulnerability. It is set at the top level only and applies to every
+	// profile too.
+	Exempt []DenylistEntry `json:"exempt,omitempty" yaml:"exempt,omitempty"`
+}
+
+// ExemptEntries returns cooldown.exempt in the denylist package's form.
+func (c *CooldownConfig) ExemptEntries() []denylist.Entry {
+	if c == nil {
+		return nil
+	}
+	return DenylistConfig{Packages: c.Exempt}.Entries()
 }
 
 // NormalizedPackages returns a copy of the package overrides with valid PURL
@@ -1954,6 +1968,9 @@ func (c *Config) validateComponents() error {
 
 	if _, err := denylist.New(c.Denylist.Entries()); err != nil {
 		return err
+	}
+	if _, err := denylist.NewExemptions(c.Cooldown.ExemptEntries()); err != nil {
+		return fmt.Errorf("cooldown.exempt: %w", err)
 	}
 
 	if err := c.validateUpstream(); err != nil {

@@ -1438,7 +1438,7 @@ For the `3d` profile, use these paths after your proxy's base URL:
 | Cargo registry | `sparse+https://your-proxy.example/cooldown/3d/cargo/` |
 | Bundler RubyGems mirror | `/cooldown/3d/gem` |
 
-The prefix works with all package protocol routes. Cooldown has an effect only for [registries with cooldown support](../README.md#supported-registries). Each profile defines its own `default`, `ecosystems`, `packages` and `package_patterns`; it does not inherit the global cooldown overrides. Existing unprefixed URLs, the UI, APIs and background mirror jobs use the global policy.
+The prefix works with all package protocol routes. Cooldown has an effect only for [registries with cooldown support](../README.md#supported-registries). Each profile defines its own `default`, `ecosystems`, `packages` and `package_patterns`; it does not inherit the global cooldown overrides. [`cooldown.exempt`](#cooldown) applies to every profile and can't be set in one. Existing unprefixed URLs, the UI, APIs and background mirror jobs use the global policy.
 
 Profile names contain lowercase letters, digits, hyphens and underscores, and start with a letter or digit. Profiles must be configured before startup; an unknown profile returns 404. Nested profiles are rejected. Profile paths expose package protocols only, so `/cooldown/3d/ui/` and `/cooldown/3d/api/` return 404.
 
@@ -1459,6 +1459,10 @@ cooldown:
     "pkg:npm/@babel/core": "14d"
   package_patterns:
     "pkg:npm/@example/*": "0"
+  exempt:
+    - "pkg:npm/lodash@4.17.22"
+    - purl: "pkg:pypi/requests@2.32.4"
+      reason: "CVE-2026-xxxx"
 ```
 
 | Config | Environment | Description |
@@ -1467,6 +1471,7 @@ cooldown:
 | `cooldown.ecosystems` | - | Per-ecosystem overrides |
 | `cooldown.packages` | - | Per-package overrides (keyed by PURL) |
 | `cooldown.package_patterns` | - | Per-package glob overrides (keyed by PURL glob) |
+| `cooldown.exempt` | - | Exact versions cooldown lets through whatever their age |
 
 Durations support days (`7d`), hours (`48h`), and minutes (`30m`). Set to `0` to disable. Other units such as weeks (`1w`) are not supported. Invalid durations are rejected at startup, wherever they appear.
 
@@ -1478,7 +1483,9 @@ Go module names in exact cooldown overrides are matched case-insensitively. If b
 
 Exact `packages` entries take precedence over patterns. When several patterns match, longer patterns win after excluding `*` and `?` from the length. Ties use lexical order of the normalized patterns.
 
-Resolution order: exact package override, then package pattern, then ecosystem override, then global default. This lets you set a conservative default while exempting trusted package families.
+Resolution order: exact package override, then package pattern, then ecosystem override, then global default. This lets you set a conservative default while exempting trusted package families. Overrides apply to every version of a package, so a key with a version, such as `pkg:npm/lodash@4.17.22`, is rejected at startup; list single versions under `exempt`.
+
+`exempt` lists single versions that cooldown lets through whatever their age, such as a release that fixes a vulnerability, so every client gets it at once without a change on their side. Entries take the same form as [denylist](#version-denylist) entries: a versioned PURL, or an object with `purl` and an optional `reason`, which is only for the operator. Names are canonicalized and versions match exactly, as for the denylist; a conda entry can't name a channel, since cooldown treats a conda package alike in every channel. Invalid entries prevent startup. An exempt version is listed in metadata and its downloads are served; a download of one doesn't look up its publish time. Ecosystems that check versions from the newest back to the first old enough (Go, Maven, Chef and Swift) step over an exempt version and keep checking the ones below it. Only cooldown is lifted: a version on the denylist stays blocked. `exempt` is set at the top level only and applies to every [cooldown profile](#cooldown-profiles) too. A `SIGHUP` applies a changed list without a restart, as for the [denylist](#version-denylist). An entry is no longer needed once its version is out of cooldown, and can then be removed.
 
 The web UI's dashboard shows the default and the ecosystem overrides, and how many package overrides and patterns there are; their names aren't shown, since the UI has no authentication. A package's page shows the cooldown that applies to it and which kind of rule it comes from; it shows none for ecosystems without cooldown support, and the dashboard marks an ecosystem override for one as not supported. The version list marks versions held back with when they become available, and leaves out versions the proxy only saw in metadata once they're out of cooldown. When a metadata filter holds a version back, the proxy stores its publish time, so the version is listed even if nobody tried to download it, and a package with no downloads yet gets a page too. Conda and Helm don't record these versions: a conda build has a time of its own, and Helm charts are stored per repository. Neither do a Maven named repository and routed npm and Composer packages, whose publish times are kept apart from the default registry's, nor a Go module with capitals in its path, whose times are stored under the escaped path. `/api/package/{ecosystem}/{name}` returns the package's `cooldown` in the configuration's syntax, and a held-back version has `available_at`.
 
@@ -1548,10 +1555,10 @@ An empty list disables the policy.
 To apply a changed list without a restart, send `serve` a `SIGHUP`
 (`kill -HUP <pid>`, or `docker kill --signal=HUP <container>`). The proxy loads
 its configuration again, from the file, environment variables and flags as at
-startup, validates all of it as at startup, and applies the new denylist; any
-other change still takes a restart. If the configuration is invalid, or a Swift
+startup, validates all of it as at startup, and applies the new denylist and
+[`cooldown.exempt`](#cooldown); any other change still takes a restart. If the configuration is invalid, or a Swift
 source repository can't be resolved, the reload is rejected with an error in the
-log and the current denylist stays in place. A download already being sent is
+log and the current denylist and exemptions stay in place. A download already being sent is
 not cut off. Cached metadata is not fetched again: the next request for it is
 filtered by the new list. Each replica reloads on its own signal.
 

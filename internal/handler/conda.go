@@ -445,6 +445,7 @@ func (h *CondaHandler) cooldownOptions(now time.Time) conda.Options {
 	return conda.Options{
 		Cooldown:         h.proxy.cooldown(),
 		EvaluatedAt:      now,
+		Exempt:           h.proxy.cooldownExemption("conda"),
 		OnCooldownFilter: h.cooldownFiltered,
 	}
 }

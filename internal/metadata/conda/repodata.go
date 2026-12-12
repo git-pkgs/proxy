@@ -80,7 +80,7 @@ func (f *Filter) inCooldown(filename string, raw []byte) bool {
 	if err := json.Unmarshal(raw, &entry); err != nil {
 		return false
 	}
-	decision, withheld := f.o.decide(entry.Name, entry.Timestamp)
+	decision, withheld := f.o.decide(entry.Name, entry.Version, entry.Timestamp)
 	if !withheld {
 		return false
 	}
@@ -98,12 +98,12 @@ func (f *Filter) inCooldown(filename string, raw []byte) bool {
 // decide evaluates a package record's timestamp, reporting whether cooldown
 // holds it back. Records without a name or timestamp, and any record
 // without an enabled policy, are kept.
-func (o Options) decide(name string, timestamp float64) (cooldown.Decision, bool) {
+func (o Options) decide(name, version string, timestamp float64) (cooldown.Decision, bool) {
 	if name == "" || timestamp == 0 || o.Cooldown == nil || !o.Cooldown.Enabled() {
 		return cooldown.Decision{}, false
 	}
 	decision := o.Cooldown.Evaluate("conda", packageurl.MakeString(ecosystem, name, ""), Time(timestamp), o.EvaluatedAt)
-	return decision, !decision.Allowed
+	return decision, !decision.Allowed && (o.Exempt == nil || !o.Exempt(name, version))
 }
 
 func (o Options) filtered(filename, name, version string) {

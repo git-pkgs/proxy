@@ -12,6 +12,8 @@ import (
 	shared "github.com/git-pkgs/enrichment"
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/enrichment"
+	"github.com/git-pkgs/proxy/internal/handler"
+	"github.com/git-pkgs/proxy/internal/packageurl"
 	"github.com/git-pkgs/purl"
 	"github.com/go-chi/chi/v5"
 )
@@ -297,7 +299,8 @@ func (h *APIHandler) getVersion(w http.ResponseWriter, r *http.Request, ecosyste
 		}
 		if published := result.Version.PublishedAt; !published.IsZero() {
 			resp.Version.PublishedAt = published.UTC().Format(apiTimeFormat)
-			if at := h.cooldown.availableAt(ecosystem, name, published, time.Now()); !at.IsZero() {
+			versionPURL := packageurl.WithVersionString(handler.CooldownPackagePURL(ecosystem, name), result.Version.Number)
+			if at := h.cooldown.availableAt(ecosystem, name, versionPURL, published, time.Now()); !at.IsZero() {
 				resp.Version.AvailableAt = at.UTC().Format(apiTimeFormat)
 			}
 		}

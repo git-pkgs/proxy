@@ -1,6 +1,9 @@
 package denylist
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestPolicy(t *testing.T) {
 	p, err := New(purls("pkg:pypi/My_Package@1.0", "pkg:npm/@scope/name@2.0.0", "pkg:npm/%40scope/name@2.0.0"))
@@ -392,5 +395,34 @@ func TestReasonAcrossMatchingEntries(t *testing.T) {
 		if !denied || reason != tc.reason {
 			t.Errorf("Reason(%s) = %q, %t; want %q, true", tc.value, reason, denied, tc.reason)
 		}
+	}
+}
+
+func TestNewExemptions(t *testing.T) {
+	p, err := NewExemptions([]Entry{
+		{PURL: "pkg:nuget/Acme.Tool@2.0.0-RC", Reason: "CVE-2026-0001"},
+		{PURL: "pkg:pypi/Requests@2.32.4"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, versionPURL := range []string{"pkg:nuget/acme.tool@2.0.0-rc", "pkg:pypi/requests@2.32.4.0"} {
+		if !p.Denied(versionPURL) {
+			t.Errorf("%s not exempt", versionPURL)
+		}
+	}
+	if reason, ok := p.Reason("pkg:nuget/acme.tool@2.0.0-rc"); !ok || reason != "CVE-2026-0001" {
+		t.Errorf("Reason = %q, %v", reason, ok)
+	}
+
+	_, err = NewExemptions([]Entry{{PURL: "pkg:conda/numpy@1.26.0?channel=conda-forge"}})
+	if err == nil || !strings.Contains(err.Error(), "invalid cooldown exemption package") {
+		t.Errorf("conda channel: err = %v, want an exemption error", err)
+	}
+	if _, err := New([]Entry{{PURL: "pkg:conda/numpy@1.26.0?channel=conda-forge"}}); err != nil {
+		t.Errorf("denylist conda channel: %v", err)
+	}
+	if _, err := NewExemptions([]Entry{{PURL: "pkg:npm/lodash"}}); err == nil || !strings.Contains(err.Error(), "cooldown exemption") {
+		t.Errorf("unversioned: err = %v", err)
 	}
 }

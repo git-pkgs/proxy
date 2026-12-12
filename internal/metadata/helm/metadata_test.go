@@ -280,3 +280,31 @@ func TestIndexEntries(t *testing.T) {
 		t.Error("MappingValue found a missing key")
 	}
 }
+
+func TestRewriteKeepsExemptReleases(t *testing.T) {
+	var asked []string
+	_, kept := rewrite(t, Options{
+		Cooldown: &dayPolicy{enabled: true}, EvaluatedAt: now,
+		Exempt: func(chart, version string) bool {
+			asked = append(asked, chart+"@"+version)
+			return chart == "demo" && version == "2.0.0"
+		},
+	})
+	want := []string{"demo@" + digestB, "demo@" + digestA, "demo@" + digestC}
+	if !slices.Equal(kept, want) {
+		t.Errorf("kept = %v, want %v", kept, want)
+	}
+	if !slices.Equal(asked, []string{"demo@2.0.0"}) {
+		t.Errorf("asked about %v, want only the release in cooldown", asked)
+	}
+}
+
+func TestBuildLookupRecordsVersions(t *testing.T) {
+	lookup, err := BuildLookup("https://charts.example", []byte(testIndex))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entries := lookup.ByDigest[digestB]; len(entries) != 1 || entries[0].Version != "2.0.0" {
+		t.Errorf("entries for %s = %+v, want version 2.0.0", digestB, entries)
+	}
+}

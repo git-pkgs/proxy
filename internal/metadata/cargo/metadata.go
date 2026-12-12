@@ -32,6 +32,9 @@ type Options struct {
 	EvaluatedAt time.Time
 	// Denied reports whether the denylist names a version of a crate.
 	Denied func(name, version string) bool
+	// Exempt reports whether cooldown lets a version of a crate through
+	// whatever its age (cooldown.exempt). Nil exempts none.
+	Exempt func(name, version string) bool
 	// Optional callbacks report changes synchronously. OnWithheld is called
 	// for each version cooldown holds back, with its publish time;
 	// OnInvalidEntry for each index line that isn't a JSON entry, which is
@@ -114,7 +117,8 @@ func (o Options) withheld(entry Entry) bool {
 		return false
 	}
 	packagePURL := packageurl.MakeString("cargo", entry.Name, "")
-	if o.Cooldown.Evaluate("cargo", packagePURL, publishedAt, o.EvaluatedAt).Allowed {
+	if o.Cooldown.Evaluate("cargo", packagePURL, publishedAt, o.EvaluatedAt).Allowed ||
+		o.Exempt != nil && o.Exempt(entry.Name, entry.Version) {
 		return false
 	}
 	if o.OnWithheld != nil {

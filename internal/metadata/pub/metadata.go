@@ -26,6 +26,9 @@ type Options struct {
 	ProxyURL    string
 	Cooldown    CooldownPolicy
 	EvaluatedAt time.Time
+	// Exempt reports whether cooldown lets a version of a package through
+	// whatever its age (cooldown.exempt). Nil exempts none.
+	Exempt func(name, version string) bool
 	// OnCooldownFilter is called synchronously for each version cooldown
 	// holds back, with its publish time.
 	OnCooldownFilter func(name, version string, publishedAt time.Time)
@@ -94,7 +97,8 @@ func heldBack(packagePURL, name, version string, vmap map[string]any, o Options)
 	if err != nil {
 		return false
 	}
-	if o.Cooldown.Evaluate("pub", packagePURL, publishedAt, o.EvaluatedAt).Allowed {
+	if o.Cooldown.Evaluate("pub", packagePURL, publishedAt, o.EvaluatedAt).Allowed ||
+		o.Exempt != nil && o.Exempt(name, version) {
 		return false
 	}
 	if o.OnCooldownFilter != nil {
