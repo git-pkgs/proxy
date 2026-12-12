@@ -78,7 +78,7 @@ The proxy never uploads artifact bytes to a scanner. Each scanner is notified wi
 
 Cooldown requires publish timestamps in metadata. Registries without a "Yes" in the cooldown column either don't expose timestamps or haven't been wired up yet.
 
-\* Hex cooldown requires disabling registry signature verification (`HEX_UNSAFE_REGISTRY=1`) since the proxy re-encodes the protobuf payload. Origin verification can stay enabled.
+\* Hex cooldown requires disabling registry signature verification (`HEX_UNSAFE_REGISTRY=1`) since the proxy re-encodes the protobuf payload, unless the proxy [signs the registry itself](docs/configuration.md#hex-registry-signing). Origin verification can stay enabled.
 
 † Go cooldown uses the time in each version's `.info`, which is the commit time of the tagged revision, not when the tag was pushed.
 
@@ -319,6 +319,12 @@ export HEX_UNSAFE_REGISTRY=1
 Filtering releases removes the registry signature. The proxy preserves the package name and repository fields, so origin verification can stay enabled. Without a cooldown, leave signature verification enabled too.
 
 Registry metadata served without cooldown and the signing key lists are relayed directly from upstream, including the signed `x-hex-freshness` header on `200` and `304` responses. These requests require upstream access even with `cache_metadata` enabled. Tarball caching is unchanged.
+
+To keep signature verification on with a cooldown, let the proxy [sign the registry](docs/configuration.md#hex-registry-signing) with root keys of its own and point Hex (v2.8.0 or later) at them instead of using a mirror:
+
+```bash
+mix hex.repo set hexpm --url http://localhost:8080/hex --root-key proxy-root.pub.pem
+```
 
 ### pub.dev (Dart/Flutter)
 

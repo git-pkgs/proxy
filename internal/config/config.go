@@ -248,6 +248,9 @@ type Config struct {
 	// Gradle configures Gradle HttpBuildCache behavior.
 	Gradle GradleConfig `json:"gradle" yaml:"gradle"`
 
+	// Hex configures Hex-specific features.
+	Hex HexConfig `json:"hex" yaml:"hex"`
+
 	// Health configures the /health endpoint behavior.
 	Health HealthConfig `json:"health" yaml:"health"`
 
@@ -2030,6 +2033,9 @@ func (c *Config) validateComponents() error {
 		}
 	}
 
+	if err := c.Hex.Signing.Validate(); err != nil {
+		return err
+	}
 	return c.Gradle.BuildCache.Validate()
 }
 

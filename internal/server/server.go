@@ -141,6 +141,7 @@ type Server struct {
 	scheduler   *mirror.Scheduler
 	git         *gitcache.Cache
 	cooldown    *cooldownView
+	hexSigning  *handler.HexSigning
 
 	// proxy is the proxy serve configured, once it has, for ReloadDenylist.
 	proxy atomic.Pointer[handler.Proxy]
@@ -164,6 +165,13 @@ type Server struct {
 
 // New creates a new Server with the given configuration.
 func New(cfg *config.Config, logger *slog.Logger, buildInfo BuildInfo) (*Server, error) {
+	// The keys are read first, so a key that can't be read stops the
+	// server before it opens anything.
+	hexSigning, err := handler.LoadHexSigning(cfg.Hex.Signing)
+	if err != nil {
+		return nil, fmt.Errorf("configuring hex signing: %w", err)
+	}
+
 	var activityLog *accesslog.Logger
 	if cfg.AccessLog.Path != "" {
 		var err error
@@ -181,7 +189,6 @@ func New(cfg *config.Config, logger *slog.Logger, buildInfo BuildInfo) (*Server,
 
 	// Initialize database
 	var db *database.DB
-	var err error
 
 	switch cfg.Database.Driver {
 	case "postgres":
@@ -243,6 +250,7 @@ func New(cfg *config.Config, logger *slog.Logger, buildInfo BuildInfo) (*Server,
 		accessLog:   activityLog,
 		ecr:         newECRTokens(logger),
 		activity:    upstreamhttp.NewUpstreamActivity(upstreamHosts(&cfg.Upstream)),
+		hexSigning:  hexSigning,
 	}
 	closeAccessLog = false
 	return server, nil
@@ -335,12 +343,7 @@ func (s *Server) serve(listener net.Listener) error {
 	}
 	configureMetadata(proxy, s.cfg)
 	s.waitDetached = proxy.WaitForDetached
-	proxy.GradleReadOnly = s.cfg.Gradle.BuildCache.ReadOnly
-	proxy.HostedEnabled = s.cfg.Hosted.Enabled
-	proxy.HostedNPMScopes = s.cfg.Hosted.NPMScopes
-	proxy.HostedComposerVendors = s.cfg.Hosted.ComposerVendors
-	proxy.NPMFullMetadata = s.cfg.Upstream.NPMFullMetadata
-	proxy.GradleMaxUploadSize = s.cfg.ParseGradleBuildCacheMaxUploadSize()
+	configureEcosystems(proxy, s.cfg, s.hexSigning)
 	proxy.DirectServe = s.cfg.Storage.DirectServe
 	proxy.DirectServeTTL = s.cfg.ParseDirectServeTTL()
 	proxy.StreamArtifacts = !s.cfg.Storage.CacheArtifacts
@@ -621,6 +624,18 @@ func configureMetadata(proxy *handler.Proxy, cfg *config.Config) {
 	proxy.MetadataMaxSize = cfg.ParseMetadataMaxSize()
 	proxy.MetadataStreamMaxSize = cfg.ParseMetadataStreamMaxSize()
 	proxy.SetMetadataRewriteCacheSize(cfg.ParseMetadataRewriteCacheSize())
+}
+
+// configureEcosystems sets the proxy's settings for single ecosystems and
+// for hosted packages.
+func configureEcosystems(proxy *handler.Proxy, cfg *config.Config, hexSigning *handler.HexSigning) {
+	proxy.GradleReadOnly = cfg.Gradle.BuildCache.ReadOnly
+	proxy.GradleMaxUploadSize = cfg.ParseGradleBuildCacheMaxUploadSize()
+	proxy.HexSigning = hexSigning
+	proxy.HostedEnabled = cfg.Hosted.Enabled
+	proxy.HostedNPMScopes = cfg.Hosted.NPMScopes
+	proxy.HostedComposerVendors = cfg.Hosted.ComposerVendors
+	proxy.NPMFullMetadata = cfg.Upstream.NPMFullMetadata
 }
 
 func configureScanning(proxy *handler.Proxy, cfg config.ScanningConfig, baseURL string, logger *slog.Logger) (*scanner.Group, error) {

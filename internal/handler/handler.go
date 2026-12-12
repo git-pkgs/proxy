@@ -263,6 +263,10 @@ type Proxy struct {
 	// check it before calling Fetcher, so held hosts never reach its breaker.
 	RateLimits UpstreamHolds
 
+	// HexSigning makes the Hex handler sign the registry with keys of its
+	// own; nil relays upstream's signed files.
+	HexSigning *HexSigning
+
 	// HostedNPMScopes and HostedComposerVendors name namespaces served from
 	// pushed packages alone, without asking the upstream.
 	HostedNPMScopes       []string

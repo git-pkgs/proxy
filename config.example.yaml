@@ -483,6 +483,19 @@ gradle:
     # How often eviction runs when max_age or max_size is set
     sweep_interval: "10m"
 
+# Sign the Hex registry with keys of your own, so Hex clients keep verifying
+# it while cooldown filters it (see docs/configuration.md#hex-registry-signing).
+# Clients: mix hex.repo set hexpm --url <base_url>/hex --root-key root.pub.pem
+# hex:
+#   signing:
+#     root_keys:
+#       - private_key_file: /secrets/hex-root.pem   # ECDSA P-256 or P-384
+#     # intermediate_keys, signing_keys and freshness_keys default to the tier above
+#     # generation: 0                  # raise with every change of keys
+#     # disable_freshness: false
+#     # upstream_root_keys: []         # default: the hex.pm root keys
+#     # upstream_root_threshold: 2
+
 # Pushing package archives to /api/hosted (disabled by default).
 # A pushed version replaces the upstream one for every client, so a token is
 # required to push and delete.
