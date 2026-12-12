@@ -146,9 +146,10 @@ func (h *HexHandler) handlePackages(w http.ResponseWriter, r *http.Request) {
 }
 
 // serveHexPackage writes a package with its validators, or 304 when they
-// show the client's copy is current. The registry file is gzip itself, and
-// Hex clients gunzip it however it is labelled, so it is never compressed
-// again.
+// show the client's copy is current. The registry file is gzip itself and
+// goes out as repo.hex.pm serves it, without a Content-Encoding: Hex since
+// v2.8.0 decodes a body labelled gzip-encoded, and then finds no gzip data
+// to verify.
 func serveHexPackage(w http.ResponseWriter, r *http.Request, m rewrittenMetadata) {
 	w.Header().Set(headerETag, m.etag)
 	if !m.lastModified.IsZero() {
@@ -159,7 +160,6 @@ func serveHexPackage(w http.ResponseWriter, r *http.Request, m rewrittenMetadata
 		return
 	}
 	w.Header().Set(headerContentType, "application/octet-stream")
-	w.Header().Set(headerContentEncoding, "gzip")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(m.content())
 }
