@@ -156,9 +156,10 @@ type Server struct {
 	// background counts the goroutines Start runs until cancel, which
 	// Shutdown waits for before it closes storage and the database.
 	background sync.WaitGroup
-	// waitMetadataRefreshes waits for the proxy's background metadata
-	// refreshes, which use the database and storage Shutdown closes.
-	waitMetadataRefreshes func()
+	// waitDetached waits for the proxy's background metadata refreshes and
+	// the fetches that outlived their requests, which use the database and
+	// storage Shutdown closes.
+	waitDetached func()
 }
 
 // New creates a new Server with the given configuration.
@@ -330,7 +331,7 @@ func (s *Server) serve(listener net.Listener) error {
 		return fmt.Errorf("configuring scanners: %w", err)
 	}
 	configureMetadata(proxy, s.cfg)
-	s.waitMetadataRefreshes = proxy.WaitForMetadataRefreshes
+	s.waitDetached = proxy.WaitForDetached
 	proxy.GradleReadOnly = s.cfg.Gradle.BuildCache.ReadOnly
 	proxy.HostedEnabled = s.cfg.Hosted.Enabled
 	proxy.HostedNPMScopes = s.cfg.Hosted.NPMScopes
@@ -783,8 +784,8 @@ func (s *Server) waitForBackground(ctx context.Context) {
 	done := make(chan struct{})
 	go func() {
 		s.background.Wait()
-		if s.waitMetadataRefreshes != nil {
-			s.waitMetadataRefreshes()
+		if s.waitDetached != nil {
+			s.waitDetached()
 		}
 		close(done)
 	}()

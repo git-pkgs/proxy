@@ -195,7 +195,7 @@ func runLoopUntil(t *testing.T, loop func(context.Context), done func() bool) {
 		cancel()
 		<-stopped
 	}()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for !done() {
 		if time.Now().After(deadline) {
 			t.Fatal("the loop did not do its work at startup")

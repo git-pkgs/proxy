@@ -308,6 +308,10 @@ type Proxy struct {
 	refreshing map[string]*backgroundRefresh
 	refreshes  sync.WaitGroup
 
+	// detached counts the other goroutines that outlive the request that
+	// started them (see goDetached).
+	detached sync.WaitGroup
+
 	// rewrites caches metadata documents after their handler rewrites them.
 	// Nil leaves every request to rewrite its own copy.
 	rewrites *rewriteCache
