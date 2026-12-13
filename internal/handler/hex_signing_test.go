@@ -531,35 +531,41 @@ func TestHexSignedRegistryWithoutRewriteCache(t *testing.T) {
 }
 
 func TestHexSignedRegistrySharesListingReads(t *testing.T) {
-	proxy, _, _, _ := setupTestProxy(t)
-	proxy.CacheMetadata = true
-	proxy.MetadataTTL = time.Hour
-	s := setupHexSigningProxy(t, "3d", proxy)
-	// Without the rewrite cache every request filters the file again.
-	s.proxy.SetMetadataRewriteCacheSize(0)
-	s.publish("phoenix", "1.0.0", s.now.Add(-30*24*time.Hour))
-	s.publish("fresh", "0.1.0", s.now.Add(-time.Hour))
+	// With cache_metadata off the upstream files have no stored digest, so
+	// the proxy knows them by their hash.
+	for _, cacheMetadata := range []bool{true, false} {
+		t.Run(fmt.Sprintf("cache_metadata=%t", cacheMetadata), func(t *testing.T) {
+			proxy, _, _, _ := setupTestProxy(t)
+			proxy.CacheMetadata = cacheMetadata
+			proxy.MetadataTTL = time.Hour
+			s := setupHexSigningProxy(t, "3d", proxy)
+			// Without the rewrite cache every request filters the file again.
+			s.proxy.SetMetadataRewriteCacheSize(0)
+			s.publish("phoenix", "1.0.0", s.now.Add(-30*24*time.Hour))
+			s.publish("fresh", "0.1.0", s.now.Add(-time.Hour))
 
-	var wg sync.WaitGroup
-	for range 8 {
-		wg.Go(func() {
-			if w := getWith(t, s.client.h, "/versions", nil); w.Code != http.StatusOK {
-				t.Errorf("GET /versions: %d", w.Code)
+			var wg sync.WaitGroup
+			for range 8 {
+				wg.Go(func() {
+					if w := getWith(t, s.client.h, "/versions", nil); w.Code != http.StatusOK {
+						t.Errorf("GET /versions: %d", w.Code)
+					}
+				})
+			}
+			wg.Wait()
+			if n := s.upstream.listingReads.Load(); n != 1 {
+				t.Fatalf("listing read %d times for concurrent requests, want once", n)
+			}
+
+			// The names file was first seen after that read started, so it
+			// reads the listing again; after that both files share the read.
+			s.client.get("/names", hexmeta.ResourceNames)
+			s.client.get("/versions", hexmeta.ResourceVersions)
+			s.client.get("/names", hexmeta.ResourceNames)
+			if n := s.upstream.listingReads.Load(); n != 2 {
+				t.Fatalf("listing read %d times, want 2", n)
 			}
 		})
-	}
-	wg.Wait()
-	if n := s.upstream.listingReads.Load(); n != 1 {
-		t.Fatalf("listing read %d times for concurrent requests, want once", n)
-	}
-
-	// The names file was first seen after that read started, so it reads
-	// the listing again; after that both files share the read.
-	s.client.get("/names", hexmeta.ResourceNames)
-	s.client.get("/versions", hexmeta.ResourceVersions)
-	s.client.get("/names", hexmeta.ResourceNames)
-	if n := s.upstream.listingReads.Load(); n != 2 {
-		t.Fatalf("listing read %d times, want 2", n)
 	}
 }
 
@@ -648,40 +654,94 @@ func TestHexSignedRegistryReverifiesAfterUpstreamRevokesAKey(t *testing.T) {
 	}
 }
 
+func TestHexSignedRegistryDatesFilesUnderOneName(t *testing.T) {
+	proxy, _, _, _ := setupTestProxy(t)
+	s := setupHexSigningProxy(t, "", proxy)
+	// Dates are only given after the proxy started, by the test's clock.
+	proxy.started = s.now.Add(-time.Hour)
+	*s.now = s.now.Add(time.Second)
+	s.publish("phoenix", "1.0.0", s.now.Add(-time.Hour))
+	first := getWith(t, s.client.h, "/packages/phoenix", nil)
+	if first.Code != http.StatusOK {
+		t.Fatalf("GET /packages/phoenix: %d", first.Code)
+	}
+
+	// Upstream signs its key lists again with the same keys: the lists
+	// change, the file doesn't.
+	s.upstream.mu.Lock()
+	iss, err := hexmeta.NewIssuer(hexmeta.IssuerConfig{
+		RootKeys:         []hexmeta.IssuerKey{{Key: s.upKey.Key(hexmeta.KeyActive), Signer: s.upKey}},
+		IntermediateKeys: []hexmeta.IssuerKey{{Key: s.upKey.Key(hexmeta.KeyActive), Signer: s.upKey}},
+		SigningKeys:      []hexmeta.IssuerKey{{Key: s.upKey.Key(hexmeta.KeyActive), Signer: s.upKey}},
+		FreshnessKeys:    []hexmeta.IssuerKey{{Key: s.upKey.Key(hexmeta.KeyActive), Signer: s.upKey}},
+		Generation:       1,
+	})
+	if err != nil {
+		s.upstream.mu.Unlock()
+		t.Fatal(err)
+	}
+	s.upstream.issuer = iss
+	s.upstream.mu.Unlock()
+	*s.now = s.now.Add(2 * time.Hour)
+
+	second := getWith(t, s.client.h, "/packages/phoenix", nil)
+	if second.Code != http.StatusOK {
+		t.Fatalf("GET /packages/phoenix after upstream signed its lists again: %d", second.Code)
+	}
+	if a, b := first.Header().Get("Last-Modified"), second.Header().Get("Last-Modified"); a == "" || a != b {
+		t.Errorf("Last-Modified %q, then %q for the same file; want it unchanged", a, b)
+	}
+	var rows int
+	if err := proxy.DB.QueryRow("SELECT COUNT(*) FROM metadata_dates WHERE ecosystem = 'hex'").Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 1 {
+		t.Errorf("%d metadata_dates rows for one hex file, want 1", rows)
+	}
+}
+
+// writeHexTestKey writes a new private key on curve to dir/name.
+func writeHexTestKey(t *testing.T, dir, name string, curve elliptic.Curve) string {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(curve, rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return writeHexTestPEM(t, dir, name, "EC PRIVATE KEY", der)
+}
+
+// writeHexTestPublicKey writes the public key of a new key on curve to
+// dir/name.
+func writeHexTestPublicKey(t *testing.T, dir, name string, curve elliptic.Curve) string {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(curve, rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return writeHexTestPEM(t, dir, name, "PUBLIC KEY", der)
+}
+
+func writeHexTestPEM(t *testing.T, dir, name, typ string, der []byte) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: typ, Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func TestLoadHexSigning(t *testing.T) {
 	dir := t.TempDir()
-	writeKey := func(name string, curve elliptic.Curve) string {
-		key, err := ecdsa.GenerateKey(curve, rand.Reader)
-		if err != nil {
-			t.Fatal(err)
-		}
-		der, err := x509.MarshalECPrivateKey(key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return path
-	}
-	writePublicKey := func(name string, curve elliptic.Curve) string {
-		key, err := ecdsa.GenerateKey(curve, rand.Reader)
-		if err != nil {
-			t.Fatal(err)
-		}
-		der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
-		if err != nil {
-			t.Fatal(err)
-		}
-		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return path
-	}
-	root := writeKey("root.pem", elliptic.P384())
-	signing := writeKey("signing.pem", elliptic.P256())
+	root := writeHexTestKey(t, dir, "root.pem", elliptic.P384())
+	signing := writeHexTestKey(t, dir, "signing.pem", elliptic.P256())
 
 	s, err := LoadHexSigning(config.HexSigningConfig{
 		RootKeys:    []config.HexKeyConfig{{PrivateKeyFile: root}},
@@ -707,7 +767,7 @@ func TestLoadHexSigning(t *testing.T) {
 	}
 
 	// One upstream key in two files counts once towards the threshold.
-	upstream := writePublicKey("upstream.pem", elliptic.P256())
+	upstream := writeHexTestPublicKey(t, dir, "upstream.pem", elliptic.P256())
 	_, err = LoadHexSigning(config.HexSigningConfig{
 		RootKeys:              []config.HexKeyConfig{{PrivateKeyFile: root}},
 		UpstreamRootKeys:      []string{upstream, upstream},
@@ -717,26 +777,40 @@ func TestLoadHexSigning(t *testing.T) {
 		t.Fatalf("threshold 2 with one upstream key in two files: %v", err)
 	}
 
-	// A revoked intermediate key needs the time it was revoked.
-	revoked := writePublicKey("revoked.pem", elliptic.P384())
-	for _, tc := range []struct {
-		revokedAt string
-		ok        bool
-	}{{"", false}, {"2026-12-01T00:00:00Z", true}} {
-		_, err := LoadHexSigning(config.HexSigningConfig{
-			RootKeys:         []config.HexKeyConfig{{PrivateKeyFile: root}},
-			IntermediateKeys: []config.HexKeyConfig{{PrivateKeyFile: root}, {PublicKeyFile: revoked, Status: "revoked", RevokedAt: tc.revokedAt}},
-		})
-		if (err == nil) != tc.ok || (err != nil && !strings.Contains(err.Error(), "time it was revoked")) {
-			t.Fatalf("revoked intermediate key with revoked_at %q: %v", tc.revokedAt, err)
-		}
-	}
-
 	if _, err := LoadHexSigning(config.HexSigningConfig{RootKeys: []config.HexKeyConfig{{PrivateKeyFile: filepath.Join(dir, "missing.pem")}}}); err == nil {
 		t.Fatal("loaded a missing key file")
 	}
 	off, err := LoadHexSigning(config.HexSigningConfig{})
 	if err != nil || off != nil {
 		t.Fatalf("signing off: %v, %v", off, err)
+	}
+}
+
+func TestLoadHexSigningRevokedAt(t *testing.T) {
+	dir := t.TempDir()
+	root := writeHexTestKey(t, dir, "root.pem", elliptic.P384())
+	revoked := writeHexTestPublicKey(t, dir, "revoked.pem", elliptic.P384())
+	for _, revokedAt := range []string{"", "2026-12-01T00:00:00Z"} {
+		key := config.HexKeyConfig{PublicKeyFile: revoked, Status: "revoked", RevokedAt: revokedAt}
+		for _, tc := range []struct {
+			name string
+			cfg  config.HexSigningConfig
+		}{
+			// A revoked intermediate key needs the time it was revoked.
+			{"revoked intermediate key", config.HexSigningConfig{
+				RootKeys:         []config.HexKeyConfig{{PrivateKeyFile: root}},
+				IntermediateKeys: []config.HexKeyConfig{{PrivateKeyFile: root}, key},
+			}},
+			// The last step of replacing a root key, with only root keys
+			// configured: they are the intermediate keys too.
+			{"revoked root key without intermediate keys", config.HexSigningConfig{
+				RootKeys: []config.HexKeyConfig{{PrivateKeyFile: root}, key},
+			}},
+		} {
+			_, err := LoadHexSigning(tc.cfg)
+			if (err == nil) != (revokedAt != "") || (err != nil && !strings.Contains(err.Error(), "revoked_at")) {
+				t.Errorf("%s with revoked_at %q: %v", tc.name, revokedAt, err)
+			}
+		}
 	}
 }

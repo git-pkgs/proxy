@@ -64,10 +64,7 @@ type Issuer struct {
 	listAt [2]int64 // the periods lists was signed for
 }
 
-// NewIssuer checks that cfg has a private key for an active key of each
-// tier it signs with, at most as many usable keys in a tier as a file can
-// carry signatures, and a revocation time for each revoked intermediate key,
-// and returns its Issuer.
+// NewIssuer returns an Issuer for cfg, or an error when cfg can't sign valid files.
 func NewIssuer(cfg IssuerConfig) (*Issuer, error) {
 	iss := &Issuer{cfg: cfg, listAt: [2]int64{-1, -1}}
 	var err error
@@ -88,7 +85,7 @@ func NewIssuer(cfg IssuerConfig) (*Issuer, error) {
 	}
 	for _, k := range cfg.IntermediateKeys {
 		if !k.Key.usable(false) && k.RevokedAt.IsZero() {
-			return nil, errors.New("hex signing: a revoked intermediate key needs the time it was revoked")
+			return nil, errors.New("hex signing: a revoked intermediate key needs revoked_at, the time it was revoked (without intermediate_keys, the root keys are the intermediate keys)")
 		}
 	}
 	return iss, nil

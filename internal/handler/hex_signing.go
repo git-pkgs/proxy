@@ -229,9 +229,8 @@ type hexSigned struct {
 	mu       sync.Mutex
 	upstream *hexmeta.VerifiedKeys
 	checked  time.Time
-	// upstreamID identifies the upstream key lists in upstream. A signed
-	// rewrite is cached under it, so lists that revoke a key the cached
-	// file was verified with make the next request verify it again.
+	// upstreamID identifies the upstream key lists in upstream. It is part
+	// of a signed rewrite's digest (see signedRewrite).
 	upstreamID string
 
 	// recentMu guards recent, the last read of the Hex API's recently
@@ -308,16 +307,20 @@ func (s *hexSigned) upstreamKeys(ctx context.Context, force bool) (*hexmeta.Veri
 	return nil, fmt.Errorf("verifying upstream hex key lists: %w", err)
 }
 
-// rewriteName returns the rewrite cache name of a signed file: name, with
-// the upstream key lists its upstream file is verified with. Reading them
-// first also refreshes them hourly when every file is a cache hit.
-func (s *hexSigned) rewriteName(ctx context.Context, name string) (string, error) {
+// signedRewrite returns the rewrite cache name and digest of a signed file
+// read from upstream as in with digest. The name stays the same, so the file
+// is dated under one name; the upstream key lists it is verified with go in
+// the digest, so lists that revoke a key the cached file was verified with
+// make the next request verify it again. Reading them first also refreshes
+// them hourly when every file is a cache hit.
+func (s *hexSigned) signedRewrite(ctx context.Context, name, digest string, in []byte) (string, string, error) {
 	if _, err := s.upstreamKeys(ctx, false); err != nil {
-		return "", err
+		return "", "", err
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return "signed/" + name + "@" + s.upstreamID, nil
+	id := s.upstreamID
+	s.mu.Unlock()
+	return "signed/" + name, variantDigest(digest, in, id), nil
 }
 
 func (s *hexSigned) fetchUpstreamKeyLists(ctx context.Context) (hexmeta.KeyLists, error) {
@@ -443,14 +446,20 @@ func (s *hexSigned) serveRegistryFile(w http.ResponseWriter, r *http.Request, re
 		s.h.proxy.writeMetadataFetchError(w, doc.err)
 		return
 	}
-	seen := s.seenAt(resource, doc.digest)
-	name, err := s.rewriteName(r.Context(), path)
+	// Without a stored digest (cache_metadata off) the file is known by
+	// its hash, so requests for the same upstream file share a listing read.
+	fileDigest := doc.digest
+	if fileDigest == "" {
+		fileDigest = sha256Digest(doc.body)
+	}
+	seen := s.seenAt(resource, fileDigest)
+	name, digest, err := s.signedRewrite(r.Context(), path, doc.digest, doc.body)
 	if err != nil {
 		s.h.proxy.Logger.Error("hex: serving signed registry file", "resource", resource, "error", err)
 		http.Error(w, "failed to verify or sign registry file", http.StatusBadGateway)
 		return
 	}
-	m, err := s.h.proxy.cachedRewrite(r.Context(), "hex", s.h.proxyURL, name, doc.body, doc.digest,
+	m, err := s.h.proxy.cachedRewrite(r.Context(), "hex", s.h.proxyURL, name, doc.body, digest,
 		func(in []byte) ([]byte, []string, error) {
 			body, err := s.h.proxy.decodedMetadataBody(metadataResult{body: in, contentEncoding: doc.contentEncoding})
 			if err != nil {

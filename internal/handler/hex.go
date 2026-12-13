@@ -153,15 +153,15 @@ func (h *HexHandler) handlePackages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rewriteName := "packages/" + name
+	rewriteName, digest := "packages/"+name, docs.rewriteDigest()
 	if h.signed != nil {
-		if rewriteName, err = h.signed.rewriteName(r.Context(), rewriteName); err != nil {
+		if rewriteName, digest, err = h.signed.signedRewrite(r.Context(), rewriteName, digest, nil); err != nil {
 			h.proxy.Logger.Error("failed to sign hex package", "name", name, "error", err)
 			http.Error(w, "failed to verify or sign package", http.StatusBadGateway)
 			return
 		}
 	}
-	m, err := h.proxy.cachedRewrite(r.Context(), "hex", h.proxyURL, rewriteName, docs.doc.body, docs.rewriteDigest(),
+	m, err := h.proxy.cachedRewrite(r.Context(), "hex", h.proxyURL, rewriteName, docs.doc.body, digest,
 		func([]byte) ([]byte, []string, error) {
 			body, err := h.proxy.decodedMetadataBody(docs.doc)
 			if err != nil {
@@ -194,13 +194,13 @@ func (h *HexHandler) handleSignedPackage(w http.ResponseWriter, r *http.Request,
 		h.proxy.writeMetadataFetchError(w, doc.err)
 		return
 	}
-	rewriteName, err := h.signed.rewriteName(r.Context(), "packages/"+name)
+	rewriteName, digest, err := h.signed.signedRewrite(r.Context(), "packages/"+name, doc.digest, doc.body)
 	if err != nil {
 		h.proxy.Logger.Error("failed to sign hex package", "name", name, "error", err)
 		http.Error(w, "failed to verify or sign package", http.StatusBadGateway)
 		return
 	}
-	m, err := h.proxy.cachedRewrite(r.Context(), "hex", h.proxyURL, rewriteName, doc.body, doc.digest,
+	m, err := h.proxy.cachedRewrite(r.Context(), "hex", h.proxyURL, rewriteName, doc.body, digest,
 		func(in []byte) ([]byte, []string, error) {
 			body, err := h.proxy.decodedMetadataBody(metadataResult{body: in, contentEncoding: doc.contentEncoding})
 			if err != nil {
