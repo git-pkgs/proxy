@@ -89,3 +89,77 @@ scanning:
 		}
 	}
 }
+
+func TestDumpPreservesDistinctScopes(t *testing.T) {
+	path := configFile(t, "config.json", `{"upstream":{"auth":{
+        "https://registry.example/a?key=secret2":{"type":"basic","username":"name","password":"secret"},
+        "https://registry.example/a?key=secret1":{"type":"bearer","token":"secret"}
+    }}}`)
+	var first string
+	for range 3 {
+		r := runCLI(t, nil, "config", "dump", "-c", path)
+		if r.code != 0 || strings.Contains(r.stdout, "secret") {
+			t.Fatalf("dump failed or exposed a secret: %s", r.stderr)
+		}
+		var got struct {
+			Upstream struct {
+				Auth map[string]struct{ Type string }
+			}
+		}
+		if err := json.Unmarshal([]byte(r.stdout), &got); err != nil {
+			t.Fatal(err)
+		}
+		auth := got.Upstream.Auth
+		if len(auth) != 2 || auth["https://registry.example/a"].Type != "bearer" || auth["https://registry.example/a [2]"].Type != "basic" {
+			t.Fatal("redaction lost or reordered scopes")
+		}
+		if first != "" && r.stdout != first {
+			t.Fatal("inconsistent dump")
+		}
+		first = r.stdout
+	}
+}
+
+func TestDumpPreservesQualifiedPackage(t *testing.T) {
+	const purl = "pkg:maven/org.example/foo?repository_url=https://repo.example"
+	path := configFile(t, "config.yaml", "cooldown:\n  packages:\n    '"+purl+"': 1d\n")
+	r := runCLI(t, nil, "config", "dump", "-c", path)
+	if r.code != 0 || !strings.Contains(r.stdout, purl) {
+		t.Fatalf("lost repository qualifier: %s", r.output())
+	}
+}
+
+func TestConfigKeyCase(t *testing.T) {
+	path := configFile(t, "config.json", `{"Listen":":9000","Storage":{"PATH":"./store"},"Log":{"LEVEL":"debug"}}`)
+	r := runCLI(t, nil, "config", "dump", "-c", path)
+	if r.code != 0 || !strings.Contains(r.stdout, `"listen": ":9000"`) || !strings.Contains(r.stdout, `"level": "debug"`) || !strings.Contains(r.stderr, "deprecated") {
+		t.Fatalf("unexpected JSON settings: %s", r.output())
+	}
+	path = configFile(t, "config.yaml", "Listen: ':9000'\n")
+	if r := runCLI(t, nil, "config", "test", "-c", path); r.code != 1 || !strings.Contains(r.stderr, "unknown configuration key") {
+		t.Fatalf("expected unknown YAML key: %s", r.output())
+	}
+}
+
+func TestGroupedConfigFlags(t *testing.T) {
+	path := configFile(t, "flags.yaml", "log: {level: invalid}")
+	for _, args := range [][]string{{"-tc", path}, {"-tqc" + path}, {"config", "test", "-c" + path}, {"-t", "-config", path}} {
+		if r := runCLI(t, nil, args...); r.code != 1 || !strings.Contains(r.stderr, "invalid log level") {
+			t.Fatalf("%v: %+v", args, r)
+		}
+	}
+}
+
+func TestInvalidScannerURLRedacted(t *testing.T) {
+	path := configFile(t, "scanner.yaml", `scanning:
+  enabled: true
+  signing_key: key
+  scanners:
+    - name: scanner
+      url: https://user:private@scanner.example.org:invalid/check?token=private
+`)
+	r := runCLI(t, nil, "-T", "-c", path)
+	if r.code != 1 || strings.Contains(r.output(), "private") || !strings.Contains(r.stderr, "absolute URL") {
+		t.Fatal("expected a redacted validation error")
+	}
+}

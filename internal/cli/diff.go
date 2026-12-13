@@ -63,6 +63,9 @@ func restartFields(before, after reflect.Value, prefix string, changes *[]string
 		}
 		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
 		a, b := before.FieldByIndex(field.Index), after.FieldByIndex(field.Index)
+		if (a.Kind() == reflect.Map || a.Kind() == reflect.Slice) && a.Len() == 0 && b.Len() == 0 {
+			continue
+		}
 		if field.Type.Kind() == reflect.Struct {
 			restartFields(a, b, prefix+name+".", changes)
 		} else if !reflect.DeepEqual(a.Interface(), b.Interface()) {

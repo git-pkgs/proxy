@@ -79,7 +79,7 @@ func listenControl(path string) (net.Listener, error) {
 	if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
 		return nil, fmt.Errorf("use a private directory (mode 0700) for %s", path)
 	}
-	ln, err := net.Listen("unix", path)
+	ln, err := bindControl(path)
 	if err != nil {
 		return nil, err
 	}

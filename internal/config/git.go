@@ -246,7 +246,7 @@ func (u *UpstreamConfig) validateGitUpstreams() error {
 			return err
 		}
 		if scheme, _, _ := strings.Cut(upstream.URL, "://"); !strings.EqualFold(scheme, "https") && !strings.EqualFold(scheme, "http") {
-			return fmt.Errorf("invalid %s %q: only http and https are supported", field, upstream.URL)
+			return fmt.Errorf("invalid %s: only http and https are supported", field)
 		}
 		for _, pattern := range upstream.Repos {
 			if _, err := path.Match(strings.TrimSuffix(pattern, "/**"), ""); pattern == "" || err != nil {
@@ -255,7 +255,7 @@ func (u *UpstreamConfig) validateGitUpstreams() error {
 		}
 		if len(upstream.Repos) == 0 && u.HasAuthWithin(upstream.URL) {
 			return fmt.Errorf("%s needs repos: upstream.auth has credentials for %s, "+
-				"and everyone who can reach the proxy could read every repository they allow", field, upstream.URL)
+				"and everyone who can reach the proxy could read every repository they allow", field, authScopeName(upstream.URL))
 		}
 	}
 	return nil
