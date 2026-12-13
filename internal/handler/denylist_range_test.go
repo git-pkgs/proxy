@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -57,8 +58,8 @@ func TestNPMDenylistRange(t *testing.T) {
 	if doc.Tags["latest"] != "1.4.0" || doc.Tags["beta"] != "" || doc.Tags["old"] != "1.1.0" {
 		t.Errorf("dist-tags = %v", doc.Tags)
 	}
-	if _, err := h.rewriteNPMVersionFromPackument("@scope/demo", "1.3.9", []byte(body)); err == nil {
-		t.Error("version metadata for a denied version served")
+	if _, err := h.rewriteNPMVersionFromPackument("@scope/demo", "1.3.9", []byte(body)); !errors.Is(err, ErrVersionDenied) || !strings.Contains(err.Error(), "pkg:npm/%40scope/demo@1.3.9") {
+		t.Errorf("version metadata error = %v, want ErrVersionDenied naming pkg:npm/%%40scope/demo@1.3.9", err)
 	}
 }
 

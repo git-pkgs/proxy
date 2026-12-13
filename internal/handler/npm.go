@@ -521,7 +521,7 @@ func (h *NPMHandler) streamedVersionMetadata(ctx context.Context, packageName, s
 			return readStored(open, func(in io.Reader) error {
 				version, err := npm.VersionStream(packageName, specifier, scan, in, options)
 				if err != nil {
-					return npmRewriteError(err)
+					return h.npmRewriteError(packageName, specifier, err)
 				}
 				_, err = out.Write(version)
 				return err
@@ -718,7 +718,7 @@ func (h *NPMHandler) npmVersionMetadataUsesFilteredPackument(packageName string)
 // filtered packument and rewrites its tarball URL.
 func (h *NPMHandler) rewriteNPMVersionFromPackument(packageName, specifier string, packument []byte) ([]byte, error) {
 	out, err := npm.Version(packageName, specifier, packument, h.npmRewriteOptions(packageName, nil))
-	return out, npmRewriteError(err)
+	return out, h.npmRewriteError(packageName, specifier, err)
 }
 
 // rewriteMetadataKeeping rewrites tarball URLs in npm package metadata to
@@ -734,7 +734,11 @@ func (h *NPMHandler) rewriteMetadataKeeping(packageName string, body []byte) ([]
 // dist-tags stay as upstream has them.
 func (h *NPMHandler) rewriteMetadataWithLocal(packageName string, body []byte, local []npmLocalEntry) ([]byte, []string, error) {
 	out, kept, err := npm.Rewrite(packageName, body, h.npmRewriteOptions(packageName, local))
-	return out, kept, npmRewriteError(err)
+	if errors.Is(err, npm.ErrVersionDenied) {
+		version, _, _ := jsonscan.LookupString(body, "version")
+		return out, kept, h.npmRewriteError(packageName, version, err)
+	}
+	return out, kept, h.npmRewriteError(packageName, "", err)
 }
 
 // npmDenied returns the denylist check for packageName's versions, nil when
@@ -781,9 +785,14 @@ func (h *NPMHandler) npmRewriteOptions(packageName string, local []npmLocalEntry
 
 // npmRewriteError maps the rewrite's errors to the handler's, which the
 // routes answer with 403 and 404.
-func npmRewriteError(err error) error {
+func (h *NPMHandler) npmRewriteError(packageName, version string, err error) error {
 	switch {
 	case errors.Is(err, npm.ErrVersionDenied):
+		if version != "" {
+			if denied := h.proxy.versionDenial("npm", packageName, version); denied != nil {
+				return denied
+			}
+		}
 		return ErrVersionDenied
 	case errors.Is(err, npm.ErrVersionNotFound):
 		return ErrVersionNotFound
