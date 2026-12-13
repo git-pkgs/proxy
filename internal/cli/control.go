@@ -158,7 +158,7 @@ func (c *configControl) run(action string, deadline time.Time) controlReply {
 	}
 	c.active.Upstream.Auth, _ = c.active.Upstream.RotatedAuth(next.Upstream.Auth)
 	c.active.Denylist = next.Denylist
-	c.active.Cooldown.Exempt = next.Cooldown.Exempt
+	c.active.Cooldown = c.active.Cooldown.Reload(next.Cooldown)
 	c.logger.Info("reloaded denylist", "entries", len(next.Denylist.Packages), "cooldown_exempt", len(next.Cooldown.Exempt))
 	return controlReply{Message: message}
 }

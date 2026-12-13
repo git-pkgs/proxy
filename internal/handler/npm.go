@@ -240,6 +240,14 @@ func (h *NPMHandler) sourceFor(packageName string) (registryURL, cacheKey string
 
 // handlePackageMetadata proxies package metadata from upstream and rewrites tarball URLs.
 func (h *NPMHandler) handlePackageMetadata(w http.ResponseWriter, r *http.Request) {
+	h.servePackageMetadata(w, r, true)
+}
+
+var errCooldownChanged = errors.New("cooldown changed during npm metadata lookup")
+
+func (h *NPMHandler) servePackageMetadata(w http.ResponseWriter, r *http.Request, retry bool) {
+	// A reload can change which npm document format is safe to cache.
+	generation := h.proxy.cooldownGeneration()
 	packagePath := h.extractPackageName(r)
 	if packagePath == "" || containsPathTraversal(packagePath) {
 		JSONError(w, http.StatusBadRequest, "invalid package name")
@@ -273,7 +281,7 @@ func (h *NPMHandler) handlePackageMetadata(w http.ResponseWriter, r *http.Reques
 	}
 
 	if versionLookup && h.npmVersionMetadataUsesFilteredPackument(packageName) {
-		h.handleFilteredNPMVersionMetadata(w, r, packageName, specifier, accept, registryURL, cacheKey, metadataCacheKey)
+		h.handleFilteredNPMVersionMetadata(w, r, packageName, specifier, accept, registryURL, cacheKey, metadataCacheKey, generation, retry)
 		return
 	}
 
@@ -281,31 +289,33 @@ func (h *NPMHandler) handlePackageMetadata(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	if generation != h.proxy.cooldownGeneration() {
+		h.retryCooldownChange(w, r, errCooldownChanged, retry)
+		return
+	}
 	var validate func([]byte) error
 	if !versionLookup {
 		validate = h.packumentValidator()
 	}
 	upstream := h.proxy.fetchMetadataDocument(r.Context(), "npm", metadataCacheKey, upstreamURL, accept, validate)
 	if err := upstream.err; err != nil {
-		if errors.Is(err, ErrUpstreamNotFound) {
-			if versionLookup {
-				JSONError(w, http.StatusNotFound, ErrVersionNotFound.Error())
-			} else {
-				JSONError(w, http.StatusNotFound, ErrPackageNotFound.Error())
-			}
-			return
+		if versionLookup && errors.Is(err, ErrUpstreamNotFound) {
+			JSONError(w, http.StatusNotFound, ErrVersionNotFound.Error())
+		} else {
+			h.writeFetchError(w, err)
 		}
-		if h.proxy.writeUpstreamRefusal(w, err) {
-			return
-		}
-		h.proxy.Logger.Error("failed to fetch npm metadata", "error", err)
-		JSONError(w, http.StatusBadGateway, "failed to fetch from upstream")
 		return
 	}
 
 	rewritten, err := h.proxy.cachedRewrite(r.Context(), "npm", h.proxyURL, metadataCacheKey, upstream.body, upstream.digest, func(b []byte) ([]byte, []string, error) {
+		if generation != h.proxy.cooldownGeneration() {
+			return nil, nil, errCooldownChanged
+		}
 		return h.rewriteMetadataKeeping(packageName, b)
 	})
+	if h.retryCooldownChange(w, r, err, retry) {
+		return
+	}
 	if err != nil {
 		if r.Context().Err() != nil {
 			return // the client left while waiting on a shared rewrite
@@ -351,7 +361,7 @@ func (h *NPMHandler) serveStreamedPackument(w http.ResponseWriter, r *http.Reque
 	if h.proxy.rewrites == nil {
 		return false
 	}
-	fullRequired := h.packumentValidator() != nil
+
 	var rewritten rewrittenMetadata
 	err, fetchErr := h.readStoredPackument(r.Context(), upstreamURL, accept, metadataCacheKey, func(entry *database.MetadataCacheEntry) (err error) {
 		rewritten, err = h.proxy.streamedRewrite(r.Context(), "npm", h.proxyURL, metadataCacheKey, entry, func(open func() (io.ReadCloser, error), out io.Writer) error {
@@ -363,7 +373,7 @@ func (h *NPMHandler) serveStreamedPackument(w http.ResponseWriter, r *http.Reque
 			if err != nil {
 				return err
 			}
-			if fullRequired && scan.Abbreviated() {
+			if scan.Abbreviated() && h.packumentValidator() != nil {
 				return npm.ErrNotStreamable
 			}
 			// Read the denylist only now, after streamedRewrite has keyed
@@ -500,7 +510,7 @@ func (h *NPMHandler) streamedVersionMetadata(ctx context.Context, packageName, s
 	if h.proxy.rewrites == nil {
 		return rewrittenMetadata{}, errInMemory
 	}
-	fullRequired := h.packumentValidator() != nil
+
 	var m rewrittenMetadata
 	err, fetchErr := h.readStoredPackument(ctx, packumentURL, accept, cacheKey, func(entry *database.MetadataCacheEntry) (err error) {
 		m, err = h.proxy.streamedRewrite(ctx, "npm", h.proxyURL, metadataCacheKey, entry, func(open func() (io.ReadCloser, error), out io.Writer) error {
@@ -512,7 +522,7 @@ func (h *NPMHandler) streamedVersionMetadata(ctx context.Context, packageName, s
 			if err != nil {
 				return err
 			}
-			if fullRequired && scan.Abbreviated() {
+			if scan.Abbreviated() && h.packumentValidator() != nil {
 				return npm.ErrNotStreamable
 			}
 			// Read the denylist only now, after streamedRewrite has keyed
@@ -622,7 +632,7 @@ func malformedPackument(err error) error {
 
 // handleFilteredNPMVersionMetadata serves /pkg/<version> and /pkg/<tag> from the
 // filtered packument so cooldown and dist-tags match the root metadata response.
-func (h *NPMHandler) handleFilteredNPMVersionMetadata(w http.ResponseWriter, r *http.Request, packageName, specifier, accept, registryURL, cacheKey, metadataCacheKey string) {
+func (h *NPMHandler) handleFilteredNPMVersionMetadata(w http.ResponseWriter, r *http.Request, packageName, specifier, accept, registryURL, cacheKey, metadataCacheKey string, generation uint64, retry bool) {
 	_, packumentPath := npmMetadataPath(packageName)
 	packumentURL := registryURL + "/" + packumentPath
 	rewritten, err := h.streamedVersionMetadata(r.Context(), packageName, specifier, packumentURL, accept, cacheKey, metadataCacheKey)
@@ -636,6 +646,10 @@ func (h *NPMHandler) handleFilteredNPMVersionMetadata(w http.ResponseWriter, r *
 		return
 	}
 
+	if generation != h.proxy.cooldownGeneration() {
+		h.retryCooldownChange(w, r, errCooldownChanged, retry)
+		return
+	}
 	packument, _, err := h.proxy.fetchOrCacheMetadata(r.Context(), "npm", cacheKey, packumentURL, "", h.packumentValidator(), accept)
 	if err != nil {
 		if errors.Is(err, ErrUpstreamNotFound) {
@@ -651,10 +665,28 @@ func (h *NPMHandler) handleFilteredNPMVersionMetadata(w http.ResponseWriter, r *
 	}
 
 	rewritten, err = h.proxy.cachedRewrite(r.Context(), "npm", h.proxyURL, metadataCacheKey, packument, "", func(b []byte) ([]byte, []string, error) {
+		if generation != h.proxy.cooldownGeneration() {
+			return nil, nil, errCooldownChanged
+		}
 		out, err := h.rewriteNPMVersionFromPackument(packageName, specifier, b)
 		return out, nil, err
 	})
+	if h.retryCooldownChange(w, r, err, retry) {
+		return
+	}
 	h.writeVersionMetadata(w, r, packageName, rewritten, err)
+}
+
+func (h *NPMHandler) retryCooldownChange(w http.ResponseWriter, r *http.Request, err error, retry bool) bool {
+	if !errors.Is(err, errCooldownChanged) {
+		return false
+	}
+	if retry {
+		h.servePackageMetadata(w, r, false)
+	} else {
+		JSONError(w, http.StatusServiceUnavailable, err.Error())
+	}
+	return true
 }
 
 // writeVersionMetadata answers a version metadata request with its rewrite

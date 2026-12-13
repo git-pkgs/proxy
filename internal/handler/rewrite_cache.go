@@ -214,16 +214,20 @@ func rewriteCacheKeyForDigest(ecosystem, proxyURL, name, digest string) string {
 func (p *Proxy) rewriteKey(ecosystem, proxyURL, name, digest string, in []byte) (key string, current func() bool) {
 	// The fingerprint keyed by and the generation checked come from one
 	// snapshot, so they name the same entries.
+	generation := p.cooldownGeneration()
 	snapshot := p.Denylist.Snapshot()
 	exempt := p.CooldownExempt.Snapshot()
 	current = func() bool {
-		return p.Denylist.Snapshot().Generation == snapshot.Generation &&
+		return p.cooldownGeneration() == generation && p.Denylist.Snapshot().Generation == snapshot.Generation &&
 			p.CooldownExempt.Snapshot().Generation == exempt.Generation
 	}
 	if digest != "" {
 		key = rewriteCacheKeyForDigest(ecosystem, proxyURL, name, digest)
 	} else {
 		key = rewriteCacheKey(ecosystem, proxyURL, name, in)
+	}
+	if generation != 0 {
+		key += "\x00cooldown:" + strconv.FormatUint(generation, 10)
 	}
 	if snapshot.Fingerprint != "" {
 		key += "\x00denylist:" + snapshot.Fingerprint
@@ -410,12 +414,10 @@ func (p *Proxy) cachedRewrite(ctx context.Context, ecosystem, proxyURL, name str
 		out, _, err := rewrite(b)
 		return out, err
 	}
-	cooldown := p.cooldownEnabled()
-
 	if p.rewrites != nil {
 		key, current := p.rewriteKey(ecosystem, proxyURL, name, digest, in)
 		var expiry func(time.Time) time.Time
-		if cooldown {
+		if p.cooldownEnabled() {
 			// Recording runs from before the rewrite until after it, so it
 			// hears of every version the rewrite holds back.
 			rec := p.watchCooldown()
@@ -429,6 +431,7 @@ func (p *Proxy) cachedRewrite(ctx context.Context, ecosystem, proxyURL, name str
 		return m, err
 	}
 
+	cooldown := p.cooldownEnabled()
 	if cooldown && digest != "" {
 		out, kept, err := rewrite(in)
 		if err != nil {
@@ -459,13 +462,14 @@ func (p *Proxy) streamedRewrite(ctx context.Context, ecosystem, proxyURL, name s
 	if p.rewrites == nil {
 		return rewrittenMetadata{}, errMetadataNotStored
 	}
+	key, current := p.rewriteKey(ecosystem, proxyURL, name, entry.ContentDigest.String, nil)
 	var expiry func(time.Time) time.Time
 	if p.cooldownEnabled() {
 		rec := p.watchCooldown()
 		defer p.unwatchCooldown(rec)
 		expiry = func(start time.Time) time.Time { return p.cooldownExpiry(rec, start) }
 	}
-	key, current := p.rewriteKey(ecosystem, proxyURL, name, entry.ContentDigest.String, nil)
+
 	m, err := p.rewrites.produce(ctx, key, expiry, current, func() (rewrittenMetadata, error) {
 		// The rewrite runs to completion for the cache even when the
 		// caller leaves.
@@ -705,4 +709,11 @@ func (p *Proxy) SetMetadataRewriteCacheSize(maxBytes int64) {
 	if p.rewrites != nil {
 		p.rewrites.now = p.clock
 	}
+}
+
+func (p *Proxy) cooldownGeneration() uint64 {
+	if live, ok := p.Cooldown.(interface{ Generation() uint64 }); ok {
+		return live.Generation()
+	}
+	return 0
 }

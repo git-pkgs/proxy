@@ -60,7 +60,7 @@ func Root(build Build) *cobra.Command {
 	})
 	root.AddCommand(
 		newConfigCmd(),
-		newControlCmd("reload", "Reload the denylist, cooldown exemptions and upstream credentials"),
+		newControlCmd("reload", "Reload the denylist, cooldown rules and upstream credentials"),
 		newServeCmd(build),
 		newStatsCmd(),
 		newMirrorCmd(),
@@ -85,11 +85,11 @@ func prepareArgs(root *cobra.Command, args []string) []string {
 		}
 		name := longFlagName(arg)
 		if configShortFlag(cmd, arg, name) {
-			out = append(out, arg)
 			if strings.TrimLeft(arg[1:], "tTq") == "c" && i+1 < len(args) {
 				i++
-				out = append(out, args[i])
+				arg += "=" + args[i]
 			}
+			out = append(out, arg)
 			continue
 		}
 		if name == "" {

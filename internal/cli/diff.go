@@ -13,7 +13,12 @@ func configDiff(active, next config.Config, reloaded bool) string {
 	var out strings.Builder
 	auth, rotated := active.Upstream.RotatedAuth(next.Upstream.Auth)
 	active.Upstream.Auth = auth
+	applied := active.Cooldown.Reload(next.Cooldown)
+	policyChanged := !active.Cooldown.SamePolicy(applied)
 	if reloaded {
+		if policyChanged {
+			out.WriteString("Reloaded cooldown policies.\n")
+		}
 		out.WriteString("Reloaded denylist and cooldown exemptions.\n")
 		if rotated {
 			out.WriteString("Rotated upstream credentials.\n")
@@ -22,11 +27,17 @@ func configDiff(active, next config.Config, reloaded bool) string {
 		if rotated {
 			out.WriteString("Reloadable:\n  upstream.auth: credentials changed\n")
 		}
+		if policyChanged {
+			if out.Len() == 0 {
+				out.WriteString("Reloadable:\n")
+			}
+			out.WriteString("  cooldown: policies changed\n")
+		}
 		listChange(&out, "denylist.packages", active.Denylist.Packages, next.Denylist.Packages)
 		listChange(&out, "cooldown.exempt", active.Cooldown.Exempt, next.Cooldown.Exempt)
 	}
 	active.Denylist.Packages = next.Denylist.Packages
-	active.Cooldown.Exempt = next.Cooldown.Exempt
+	active.Cooldown = applied
 	var restart []string
 	restartFields(reflect.ValueOf(active), reflect.ValueOf(next), "", &restart)
 	if len(restart) > 0 {

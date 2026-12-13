@@ -95,6 +95,7 @@ func TestCooldownProfilesThroughServerStart(t *testing.T) {
 	assertProfileVersionLists(t, get)
 	assertProfileRouting(t, cfg.BaseURL, get, counts)
 	assertConcurrentProfileRequests(t, client, cfg.BaseURL)
+	assertReloadedProfiles(t, s, get, counts)
 }
 
 type profileGetter func(string, map[string]string) (*http.Response, string)
@@ -250,4 +251,39 @@ func profileTestUpstream(t *testing.T) (*httptest.Server, func(string) int) {
 		defer mu.Unlock()
 		return counts[path]
 	}
+}
+
+func assertReloadedProfiles(t *testing.T, s *Server, get profileGetter, counts func(string) int) {
+	t.Helper()
+	root, _ := get("/npm/demo", nil)
+	named, _ := get("/cooldown/3d/npm/demo", nil)
+	requests := counts("/npm/demo")
+	next := *s.cfg
+	next.Cooldown = config.CooldownConfig{Default: "7d", Profiles: map[string]config.CooldownConfig{
+		"3d":  {Ecosystems: map[string]string{"npm": "7d"}},
+		"new": {Default: "3d"},
+	}}
+	if err := s.Reload(&next); err != nil {
+		t.Fatal(err)
+	}
+	for path, previous := range map[string]*http.Response{"/npm/demo": root, "/cooldown/3d/npm/demo": named, "/cooldown/7d/npm/demo": nil} {
+		headers := map[string]string{}
+		if previous != nil {
+			headers["If-None-Match"] = previous.Header.Get("ETag")
+		}
+		resp, body := get(path, headers)
+		if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"1.0.0"`) || strings.Contains(body, `"2.0.0"`) || strings.Contains(body, `"3.0.0"`) {
+			t.Fatalf("%s returned stale policy: %d %s", path, resp.StatusCode, body)
+		}
+	}
+	if resp, _ := get("/cooldown/new/npm/demo", nil); resp.StatusCode != http.StatusNotFound {
+		t.Fatal("new profile mounted without restart")
+	}
+	if counts("/npm/demo") != requests {
+		t.Error("reload refetched cached metadata")
+	}
+	if err := s.Reload(s.cfg); err != nil {
+		t.Fatal(err)
+	}
+	assertProfileVersionLists(t, get)
 }
