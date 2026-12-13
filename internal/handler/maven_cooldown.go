@@ -202,7 +202,8 @@ func (h *MavenHandler) checkCooldown(w http.ResponseWriter, r *http.Request, sou
 	}
 	artifactDir := path.Dir(path.Dir(urlPath))
 	group, artifact, ok := mavenCoordinates(artifactDir)
-	if !ok || h.proxy.Cooldown.For("maven", mavenPackagePURL(group, artifact)) == 0 {
+	if !ok || h.proxy.Cooldown.For("maven", mavenPackagePURL(group, artifact)) == 0 ||
+		h.proxy.cooldownExempt("maven", group+":"+artifact, version) {
 		return false
 	}
 	published, err := h.publishTime(r.Context(), source, artifactDir, version)
@@ -293,6 +294,7 @@ func (h *MavenHandler) filterMetadata(ctx context.Context, source mavenSource, a
 	return maven.Filter(artifactDir, body, maven.Options{
 		Cooldown:    h.proxy.cooldown(),
 		EvaluatedAt: time.Now(),
+		Exempt:      h.proxy.packageExemption("maven", group+":"+artifact),
 		PublishTime: func(version string) (time.Time, error) {
 			return h.publishTime(ctx, source, artifactDir, version)
 		},

@@ -43,6 +43,9 @@ type Options struct {
 	// or "" for the PEP 700 versions list, since a page lists one project's
 	// files; a caller that knows the page's project can ignore name.
 	Denied func(name, version string) bool
+	// Exempt reports whether cooldown lets a version of a package through
+	// whatever its age (cooldown.exempt). Nil exempts none.
+	Exempt func(name, version string) bool
 	// Optional callbacks report changes synchronously. OnFiltered is called
 	// for each release the JSON API rewrite leaves out, OnWithheld for each
 	// of those that cooldown held back, with its newest upload time.
@@ -297,7 +300,7 @@ func filterAndRewriteReleases(metadata map[string]any, packageName, packagePURL 
 		denied := o.denied(packageName, version)
 		held, publishedAt := false, time.Time{}
 		if !denied {
-			held, publishedAt = heldBack(packagePURL, files, o)
+			held, publishedAt = heldBack(packagePURL, packageName, version, files, o)
 		}
 		if denied || held {
 			if o.OnFiltered != nil {
@@ -325,7 +328,7 @@ func filterAndRewriteURLs(metadata map[string]any, packagePURL string, o Options
 	name, version := documentNameVersion(metadata)
 	if o.denied(name, version) {
 		metadata["urls"] = []any{}
-	} else if held, publishedAt := heldBack(packagePURL, urls, o); held {
+	} else if held, publishedAt := heldBack(packagePURL, name, version, urls, o); held {
 		if o.OnWithheld != nil {
 			o.OnWithheld(name, version, publishedAt)
 		}
@@ -347,7 +350,7 @@ func (o Options) denied(name, version string) bool {
 
 // heldBack reports whether cooldown holds a release back, and the newest
 // upload time that decided it.
-func heldBack(packagePURL string, files any, o Options) (bool, time.Time) {
+func heldBack(packagePURL, name, version string, files any, o Options) (bool, time.Time) {
 	if o.Cooldown == nil || !o.Cooldown.Enabled() || packagePURL == "" {
 		return false, time.Time{}
 	}
@@ -356,7 +359,9 @@ func heldBack(packagePURL string, files any, o Options) (bool, time.Time) {
 		return false, time.Time{}
 	}
 	publishedAt := newestUploadTime(filesArr)
-	return !publishedAt.IsZero() && !o.Cooldown.Evaluate("pypi", packagePURL, publishedAt, o.EvaluatedAt).Allowed, publishedAt
+	held := !publishedAt.IsZero() && !o.Cooldown.Evaluate("pypi", packagePURL, publishedAt, o.EvaluatedAt).Allowed &&
+		(o.Exempt == nil || !o.Exempt(name, version))
+	return held, publishedAt
 }
 
 func rewriteFileEntries(files any, o Options) {

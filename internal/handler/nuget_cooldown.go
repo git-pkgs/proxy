@@ -36,6 +36,7 @@ func (h *NuGetHandler) metadataOptions() nuget.Options {
 	o := nuget.Options{UpstreamURL: h.upstreamURL, ProxyURL: h.proxyURL, EvaluatedAt: time.Now()}
 	if h.proxy != nil {
 		o.Cooldown = h.proxy.cooldown()
+		o.Exempt = h.proxy.cooldownExemption("nuget")
 		o.OnWithheld = func(id, version string, publishedAt time.Time) {
 			h.proxy.recordWithheld("nuget", id, version, publishedAt)
 		}
@@ -217,7 +218,7 @@ func nugetVersionKey(version string) string {
 }
 
 func (h *NuGetHandler) nugetDownloadAllowed(ctx context.Context, id, version string) (bool, error) {
-	if !h.nugetCooldownApplies(id) {
+	if !h.nugetCooldownApplies(id) || h.proxy.cooldownExempt("nuget", strings.ToLower(id), nugetVersionKey(version)) {
 		return true, nil
 	}
 	suffix := url.PathEscape(strings.ToLower(id)) + "/" + url.PathEscape(nugetVersionKey(version)) + ".json"

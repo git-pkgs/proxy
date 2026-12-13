@@ -233,8 +233,12 @@ type Proxy struct {
 	// universe filter looks for recent releases.
 	LongestCooldown func(ecosystem string) time.Duration
 	Denylist        *denylist.Policy
-	CacheMetadata   bool
-	MetadataTTL     time.Duration
+	// CooldownExempt names the versions cooldown lets through whatever
+	// their age (cooldown.exempt). Like Denylist it can be replaced while
+	// serving, so views share the same *Policy.
+	CooldownExempt *denylist.Policy
+	CacheMetadata  bool
+	MetadataTTL    time.Duration
 	// MetadataRefreshWait is how long a request for a document past its TTL
 	// waits for upstream before it is answered with the cached copy, and
 	// MetadataStaleMaxAge how long after its last fetch a copy may be served

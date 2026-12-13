@@ -31,6 +31,9 @@ type CooldownPolicy interface {
 type Options struct {
 	Cooldown    CooldownPolicy
 	EvaluatedAt time.Time
+	// Exempt reports whether cooldown lets a version of a package through
+	// whatever its age (cooldown.exempt). Nil exempts none.
+	Exempt func(name, version string) bool
 	// OnCooldownFilter is called synchronously for each package file
 	// cooldown leaves out.
 	OnCooldownFilter func(filename, name, version string)

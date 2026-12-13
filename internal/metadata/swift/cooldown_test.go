@@ -242,3 +242,29 @@ func TestWithoutLatestVersion(t *testing.T) {
 		}
 	}
 }
+
+// TestFilterReleasesKeepsExemptReleases checks that an exempt release is
+// kept without its time being read, and that the walk goes on below it.
+func TestFilterReleasesKeepsExemptReleases(t *testing.T) {
+	day := 24 * time.Hour
+	ages := map[string]time.Duration{"1.0.0": 30 * day, "1.1.0": day, "1.2.0": time.Hour}
+	var asked []string
+	body, removed, err := FilterReleases(testPackagePURL, releaseList("1.0.0", "1.1.0", "1.2.0"), CooldownOptions{
+		Cooldown:    testCooldown(),
+		EvaluatedAt: evaluatedAt,
+		PublishTime: timesFrom(ages, &asked),
+		Exempt:      func(v string) bool { return v == "1.2.0" },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := listedVersions(t, body), []string{"1.0.0", "1.2.0"}; !slices.Equal(got, want) {
+		t.Errorf("listed = %v, want %v", got, want)
+	}
+	if want := []string{"1.1.0", "1.0.0"}; !slices.Equal(asked, want) {
+		t.Errorf("asked = %v, want %v", asked, want)
+	}
+	if !removed["1.1.0"] || len(removed) != 1 {
+		t.Errorf("removed = %v", removed)
+	}
+}

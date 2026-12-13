@@ -9,7 +9,8 @@ func (p *Proxy) WithCooldown(policy CooldownPolicy, shortest time.Duration, long
 	view := &Proxy{
 		DB: p.DB, Storage: p.Storage, Fetcher: p.Fetcher, Resolver: p.Resolver,
 		RouteFor: p.RouteFor, Logger: p.Logger,
-		Cooldown: policy, ShortestCooldown: shortest, LongestCooldown: longest, Denylist: p.Denylist,
+		Cooldown: policy, ShortestCooldown: shortest, LongestCooldown: longest,
+		Denylist: p.Denylist, CooldownExempt: p.CooldownExempt,
 		CacheMetadata: p.CacheMetadata, MetadataTTL: p.MetadataTTL,
 		MetadataRefreshWait: p.MetadataRefreshWait, MetadataStaleMaxAge: p.MetadataStaleMaxAge,
 		MetadataMaxSize: p.MetadataMaxSize, MetadataStreamMaxSize: p.MetadataStreamMaxSize,

@@ -389,3 +389,37 @@ func TestNPMRewriteCooldownRetargetsLatest(t *testing.T) {
 func deny(versions ...string) func(string) bool {
 	return func(version string) bool { return slices.Contains(versions, version) }
 }
+
+// An exempt version stays, with latest still naming it; the denylist still
+// wins over an exemption.
+func TestNPMRewriteKeepsExemptVersions(t *testing.T) {
+	now := time.Date(2026, 10, 18, 12, 0, 0, 0, time.UTC)
+	ts := func(age time.Duration) string { return now.Add(-age).UTC().Format(time.RFC3339) }
+	options := Options{ProxyURL: "http://proxy", EvaluatedAt: now, Cooldown: &cooldown.Config{Default: "3d"}}
+	options.Denied = deny("2.0.0")
+	options.Exempt = func(v string) bool { return v == "2.0.0" || v == "3.0.0" }
+
+	version := func(v string) string {
+		return fmt.Sprintf(`%q:{"version":%q,"dist":{"tarball":"https://registry.npmjs.org/demo/-/demo-%s.tgz"}}`, v, v, v)
+	}
+	input := `{"name":"demo","dist-tags":{"latest":"3.0.0"},` +
+		`"versions":{` + version("1.0.0") + `,` + version("2.0.0") + `,` + version("3.0.0") + `,` + version("3.0.1") + `},` +
+		`"time":{"1.0.0":"` + ts(900*time.Hour) + `","2.0.0":"` + ts(2*time.Hour) + `","3.0.0":"` + ts(time.Hour) + `","3.0.1":"` + ts(time.Minute) + `"}}`
+	out, kept, err := Rewrite("demo", []byte(input), options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(kept)
+	if want := []string{"1.0.0", "3.0.0"}; !slices.Equal(kept, want) {
+		t.Errorf("kept = %v, want %v", kept, want)
+	}
+	var doc struct {
+		DistTags map[string]string `json:"dist-tags"`
+	}
+	if err := json.Unmarshal(out, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.DistTags["latest"] != "3.0.0" {
+		t.Errorf("latest = %q, want the exempt 3.0.0", doc.DistTags["latest"])
+	}
+}

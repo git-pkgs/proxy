@@ -222,6 +222,7 @@ func (h *ComposerHandler) rewriteMetadataWithLocal(body []byte, localPackage str
 		ProxyURL:      h.proxyURL,
 		Cooldown:      h.proxy.cooldown(),
 		EvaluatedAt:   time.Now(),
+		Exempt:        h.proxy.cooldownExemption("composer"),
 		LocalPackage:  localPackage,
 		LocalVersions: local,
 		Routed: func(packageName string) bool {
@@ -250,7 +251,8 @@ func (h *ComposerHandler) shouldFilterVersion(packagePURL, packageName, version 
 		return false
 	}
 	publishedAt, ok := composer.PublishTime(published)
-	if !ok || h.proxy.cooldown().IsAllowed("composer", packagePURL, publishedAt) {
+	if !ok || h.proxy.cooldown().IsAllowed("composer", packagePURL, publishedAt) ||
+		h.proxy.cooldownExempt("composer", packageName, version) {
 		return false
 	}
 	h.cooldownFiltered(packageName, version, publishedAt)
@@ -376,7 +378,7 @@ func (h *ComposerHandler) serveCachedRelease(w http.ResponseWriter, r *http.Requ
 	if !h.releaseTimeStored(packageName, version) {
 		return false
 	}
-	if h.proxy.Cooldown != nil && h.proxy.Cooldown.Enabled() {
+	if h.proxy.Cooldown != nil && h.proxy.Cooldown.Enabled() && !h.proxy.cooldownExempt("composer", packageName, version) {
 		published, ok := h.proxy.storedPublishTime(canonicalVersionPURL("composer", packageName, version))
 		if !ok {
 			return false

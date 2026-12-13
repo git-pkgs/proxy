@@ -244,6 +244,7 @@ func (h *HelmHandler) rewriteIndex(repository, upstreamURL string, body []byte) 
 		OCIRegistries: h.ociRegistries,
 		Cooldown:      h.proxy.cooldown(),
 		EvaluatedAt:   time.Now(),
+		Exempt:        h.proxy.cooldownExemption(helmMetadataEcosystem),
 		OnMalformed: func(chart string, err error) {
 			h.proxy.Logger.Warn("omitting malformed Helm chart release",
 				"repository", repository, "chart", chart, "error", err)
@@ -264,7 +265,7 @@ func (h *HelmHandler) findChartDownload(repository, upstreamURL string, index me
 
 func (h *HelmHandler) findChartURL(charts *helmChartLookup, digest, filename string) (string, error) {
 	for _, chart := range charts.ByDigest[digest] {
-		if h.chartOnCooldown(chart.Name, chart.Created) {
+		if h.chartOnCooldown(chart.Name, chart.Version, chart.Created) {
 			continue
 		}
 		for _, download := range chart.Downloads {
@@ -344,7 +345,7 @@ func (h *HelmHandler) withholdChart(w http.ResponseWriter, charts *helmChartLook
 			if download.Filename != filename {
 				continue
 			}
-			if !h.chartOnCooldown(chart.Name, chart.Created) {
+			if !h.chartOnCooldown(chart.Name, chart.Version, chart.Created) {
 				return false
 			}
 			withheld = true
@@ -356,9 +357,10 @@ func (h *HelmHandler) withholdChart(w http.ResponseWriter, charts *helmChartLook
 	return withheld
 }
 
-func (h *HelmHandler) chartOnCooldown(chartName string, created time.Time) bool {
+func (h *HelmHandler) chartOnCooldown(chartName, version string, created time.Time) bool {
 	return !created.IsZero() && h.proxy.Cooldown != nil && h.proxy.Cooldown.Enabled() &&
-		!h.proxy.cooldown().IsAllowed(helmMetadataEcosystem, canonicalPackagePURL(helmMetadataEcosystem, chartName), created)
+		!h.proxy.cooldown().IsAllowed(helmMetadataEcosystem, canonicalPackagePURL(helmMetadataEcosystem, chartName), created) &&
+		!h.proxy.cooldownExempt(helmMetadataEcosystem, chartName, version)
 }
 
 var errHelmChartNotFound = errors.New("chart not found in Helm index")

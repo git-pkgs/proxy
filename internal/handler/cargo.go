@@ -152,6 +152,7 @@ func (h *CargoHandler) applyCooldownFiltering(downstreamResponse http.ResponseWr
 func (h *CargoHandler) filterOptions() cargo.Options {
 	o := cargo.Options{
 		EvaluatedAt: time.Now(),
+		Exempt:      h.proxy.cooldownExemption("cargo"),
 		OnWithheld: func(name, version string, publishedAt time.Time) {
 			h.proxy.Logger.Info("cooldown: filtering cargo version",
 				"crate", name, "version", version,

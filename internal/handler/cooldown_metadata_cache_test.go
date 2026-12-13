@@ -566,7 +566,7 @@ func TestCondaCooldownClientRevalidates(t *testing.T) {
 	}
 	req := httptest.NewRequest(http.MethodGet, condaRepodataPath, nil)
 	req.Header.Set("If-None-Match", etag)
-	if h.repodataNotModified(httptest.NewRecorder(), req, key, state.digest, state.until) {
+	if h.repodataNotModified(httptest.NewRecorder(), req, key, state.digest, state.until, state.policies) {
 		t.Error("ETag still matched after the withheld entry left cooldown")
 	}
 }

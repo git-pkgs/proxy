@@ -34,7 +34,7 @@ func (h *HelmHandler) MirrorChart(ctx context.Context, repository, chart, versio
 	case release.First.OCI:
 		return nil, fmt.Errorf("%s %s is published as %s, which helm pulls through the container registry routes; mirror it as an image: %s",
 			chart, version, release.First.URL, ociChartPURL(release.First.URL, version))
-	case h.chartOnCooldown(chart, release.Created):
+	case h.chartOnCooldown(chart, version, release.Created):
 		return nil, fmt.Errorf("%s %s is in cooldown, so the index doesn't list it", chart, version)
 	}
 	return h.proxy.Acquire(ctx, ArtifactRequest{

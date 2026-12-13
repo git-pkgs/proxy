@@ -49,6 +49,10 @@ type Options struct {
 	ProxyURL    string
 	Cooldown    CooldownPolicy
 	EvaluatedAt time.Time
+	// Exempt reports whether cooldown lets a version through whatever its
+	// age (cooldown.exempt), given the lowercase id and the version as
+	// OnWithheld is. Nil exempts none.
+	Exempt func(id, version string) bool
 	// OnWithheld is called synchronously for each version cooldown holds
 	// back, with the lowercase id and version downloads are stored under.
 	OnWithheld func(id, version string, publishedAt time.Time)
@@ -138,7 +142,8 @@ func (o Options) PublishedAllowed(id, version, published string) bool {
 		return true
 	}
 	name := strings.ToLower(id)
-	if o.Cooldown.Evaluate("nuget", packageurl.MakeString("nuget", name, ""), when, o.EvaluatedAt).Allowed {
+	if o.Cooldown.Evaluate("nuget", packageurl.MakeString("nuget", name, ""), when, o.EvaluatedAt).Allowed ||
+		o.Exempt != nil && o.Exempt(name, VersionKey(version)) {
 		return true
 	}
 	if o.OnWithheld != nil {

@@ -3,6 +3,7 @@ package nuget
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -392,5 +393,24 @@ func TestWriteRegistrationInlinesLinkedPages(t *testing.T) {
 	}
 	if err := WriteRegistration(&bytes.Buffer{}, []byte(index), "acme", true, map[string][]byte{}, testOptions(&dayPolicy{}, nil)); err == nil {
 		t.Error("page not loaded: no error")
+	}
+}
+
+func TestPublishedAllowedExempt(t *testing.T) {
+	var asked []string
+	o := testOptions(&dayPolicy{}, nil)
+	o.Exempt = func(id, version string) bool {
+		asked = append(asked, id+"@"+version)
+		return id == "acme.tool" && version == "2.0.0-rc"
+	}
+	recent := evaluatedAt.Add(-time.Hour).Format(time.RFC3339)
+	if !o.PublishedAllowed("Acme.Tool", "2.0.0-RC+meta", recent) {
+		t.Error("exempt version held back")
+	}
+	if o.PublishedAllowed("Acme.Tool", "2.0.1", recent) {
+		t.Error("recent version allowed")
+	}
+	if want := []string{"acme.tool@2.0.0-rc", "acme.tool@2.0.1"}; !slices.Equal(asked, want) {
+		t.Errorf("Exempt asked about %v, want %v", asked, want)
 	}
 }
