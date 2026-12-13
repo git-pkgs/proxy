@@ -140,3 +140,26 @@ func TestConfigKeyCase(t *testing.T) {
 		t.Fatalf("expected unknown YAML key: %s", r.output())
 	}
 }
+
+func TestGroupedConfigFlags(t *testing.T) {
+	path := configFile(t, "flags.yaml", "log: {level: invalid}")
+	for _, args := range [][]string{{"-tc", path}, {"-tqc" + path}, {"config", "test", "-c" + path}, {"-t", "-config", path}} {
+		if r := runCLI(t, nil, args...); r.code != 1 || !strings.Contains(r.stderr, "invalid log level") {
+			t.Fatalf("%v: %+v", args, r)
+		}
+	}
+}
+
+func TestInvalidScannerURLRedacted(t *testing.T) {
+	path := configFile(t, "scanner.yaml", `scanning:
+  enabled: true
+  signing_key: key
+  scanners:
+    - name: scanner
+      url: https://user:private@scanner.example.org:invalid/check?token=private
+`)
+	r := runCLI(t, nil, "-T", "-c", path)
+	if r.code != 1 || strings.Contains(r.output(), "private") || !strings.Contains(r.stderr, "absolute URL") {
+		t.Fatal("expected a redacted validation error")
+	}
+}

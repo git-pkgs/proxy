@@ -1250,7 +1250,7 @@ func (u *UpstreamConfig) validateGenericPaths() error {
 	for name, upstreamURL := range u.Generic {
 		if len(u.GenericPaths[name]) == 0 && u.HasAuthWithin(upstreamURL) {
 			return fmt.Errorf("upstream.generic.%s needs upstream.generic_paths.%s: upstream.auth has credentials for %s, "+
-				"and everyone who can reach the proxy could send any request with them", name, name, upstreamURL)
+				"and everyone who can reach the proxy could send any request with them", name, name, authScopeName(upstreamURL))
 		}
 	}
 	return nil
@@ -1854,7 +1854,7 @@ func (c *Config) LoadFromEnv() {
 func validateAbsoluteURL(fieldName, value string) error {
 	u, err := url.Parse(value)
 	if err != nil || u.Scheme == "" || u.Host == "" {
-		return fmt.Errorf("invalid %s %q: must be an absolute URL", fieldName, value)
+		return fmt.Errorf("invalid %s: must be an absolute URL", fieldName)
 	}
 	return nil
 }
