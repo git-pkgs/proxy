@@ -27,7 +27,9 @@ func LoadStrict(path string) (*Config, error) {
 		return nil, err
 	}
 	var raw map[string]any
+	checker := keyChecker{format: "yaml"}
 	if strings.EqualFold(filepath.Ext(path), ".json") {
+		checker.format = "json"
 		err = json.Unmarshal(data, &raw)
 	} else {
 		dec := yaml.NewDecoder(bytes.NewReader(data))
@@ -39,16 +41,19 @@ func LoadStrict(path string) (*Config, error) {
 	if err != nil && !errors.Is(err, io.EOF) {
 		return nil, err
 	}
-	if err := checkKeys(raw, reflect.TypeFor[Config](), ""); err != nil {
+	if err := checker.checkKeys(raw, reflect.TypeFor[Config](), ""); err != nil {
 		return nil, err
 	}
-	if storage, ok := raw["storage"].(map[string]any); ok {
-		_, cfg.storagePathSet = storage["path"]
-	}
+	cfg.storagePathSet = checker.storagePathSet
 	return cfg, nil
 }
 
-func checkKeys(value any, typ reflect.Type, prefix string) error {
+type keyChecker struct {
+	format         string
+	storagePathSet bool
+}
+
+func (c *keyChecker) checkKeys(value any, typ reflect.Type, prefix string) error {
 	if typ.Kind() == reflect.Pointer {
 		typ = typ.Elem()
 	}
@@ -59,14 +64,14 @@ func checkKeys(value any, typ reflect.Type, prefix string) error {
 		for key, item := range v {
 			fields[fmt.Sprint(key)] = item
 		}
-		return checkKeys(fields, typ, prefix)
+		return c.checkKeys(fields, typ, prefix)
 	case map[string]any:
 		for _, key := range slices.Sorted(maps.Keys(v)) {
-			child, err := fieldType(typ, key, prefix)
+			child, err := c.fieldType(typ, key, prefix)
 			if err != nil {
 				return err
 			}
-			if err := checkKeys(v[key], child, prefix+redactURL(key)+"."); err != nil {
+			if err := c.checkKeys(v[key], child, prefix+redactURL(key)+"."); err != nil {
 				return err
 			}
 		}
@@ -75,7 +80,7 @@ func checkKeys(value any, typ reflect.Type, prefix string) error {
 			return nil
 		}
 		for i, item := range v {
-			if err := checkKeys(item, typ.Elem(), fmt.Sprintf("%s[%d].", strings.TrimSuffix(prefix, "."), i)); err != nil {
+			if err := c.checkKeys(item, typ.Elem(), fmt.Sprintf("%s[%d].", strings.TrimSuffix(prefix, "."), i)); err != nil {
 				return err
 			}
 		}
@@ -83,7 +88,7 @@ func checkKeys(value any, typ reflect.Type, prefix string) error {
 	return nil
 }
 
-func fieldType(typ reflect.Type, key, prefix string) (reflect.Type, error) {
+func (c *keyChecker) fieldType(typ reflect.Type, key, prefix string) (reflect.Type, error) {
 	if typ.Kind() == reflect.Map {
 		return typ.Elem(), nil
 	}
@@ -95,8 +100,11 @@ func fieldType(typ reflect.Type, key, prefix string) (reflect.Type, error) {
 		if !field.IsExported() {
 			continue
 		}
-		name, _, _ := strings.Cut(field.Tag.Get("yaml"), ",")
-		if name == key {
+		name, _, _ := strings.Cut(field.Tag.Get(c.format), ",")
+		if name == key || (c.format == "json" && strings.EqualFold(name, key)) {
+			if typ == reflect.TypeFor[StorageConfig]() && name == "path" {
+				c.storagePathSet = true
+			}
 			return field.Type, nil
 		}
 		names = append(names, name)
