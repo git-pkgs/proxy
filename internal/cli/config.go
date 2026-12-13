@@ -22,12 +22,12 @@ func newConfigCmd() *cobra.Command {
 		Args: cobra.NoArgs, RunE: func(*cobra.Command, []string) error { return inspectConfig(dumpOpts) },
 	}
 	dumpOpts.addFlags(dump)
-	cmd.AddCommand(test, dump)
+	cmd.AddCommand(test, dump, newControlCmd("diff", "Compare the running configuration with the file on disk"))
 	return cmd
 }
 
 func inspectConfig(opts *serveOptions) error {
-	cfg, err := loadServeConfig(opts)
+	cfg, err := loadServeConfig(opts, true)
 	if err != nil {
 		return err
 	}

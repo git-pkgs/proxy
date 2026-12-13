@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -111,5 +112,148 @@ func TestServeReloadsDenylistOnSIGHUP(t *testing.T) {
 	hangUp("reloaded denylist")
 	if !strings.Contains(output.String(), "entries=2") {
 		t.Errorf("reload did not log the new entry count\n%s", output.String())
+	}
+}
+
+func startControlledProxy(t *testing.T, dir, path string, env []string) (*exec.Cmd, string) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := listener.Addr().String()
+	_ = listener.Close()
+	cmd := helperCommand(dir, env, []string{"serve", "-c", path, "--listen", addr})
+	var output syncBuffer
+	cmd.Stdout, cmd.Stderr = &output, &output
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if cmd.ProcessState == nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	})
+	deadline := time.Now().Add(serveStartTimeout)
+	for {
+		resp, err := http.Get("http://" + addr + "/health")
+		if err == nil {
+			_ = resp.Body.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("server failed to start: %s", output.String())
+		}
+		time.Sleep(serveStartPoll)
+	}
+	return cmd, addr
+}
+
+func TestControlSocket(t *testing.T) {
+	// Keep the path below the Unix socket length limit on macOS.
+	dir, err := os.MkdirTemp("/tmp", "proxy-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	socket := filepath.Join(dir, "control.sock")
+	env := []string{"PROXY_CONTROL_SOCKET=" + socket}
+	path := filepath.Join(dir, "proxy.yaml")
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("denylist: {packages: ['pkg:npm/left-pad@1.3.0']}\n")
+	cmd, addr := startControlledProxy(t, dir, path, env)
+	info, err := os.Stat(socket)
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("unexpected socket: %v %v", info, err)
+	}
+	diff := func() string {
+		t.Helper()
+		r := runCLI(t, []string{"PROXY_LOG_LEVEL=debug"}, "config", "diff", "--control-socket", socket)
+		if r.code != 0 {
+			t.Fatal(r.output())
+		}
+		return r.stdout
+	}
+	if r := runCLI(t, env, "serve"); r.code != 1 || !strings.Contains(r.stderr, "control socket") {
+		t.Fatalf("second server: %+v", r)
+	}
+	if got := diff(); !strings.Contains(got, "No configuration changes") {
+		t.Fatal(got)
+	}
+	const changed = `listen: ":9000"
+denylist: {packages: ['pkg:npm/left-pad@1.3.1']}
+cooldown: {exempt: ['pkg:npm/example@1.0.0']}
+hosted: {token: private-value}
+`
+	write(changed)
+	before := diff()
+	if before != `Reloadable:
+  denylist.packages: entries changed
+  cooldown.exempt: 0 -> 1
+Restart required:
+  hosted.token
+` || before != diff() {
+		t.Fatalf("unexpected diff: %s", before)
+	}
+	r := runCLI(t, env, "reload")
+	if r.code != 0 || !strings.Contains(r.stdout, "Reloaded") || !strings.Contains(r.stdout, "Restart required") {
+		t.Fatal(r.output())
+	}
+	pending := diff()
+	if !strings.Contains(pending, "hosted.token") || strings.Contains(pending, "Reloadable") {
+		t.Fatal(pending)
+	}
+	write("denylist: {packges: []}")
+	if r := runCLI(t, env, "reload"); r.code != 1 || !strings.Contains(r.stderr, "packges") {
+		t.Fatal(r.output())
+	}
+	resp, err := http.Get("http://" + addr + "/npm/left-pad/-/left-pad-1.3.1.tgz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatal(resp.Status)
+	}
+	write(changed + "log: {level: debug}\n")
+	if got := diff(); strings.Contains(got, "Reloadable") || !strings.Contains(got, "log.level") {
+		t.Fatal(got)
+	}
+	write("denylist: {packages: ['pkg:npm/left-pad@1.3.2']}\n")
+	if err := cmd.Process.Signal(syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(serveStartTimeout)
+	for strings.Contains(diff(), "Reloadable") {
+		if time.Now().After(deadline) {
+			t.Fatal("diff did not reflect SIGHUP")
+		}
+		time.Sleep(serveStartPoll)
+	}
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(socket); !os.IsNotExist(err) {
+		t.Fatal("control socket left behind")
+	}
+}
+
+func TestControlSocketRefusesSharedDirectory(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	r := runCLI(t, nil, "serve", "--control-socket", filepath.Join(dir, "proxy.sock"))
+	if r.code != 1 || !strings.Contains(r.stderr, "private directory") {
+		t.Fatal(r.output())
 	}
 }

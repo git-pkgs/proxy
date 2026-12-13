@@ -60,6 +60,7 @@ func Root(build Build) *cobra.Command {
 	})
 	root.AddCommand(
 		newConfigCmd(),
+		newControlCmd("reload", "Reload the denylist and cooldown exemptions"),
 		newServeCmd(build),
 		newStatsCmd(),
 		newMirrorCmd(),
