@@ -60,6 +60,9 @@ func Root(build Build) *cobra.Command {
 	})
 	root.AddCommand(
 		newConfigCmd(),
+		newControlCmd("status", "Show the running proxy and active configuration"),
+		newControlCmd("quit", "Drain requests and shut down the proxy"),
+		newControlCmd("reopen", "Reopen the access log after rotation"),
 		newControlCmd("reload", "Reload the denylist, cooldown rules and upstream credentials"),
 		newServeCmd(build),
 		newStatsCmd(),

@@ -164,6 +164,15 @@ type Server struct {
 	waitDetached func()
 }
 
+func (s *Server) Ready() bool { return s.proxy.Load() != nil }
+
+func (s *Server) ReopenAccessLog() error {
+	if s.accessLog == nil {
+		return errors.New("access log is disabled")
+	}
+	return s.accessLog.Reopen()
+}
+
 // New creates a new Server with the given configuration.
 func New(cfg *config.Config, logger *slog.Logger, buildInfo BuildInfo) (*Server, error) {
 	var activityLog *accesslog.Logger
@@ -347,7 +356,6 @@ func (s *Server) serve(listener net.Listener) error {
 	if err := s.configureDenylist(proxy); err != nil {
 		return err
 	}
-	s.proxy.Store(proxy)
 
 	if err := s.configureGitCache(artifactClient); err != nil {
 		return err
@@ -501,6 +509,7 @@ func (s *Server) serve(listener net.Listener) error {
 		s.git.Warm(gitHandler.WarmsRepository)
 	}
 
+	s.proxy.Store(proxy)
 	if listener != nil {
 		return s.http.Serve(listener)
 	}

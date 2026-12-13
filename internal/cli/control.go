@@ -49,6 +49,11 @@ func newControlCmd(name, short string) *cobra.Command {
 			if err := json.NewEncoder(conn).Encode(name); err != nil {
 				return err
 			}
+			if name == "quit" {
+				if err := conn.SetReadDeadline(time.Time{}); err != nil {
+					return err
+				}
+			}
 			var reply controlReply
 			if err := json.NewDecoder(conn).Decode(&reply); err != nil {
 				return fmt.Errorf("no confirmation from proxy: %w", err)
@@ -92,11 +97,14 @@ func listenControl(path string) (net.Listener, error) {
 }
 
 type configControl struct {
-	mu     sync.Mutex
-	opts   *serveOptions
-	active config.Config
-	srv    *server.Server
-	logger *slog.Logger
+	mu      sync.Mutex
+	opts    *serveOptions
+	active  config.Config
+	srv     *server.Server
+	logger  *slog.Logger
+	started time.Time
+	quit    chan net.Conn
+	stopped chan struct{}
 }
 
 func (c *configControl) serve(ln net.Listener) {
@@ -113,20 +121,39 @@ func (c *configControl) serve(ln net.Listener) {
 }
 
 func (c *configControl) handle(conn net.Conn) {
-	defer func() { _ = conn.Close() }()
 	const maxRequest = 128
 	deadline := time.Now().Add(controlTimeout)
 	if err := conn.SetDeadline(deadline); err != nil {
+		_ = conn.Close()
 		return
 	}
 	var action string
 	if err := json.NewDecoder(io.LimitReader(conn, maxRequest)).Decode(&action); err != nil {
+		_ = conn.Close()
 		return
 	}
-	if action != "diff" && action != "reload" {
+	if action == "quit" && c.srv.Ready() {
+		if err := conn.SetWriteDeadline(time.Time{}); err != nil {
+			_ = conn.Close()
+			return
+		}
+		select {
+		case c.quit <- conn:
+			return
+		case <-c.stopped:
+			_ = conn.Close()
+			return
+		}
+	}
+	if action == "sighup" {
+		_ = conn.Close()
 		return
 	}
-	reply := c.run(action, deadline)
+	c.reply(conn, c.run(action, deadline))
+}
+
+func (c *configControl) reply(conn net.Conn, reply controlReply) {
+	defer func() { _ = conn.Close() }()
 	if err := json.NewEncoder(conn).Encode(reply); err != nil {
 		c.logger.Warn("sending control reply", "error", err)
 	}
@@ -138,6 +165,32 @@ func (c *configControl) run(action string, deadline time.Time) controlReply {
 	if !deadline.IsZero() && !time.Now().Before(deadline) {
 		return controlReply{Error: "control request expired"}
 	}
+	select {
+	case <-c.stopped:
+		return controlReply{Error: "proxy shutting down"}
+	default:
+	}
+	if !c.srv.Ready() {
+		return controlReply{Error: "proxy still starting"}
+	}
+	switch action {
+	case "status":
+		return controlReply{Message: fmt.Sprintf("Running (PID %d)\nListen: %s\nUptime: %s\nDenylist entries: %d\nCooldown exemptions: %d\n",
+			os.Getpid(), c.active.Listen, time.Since(c.started).Truncate(time.Second),
+			len(c.active.Denylist.Packages), len(c.active.Cooldown.Exempt))}
+	case "reopen":
+		if err := c.srv.ReopenAccessLog(); err != nil {
+			return controlReply{Error: err.Error()}
+		}
+		return controlReply{Message: "Reopened access log.\n"}
+	case "diff", "reload", "sighup":
+		return c.reload(action)
+	default:
+		return controlReply{Error: "unknown control command"}
+	}
+}
+
+func (c *configControl) reload(action string) controlReply {
 	next, err := loadServeConfig(c.opts, true)
 	if action == "diff" && err != nil {
 		return controlReply{Error: err.Error()}
