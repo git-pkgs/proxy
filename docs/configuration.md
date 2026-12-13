@@ -1638,7 +1638,8 @@ Names and versions are compared the way each ecosystem treats them:
 
 - PyPI names ignore case, and runs of `-`, `_` and `.` are equivalent (PEP 503),
   so `pkg:pypi/zope.interface@6.0` also covers `zope_interface-6.0-*.whl`.
-- NuGet ids and versions ignore case.
+- NuGet ids and versions ignore case, and versions are compared without build
+  metadata, so `pkg:nuget/Demo@1.0.0+build.5` also covers `1.0.0`.
 - Debian, RPM, Alpine, Arch and FreeBSD entries ignore the distribution
   namespace: `pkg:deb/debian/curl@8.5.0-2` and `pkg:deb/curl@8.5.0-2` are the
   same entry.

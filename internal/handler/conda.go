@@ -392,8 +392,9 @@ func (h *CondaHandler) repodataPolicies() repodataPolicies {
 // identified by digest when the proxy knows it, and answers a conditional
 // request it matches with 304, reporting whether it did. The ETag is known
 // once the document has been filtered, until an entry it left out leaves
-// cooldown or a reload changes policies. Filtering a large document costs seconds, and sending it
-// hundreds of MB, so this is what makes revalidating clients cheap.
+// cooldown or a reload changes policies. Filtering a large document costs
+// seconds, and sending it hundreds of MB, so this is what makes revalidating
+// clients cheap.
 func (h *CondaHandler) repodataNotModified(w http.ResponseWriter, r *http.Request, cacheKey, digest string, now time.Time, policies repodataPolicies) bool {
 	if digest == "" {
 		return false
