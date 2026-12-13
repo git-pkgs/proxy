@@ -8,22 +8,13 @@ import (
 	"github.com/git-pkgs/proxy/internal/denylist"
 )
 
-// errNotServing is what ReloadDenylist returns before the server has
+// errNotServing is what Reload returns before the server has
 // configured its proxy.
 var errNotServing = errors.New("the server is not serving yet")
 
-// ReloadDenylist replaces the running proxy's denylist and cooldown
-// exemptions with cfg's, as on SIGHUP. cfg is a newly loaded configuration
-// that has passed Validate; only these two lists are applied. Swift source
-// repositories are resolved as at startup, through the running
-// configuration's Swift upstream. If an entry of either list is invalid or
-// can't be resolved, both current lists stay in place and the error is
-// returned.
-//
-// A response already being sent is not cut off. Rewritten metadata is cached
-// per denylist and exemptions, so the next request for a package's metadata
-// is filtered by the new ones.
-func (s *Server) ReloadDenylist(cfg *config.Config) error {
+// Reload applies the lists and credentials after both lists have resolved
+// against the running Swift upstream. Other settings require a restart.
+func (s *Server) Reload(cfg *config.Config) error {
 	s.reloadMu.Lock()
 	defer s.reloadMu.Unlock()
 	proxy := s.proxy.Load()
@@ -37,6 +28,9 @@ func (s *Server) ReloadDenylist(cfg *config.Config) error {
 	exempt, err := resolveDenylist(s.cfg, proxy, cfg.Cooldown.ExemptEntries(), denylist.NewExemptions)
 	if err != nil {
 		return fmt.Errorf("reloading cooldown.exempt: %w", err)
+	}
+	if auth, changed := s.activeAuth.RotatedAuth(cfg.Upstream.Auth); changed {
+		s.setCredentials(auth)
 	}
 	proxy.Denylist.Replace(policy)
 	proxy.CooldownExempt.Replace(exempt)

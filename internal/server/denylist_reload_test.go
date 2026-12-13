@@ -38,7 +38,7 @@ func TestReloadDenylist(t *testing.T) {
 		for _, value := range packages {
 			next.Denylist.Packages = append(next.Denylist.Packages, config.DenylistEntry{PURL: value})
 		}
-		return s.ReloadDenylist(next)
+		return s.Reload(next)
 	}
 	if err := reload("pkg:npm/left-pad@1.3.1"); !errors.Is(err, errNotServing) {
 		t.Fatalf("reload before serving: %v, want %v", err, errNotServing)
@@ -120,14 +120,14 @@ func TestReloadCooldownExempt(t *testing.T) {
 	next := config.Default()
 	next.Denylist.Packages = []config.DenylistEntry{{PURL: "pkg:npm/other@1.0.0"}}
 	next.Cooldown.Exempt = []config.DenylistEntry{{PURL: "pkg:npm/left-pad@1.3.1"}}
-	if err := s.ReloadDenylist(next); err != nil {
+	if err := s.Reload(next); err != nil {
 		t.Fatal(err)
 	}
 	exempts(map[string]bool{"pkg:npm/left-pad@1.3.0": false, "pkg:npm/left-pad@1.3.1": true})
 
 	next = config.Default()
 	next.Cooldown.Exempt = []config.DenylistEntry{{PURL: "pkg:npm/left-pad"}}
-	if err := s.ReloadDenylist(next); err == nil {
+	if err := s.Reload(next); err == nil {
 		t.Error("reload accepted an unversioned exemption")
 	}
 	exempts(map[string]bool{"pkg:npm/left-pad@1.3.1": true})

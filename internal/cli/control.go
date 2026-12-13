@@ -142,17 +142,19 @@ func (c *configControl) run(action string) controlReply {
 		return controlReply{Message: configDiff(c.active, *next, false)}
 	}
 	if err == nil {
-		err = c.srv.ReloadDenylist(next)
+		err = c.srv.Reload(next)
 	}
 	if err != nil {
 		c.logger.Error("denylist reload rejected, keeping the current denylist", "error", err)
 		return controlReply{Error: "configuration rejected, current settings unchanged: " + err.Error()}
 	}
+	var message string
+	if action != "sighup" {
+		message = configDiff(c.active, *next, true)
+	}
+	c.active.Upstream.Auth, _ = c.active.Upstream.RotatedAuth(next.Upstream.Auth)
 	c.active.Denylist = next.Denylist
 	c.active.Cooldown.Exempt = next.Cooldown.Exempt
 	c.logger.Info("reloaded denylist", "entries", len(next.Denylist.Packages), "cooldown_exempt", len(next.Cooldown.Exempt))
-	if action == "sighup" {
-		return controlReply{}
-	}
-	return controlReply{Message: configDiff(c.active, *next, true)}
+	return controlReply{Message: message}
 }
