@@ -3,8 +3,10 @@ package config
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -61,8 +63,21 @@ func redactURLs(value any) any {
 	switch v := value.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(v))
-		for key, item := range v {
-			out[redactURL(key)] = redactURLs(item)
+		// Several auth scopes can differ only in their credentials or query.
+		counts := make(map[string]int)
+		for _, key := range slices.Sorted(maps.Keys(v)) {
+			base := redactURL(key)
+			name := base
+			for {
+				counts[base]++
+				if counts[base] > 1 {
+					name = fmt.Sprintf("%s [%d]", base, counts[base])
+				}
+				if _, used := out[name]; !used {
+					break
+				}
+			}
+			out[name] = redactURLs(v[key])
 		}
 		return out
 	case []any:
@@ -75,8 +90,10 @@ func redactURLs(value any) any {
 	return value
 }
 
+var urlPrefix = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
+
 func redactURL(s string) string {
-	if strings.Contains(s, "://") && strings.ContainsAny(s, "@?#") {
+	if strings.ContainsAny(s, "@?#") && urlPrefix.MatchString(s) {
 		return authScopeName(s)
 	}
 	return s
