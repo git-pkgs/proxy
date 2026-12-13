@@ -3,6 +3,7 @@ package server
 import (
 	"fmt"
 	"sort"
+	"sync/atomic"
 	"time"
 
 	"github.com/git-pkgs/cooldown"
@@ -48,9 +49,14 @@ type PackageCooldown struct {
 
 // cooldownView answers the UI's cooldown questions from the configuration.
 type cooldownView struct {
-	cfg      config.CooldownConfig
-	policy   *cooldown.Policy
-	packages map[string]string
+	latest     atomic.Pointer[cooldownView]
+	generation uint64
+	profiles   map[string]*cooldownView
+	anyEnabled bool
+	shortest   time.Duration
+	cfg        config.CooldownConfig
+	policy     *cooldown.Policy
+	packages   map[string]string
 	// patterns sets every package pattern to the same non-zero duration over
 	// a zero default, so a non-zero result means a pattern matched, with the
 	// policy's own matching.

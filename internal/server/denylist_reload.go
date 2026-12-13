@@ -29,6 +29,19 @@ func (s *Server) Reload(cfg *config.Config) error {
 	if err != nil {
 		return fmt.Errorf("reloading cooldown.exempt: %w", err)
 	}
+	if s.cooldown != nil {
+		current := s.cooldown.current()
+		next := current.cfg.Reload(cfg.Cooldown)
+		if !current.cfg.SamePolicy(next) {
+			view, err := buildCooldown(next)
+			if err != nil {
+				return fmt.Errorf("reloading cooldown: %w", err)
+			}
+			view.exempt = proxy.CooldownExempt
+			view.generation = current.generation + 1
+			s.cooldown.latest.Store(view)
+		}
+	}
 	if auth, changed := s.activeAuth.RotatedAuth(cfg.Upstream.Auth); changed {
 		s.setCredentials(auth)
 	}

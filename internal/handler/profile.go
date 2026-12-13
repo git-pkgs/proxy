@@ -40,6 +40,9 @@ func (p *Proxy) sharedProxy() *Proxy {
 // it is a view of, or another view of that one. What they keep in one cache
 // row has to suit all of them.
 func (p *Proxy) anyCooldownEnabled() bool {
+	if live, ok := p.Cooldown.(interface{ AnyEnabled() bool }); ok {
+		return live.AnyEnabled()
+	}
 	shared := p.sharedProxy()
 	return p.cooldownEnabled() || shared.cooldownEnabled() || shared.viewCooldown.Load()
 }
