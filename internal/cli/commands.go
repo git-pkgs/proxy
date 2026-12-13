@@ -80,7 +80,7 @@ type serveOptions struct {
 	configPath, listen, baseURL, storageURL, storagePath string
 	databaseDriver, databasePath, databaseURL            string
 	logLevel, logFormat, accessLogPath                   string
-	version                                              bool
+	version, test, dump, quiet                           bool
 }
 
 func newServeCmd(build Build) *cobra.Command {
@@ -90,10 +90,32 @@ func newServeCmd(build Build) *cobra.Command {
 		Short: "Start the proxy server",
 		Long:  "Start the proxy server.\n\n" + serveEnvHelp,
 		Args:  cobra.ArbitraryArgs,
-		Run:   func(*cobra.Command, []string) { runServe(opts, build) },
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if opts.test || opts.dump {
+				if err := cobra.NoArgs(cmd, args); err != nil {
+					return err
+				}
+				return inspectConfig(opts)
+			}
+			if opts.quiet {
+				return fmt.Errorf("--quiet requires --test or --dump")
+			}
+			runServe(opts, build)
+			return nil
+		},
 	}
+	opts.addFlags(cmd)
 	fs := cmd.Flags()
-	fs.StringVar(&opts.configPath, "config", "", "Path to configuration file (YAML or JSON)")
+	fs.BoolVarP(&opts.test, "test", "t", false, "Check configuration and exit")
+	fs.BoolVarP(&opts.dump, "dump", "T", false, "Check and print redacted configuration and exit")
+	fs.BoolVar(&opts.version, "version", false, "Print version and exit")
+	return cmd
+}
+
+func (opts *serveOptions) addFlags(cmd *cobra.Command) {
+	fs := cmd.Flags()
+	fs.BoolVarP(&opts.quiet, "quiet", "q", false, "Suppress non-error diagnostics during configuration checks")
+	fs.StringVarP(&opts.configPath, "config", "c", "", "Path to configuration file (YAML or JSON)")
 	fs.StringVar(&opts.listen, "listen", "", "Address to listen on")
 	fs.StringVar(&opts.baseURL, "base-url", "", "Public URL of this proxy")
 	fs.StringVar(&opts.storageURL, "storage-url", "", "Storage URL (file:// or s3://)")
@@ -104,8 +126,6 @@ func newServeCmd(build Build) *cobra.Command {
 	fs.StringVar(&opts.logLevel, "log-level", "", "Log level: debug, info, warn, error")
 	fs.StringVar(&opts.logFormat, "log-format", "", "Log format: text, json")
 	fs.StringVar(&opts.accessLogPath, "access-log", "", "Path to the JSONL access log")
-	fs.BoolVar(&opts.version, "version", false, "Print version and exit")
-	return cmd
 }
 
 func runServe(opts *serveOptions, build Build) {
@@ -180,7 +200,13 @@ func runServe(opts *serveOptions, build Build) {
 // variables, then command line flags, which take priority. The result has
 // passed Validate.
 func loadServeConfig(opts *serveOptions) (*config.Config, error) {
-	cfg, err := loadConfig(opts.configPath)
+	var cfg *config.Config
+	var err error
+	if (opts.test || opts.dump) && opts.configPath != "" {
+		cfg, err = config.LoadStrict(opts.configPath)
+	} else {
+		cfg, err = loadConfig(opts.configPath)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("error loading config: %w", err)
 	}
