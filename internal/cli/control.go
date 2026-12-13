@@ -115,7 +115,8 @@ func (c *configControl) serve(ln net.Listener) {
 func (c *configControl) handle(conn net.Conn) {
 	defer func() { _ = conn.Close() }()
 	const maxRequest = 128
-	if err := conn.SetDeadline(time.Now().Add(controlTimeout)); err != nil {
+	deadline := time.Now().Add(controlTimeout)
+	if err := conn.SetDeadline(deadline); err != nil {
 		return
 	}
 	var action string
@@ -125,16 +126,19 @@ func (c *configControl) handle(conn net.Conn) {
 	if action != "diff" && action != "reload" {
 		return
 	}
-	reply := c.run(action)
+	reply := c.run(action, deadline)
 	if err := json.NewEncoder(conn).Encode(reply); err != nil {
 		c.logger.Warn("sending control reply", "error", err)
 	}
 }
 
-func (c *configControl) run(action string) controlReply {
+func (c *configControl) run(action string, deadline time.Time) controlReply {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	next, err := loadServeConfig(c.opts, action != "sighup")
+	if !deadline.IsZero() && !time.Now().Before(deadline) {
+		return controlReply{Error: "control request expired"}
+	}
+	next, err := loadServeConfig(c.opts, true)
 	if action == "diff" && err != nil {
 		return controlReply{Error: err.Error()}
 	}

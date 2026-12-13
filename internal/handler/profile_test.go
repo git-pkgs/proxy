@@ -26,6 +26,7 @@ func TestWithCooldownCopiesProxyFields(t *testing.T) {
 	p.LongestCooldown = func(string) time.Duration { return 48 * time.Hour }
 	p.Denylist = &denylist.Policy{}
 	p.CooldownExempt = &denylist.Policy{}
+	p.retainMetadataDeadline = true
 	p.CacheMetadata = true
 	p.MetadataTTL = time.Hour
 	p.MetadataRefreshWait = time.Second

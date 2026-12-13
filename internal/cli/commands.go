@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -180,7 +181,7 @@ func runServe(opts *serveOptions, build Build) error {
 				return
 			case <-hupCh:
 				logger.Info("received SIGHUP, reloading denylist", "config", opts.configPath)
-				control.run("sighup")
+				control.run("sighup", time.Time{})
 			}
 		}
 	}()

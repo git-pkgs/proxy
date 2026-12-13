@@ -98,3 +98,46 @@ func TestCredentialReloadIsolatesOCITokens(t *testing.T) {
 }
 
 const serveAuthTimeout = 5 * time.Second
+
+func TestSwiftCredentialReload(t *testing.T) {
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer replacement" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		_, _ = io.WriteString(w, `{"identifiers":["apple.swift-nio"]}`)
+	}))
+	defer registry.Close()
+	settings := func(token string) *config.Config {
+		cfg := config.Default()
+		cfg.Upstream.Swift = registry.URL
+		cfg.Upstream.AllowLoopback = true
+		cfg.Upstream.Auth = map[string]config.AuthConfig{registry.URL: {Type: "bearer", Token: token}}
+		return cfg
+	}
+	s := &Server{cfg: settings("expired"), logger: discardLogger()}
+	proxy := handler.NewProxy(nil, nil, nil, nil, s.logger)
+	proxy.HTTPClient, _ = s.newUpstreamClients(serveAuthTimeout)
+	if err := ConfigureDenylist(s.cfg, proxy); err != nil {
+		t.Fatal(err)
+	}
+	s.proxy.Store(proxy)
+	next := settings("replacement")
+	next.Denylist.Packages = []config.DenylistEntry{{PURL: "pkg:swift/github.com/apple/swift-nio@2.62.0"}}
+	if err := s.Reload(next); err != nil {
+		t.Fatal(err)
+	}
+	bad := settings("invalid")
+	bad.Cooldown.Exempt = next.Denylist.Packages
+	if err := s.Reload(bad); err == nil {
+		t.Fatal("accepted invalid credentials")
+	}
+	resp, err := proxy.HTTPClient.Get(registry.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK || !proxy.Denylist.Denied("pkg:generic/swift-registry/apple.swift-nio@2.62.0") {
+		t.Fatal("rejected reload changed credentials or policy")
+	}
+}

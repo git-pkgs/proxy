@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -93,6 +94,27 @@ func redactURLs(value any) any {
 var urlPrefix = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
 
 func redactURL(s string) string {
+	if base, query, ok := strings.Cut(s, "?"); ok && strings.HasPrefix(strings.ToLower(base), "pkg:") {
+		query, fragment, hasFragment := strings.Cut(query, "#")
+		parts := strings.Split(query, "&")
+		for i, part := range parts {
+			key, raw, found := strings.Cut(part, "=")
+			if !found {
+				continue
+			}
+			value, err := url.PathUnescape(raw)
+			if err != nil {
+				parts[i] = key + "=[redacted]"
+			} else if urlPrefix.MatchString(value) && strings.ContainsAny(value, "@?#") {
+				parts[i] = key + "=" + url.QueryEscape(authScopeName(value))
+			}
+		}
+		out := base + "?" + strings.Join(parts, "&")
+		if hasFragment {
+			out += "#" + fragment
+		}
+		return out
+	}
 	if strings.ContainsAny(s, "@?#") && urlPrefix.MatchString(s) {
 		return authScopeName(s)
 	}

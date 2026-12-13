@@ -6,6 +6,7 @@ import (
 
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/denylist"
+	upstreamhttp "github.com/git-pkgs/proxy/internal/httpclient"
 )
 
 // errNotServing is what Reload returns before the server has
@@ -21,15 +22,23 @@ func (s *Server) Reload(cfg *config.Config) error {
 	if proxy == nil {
 		return errNotServing
 	}
-	policy, err := resolveDenylist(s.cfg, proxy, cfg.Denylist.Entries(), denylist.New)
+	auth, changed := s.activeAuth.RotatedAuth(cfg.Upstream.Auth)
+	client := proxy.HTTPClient
+	if changed {
+		candidate := *client
+		candidate.Transport = upstreamhttp.NewTransport(s.rateLimits, s.authFunc(auth))
+		client = &candidate
+	}
+	resolver := proxy.ForSourceResolution(client)
+	policy, err := resolveDenylist(s.cfg, resolver, cfg.Denylist.Entries(), denylist.New)
 	if err != nil {
 		return fmt.Errorf("reloading denylist: %w", err)
 	}
-	exempt, err := resolveDenylist(s.cfg, proxy, cfg.Cooldown.ExemptEntries(), denylist.NewExemptions)
+	exempt, err := resolveDenylist(s.cfg, resolver, cfg.Cooldown.ExemptEntries(), denylist.NewExemptions)
 	if err != nil {
 		return fmt.Errorf("reloading cooldown.exempt: %w", err)
 	}
-	if auth, changed := s.activeAuth.RotatedAuth(cfg.Upstream.Auth); changed {
+	if changed {
 		s.setCredentials(auth)
 	}
 	proxy.Denylist.Replace(policy)

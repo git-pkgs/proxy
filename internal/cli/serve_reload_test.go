@@ -108,6 +108,13 @@ func TestServeReloadsDenylistOnSIGHUP(t *testing.T) {
 		}
 	}
 
+	if err := os.WriteFile(configPath, []byte(`upstream: {auth: {"https://registry.example": {type: bearer, tokne: DUMMY}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	hangUp("denylist reload rejected")
+	if !strings.Contains(output.String(), "tokne") {
+		t.Fatal(output.String())
+	}
 	writeConfig("pkg:npm/left-pad@1.3.0", "pkg:rubygems/rails@7.0.0")
 	hangUp("denylist reload rejected")
 	writeConfig("pkg:npm/left-pad@1.3.0", "pkg:npm/left-pad@1.3.1")

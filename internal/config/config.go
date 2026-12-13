@@ -1628,31 +1628,30 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("reading config file: %w", err)
 	}
 
-	return decodeConfig(path, data)
+	cfg, _, err := decodeConfig(path, data)
+	return cfg, err
 }
 
-func decodeConfig(path string, data []byte) (*Config, error) {
+func decodeConfig(path string, data []byte) (*Config, string, error) {
 	cfg := Default()
 	ext := strings.ToLower(filepath.Ext(path))
-	switch ext {
-	case ".yaml", ".yml":
-		if err := yaml.Unmarshal(data, cfg); err != nil {
-			return nil, fmt.Errorf("parsing YAML config: %w", err)
+	if ext != ".json" {
+		err := yaml.Unmarshal(data, cfg)
+		if err == nil {
+			return cfg, "yaml", nil
 		}
-	case ".json":
-		if err := json.Unmarshal(data, cfg); err != nil {
-			return nil, fmt.Errorf("parsing JSON config: %w", err)
+		if ext == ".yaml" || ext == ".yml" {
+			return nil, "", fmt.Errorf("parsing YAML config: %w", safeYAMLError(err))
 		}
-	default:
-		// Try YAML first, then JSON
-		if err := yaml.Unmarshal(data, cfg); err != nil {
-			if err := json.Unmarshal(data, cfg); err != nil {
-				return nil, fmt.Errorf("parsing config (tried YAML and JSON): %w", err)
-			}
-		}
+		cfg = Default()
 	}
-
-	return cfg, nil
+	if err := json.Unmarshal(data, cfg); err != nil {
+		if ext != ".json" {
+			return nil, "", fmt.Errorf("parsing config (tried YAML and JSON): %w", err)
+		}
+		return nil, "", fmt.Errorf("parsing JSON config: %w", err)
+	}
+	return cfg, "json", nil
 }
 
 // setEnvString sets *dst from the named environment variable, leaving it
