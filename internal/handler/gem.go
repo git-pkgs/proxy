@@ -1,9 +1,13 @@
 package handler
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/git-pkgs/proxy/internal/metadata/gem"
@@ -13,6 +17,8 @@ import (
 const (
 	gemUpstream = "https://rubygems.org"
 )
+
+var errVersionsUnchanged = errors.New("versions unmodified")
 
 // Gems are stored under pkg:gem/{name} with the name from the gem filename,
 // and purl keeps gem names as they are, so package rules use the default
@@ -27,6 +33,14 @@ type GemHandler struct {
 	proxy       *Proxy
 	upstreamURL string
 	proxyURL    string
+
+	filteredMu sync.RWMutex
+	filtered   map[string]filteredGemEntry
+}
+
+type filteredGemEntry struct {
+	index   gem.FilteredIndex
+	expires time.Time
 }
 
 // NewGemHandler creates a new RubyGems protocol handler.
@@ -58,7 +72,7 @@ func (h *GemHandler) Routes() http.Handler {
 	mux.HandleFunc("GET /prerelease_specs.4.8.gz", h.proxyCached)
 
 	// Compact index (bundler 2.x+)
-	mux.HandleFunc("GET /versions", h.proxyCached)
+	mux.HandleFunc("GET /versions", h.handleVersions)
 	mux.HandleFunc("GET /info/{name}", h.handleCompactIndex)
 
 	// Quick index
@@ -125,19 +139,26 @@ func (h *GemHandler) handleCompactIndex(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	evaluated := false
 	m, err := h.proxy.cachedRewrite(r.Context(), "gem", h.proxyURL, "info/"+name, docs.doc.body, docs.rewriteDigest(),
 		func([]byte) ([]byte, []string, error) {
+			evaluated = true
 			body, err := h.proxy.decodedMetadataBody(docs.doc)
 			if err != nil {
 				return nil, nil, err
 			}
-			out, kept := h.filterIndex(body, name, docs)
+			out, kept := h.computeFilteredIndex(body, name, docs, true)
 			return out, kept, nil
 		})
 	if err != nil {
 		h.proxy.Logger.Error("failed to filter gem compact index", "gem", name, "error", err)
 		http.Error(w, "failed to read upstream response", http.StatusBadGateway)
 		return
+	}
+	if !evaluated && !h.hasFreshFilteredIndex(name) {
+		if body, err := h.proxy.decodedMetadataBody(docs.doc); err == nil {
+			h.computeFilteredIndex(body, name, docs, false)
+		}
 	}
 
 	// Served as identity, as upstream's index was: Bundler checks digest
@@ -175,18 +196,162 @@ func (h *GemHandler) indexVersions(doc metadataResult) ([]string, error) {
 	return gem.IndexVersions(body), nil
 }
 
-// filterIndex returns the compact index without the lines of the versions
-// cooldown holds back, by the publish times in docs, and the versions it
-// kept; see gem.FilterIndex.
-func (h *GemHandler) filterIndex(body []byte, name string, docs timedDocuments) ([]byte, []string) {
-	return gem.FilterIndex(name, body, gem.Options{
+// computeFilteredIndex filters body against docs's publish times and
+// stores the resulting withheld version set and MD5s when any version was held back.
+func (h *GemHandler) computeFilteredIndex(body []byte, name string, docs timedDocuments, record bool) ([]byte, []string) {
+	start := h.proxy.clock()
+	rec := h.proxy.watchCooldown()
+	defer h.proxy.unwatchCooldown(rec)
+
+	withheld := make(map[string]struct{})
+	out, kept := gem.FilterIndex(name, body, gem.Options{
 		Cooldown:        h.proxy.cooldown(),
-		EvaluatedAt:     h.proxy.clock(),
+		EvaluatedAt:     start,
 		Published:       docs.published,
 		WithholdUnknown: docs.withholdUnknown,
 		Exempt:          h.proxy.cooldownExemption("gem"),
-		OnWithheld:      h.cooldownFiltered,
+		OnWithheld: func(gemName, version string, publishedAt time.Time) {
+			withheld[version] = struct{}{}
+			if record {
+				h.cooldownFiltered(gemName, version, publishedAt)
+			}
+		},
 	})
+	if len(withheld) == 0 {
+		h.clearFilteredIndex(name)
+		return out, kept
+	}
+	h.setFilteredIndex(name, filteredGemEntry{
+		index: gem.FilteredIndex{
+			SourceMD5: gem.IndexMD5(body),
+			MD5:       gem.IndexMD5(out),
+			Withheld:  withheld,
+		},
+		expires: h.proxy.cooldownExpiry(rec, start),
+	})
+	return out, kept
+}
+
+func (h *GemHandler) setFilteredIndex(name string, entry filteredGemEntry) {
+	h.filteredMu.Lock()
+	defer h.filteredMu.Unlock()
+	if h.filtered == nil {
+		h.filtered = make(map[string]filteredGemEntry)
+	}
+	h.filtered[name] = entry
+}
+
+func (h *GemHandler) clearFilteredIndex(name string) {
+	h.filteredMu.Lock()
+	defer h.filteredMu.Unlock()
+	delete(h.filtered, name)
+}
+
+func (h *GemHandler) hasFreshFilteredIndex(name string) bool {
+	now := h.proxy.clock()
+	h.filteredMu.RLock()
+	entry, ok := h.filtered[name]
+	h.filteredMu.RUnlock()
+	return ok && now.Before(entry.expires)
+}
+
+func (h *GemHandler) activeFilteredIndexes() map[string]gem.FilteredIndex {
+	if !h.proxy.cooldownEnabled() {
+		return nil
+	}
+	now := h.proxy.clock()
+	h.filteredMu.Lock()
+	defer h.filteredMu.Unlock()
+	if len(h.filtered) == 0 {
+		return nil
+	}
+	out := make(map[string]gem.FilteredIndex, len(h.filtered))
+	for name, entry := range h.filtered {
+		if !h.proxy.cooldownApplies("gem", name) || !now.Before(entry.expires) {
+			delete(h.filtered, name)
+			continue
+		}
+		out[name] = entry.index
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func versionsRewriteDigest(res metadataResult, overrides map[string]gem.FilteredIndex) string {
+	names := make([]string, 0, len(overrides))
+	for name := range overrides {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	parts := make([]string, 0, len(names)*3)
+	for _, name := range names {
+		ov := overrides[name]
+		parts = append(parts, name, ov.SourceMD5, ov.MD5)
+	}
+	return variantDigest(res.digest, res.body, parts...)
+}
+
+// handleVersions serves RubyGems' /versions compact index, rewriting lines for
+// gems currently known to have cooldown-withheld versions through cachedRewrite.
+// When caching is off, no overrides apply, or /versions exceeds the metadata
+// buffer limit, it passes /versions through unchanged without fetching /info upstream.
+func (h *GemHandler) handleVersions(w http.ResponseWriter, r *http.Request) {
+	overrides := h.activeFilteredIndexes()
+	if !h.proxy.CacheMetadata || len(overrides) == 0 {
+		h.proxyCached(w, r)
+		return
+	}
+
+	upstreamURL := h.upstreamURL + "/versions"
+	res := h.proxy.lookupMetadata(r.Context(), "gem", "versions", upstreamURL, "*/*", "identity", nil)
+	if res.err != nil {
+		if errors.Is(res.err, ErrMetadataTooLarge) {
+			h.proxy.Logger.Warn("gem /versions exceeds buffer limit, streaming unmodified", "error", res.err)
+			h.proxy.proxyMetadataStream(w, r, upstreamURL, "identity", "*/*")
+			return
+		}
+		h.proxy.writeMetadataFetchError(w, res.err)
+		return
+	}
+
+	m, err := h.proxy.cachedRewrite(r.Context(), "gem", h.proxyURL, "versions", res.body, versionsRewriteDigest(res, overrides),
+		func([]byte) ([]byte, []string, error) {
+			body, err := h.proxy.decodedMetadataBody(res)
+			if err != nil {
+				return nil, nil, err
+			}
+			out, skipped := gem.RewriteVersions(body, overrides)
+			for _, gemName := range skipped {
+				h.proxy.Logger.Debug("gem /versions checksum mismatch, serving gem unmodified", "gem", gemName)
+			}
+			if len(skipped) == len(overrides) || bytes.Equal(out, body) {
+				return nil, nil, errVersionsUnchanged
+			}
+			return out, nil, nil
+		})
+	switch {
+	case errors.Is(err, ErrMetadataTooLarge):
+		h.proxy.Logger.Warn("gem /versions exceeds buffer limit, passing through unmodified", "error", err)
+		writeMetadataResult(w, r, res)
+		return
+	case errors.Is(err, errVersionsUnchanged):
+		writeMetadataResult(w, r, res)
+		return
+	case err != nil:
+		h.proxy.Logger.Error("failed to decode gem /versions", "error", err)
+		http.Error(w, "failed to read upstream response", http.StatusBadGateway)
+		return
+	}
+
+	m = m.identity()
+	contentType := res.contentType
+	if contentType == "" || contentType == contentTypeJSON {
+		contentType = "text/plain; charset=utf-8"
+	}
+	markStale(w, res.stale)
+	serveRewrittenMetadataAs(w, r, m, contentType)
 }
 
 // cooldownFiltered logs a version a compact index was served without and

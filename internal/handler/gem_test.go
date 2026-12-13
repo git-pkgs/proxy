@@ -1,16 +1,22 @@
 package handler
 
 import (
+	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/git-pkgs/cooldown"
+	"github.com/git-pkgs/proxy/internal/metadata/gem"
 )
 
 func TestGemParseFilename(t *testing.T) {
@@ -371,7 +377,7 @@ func TestGemParseVersions(t *testing.T) {
 	docs := timedDocuments{published: times}
 	h := &GemHandler{proxy: proxy}
 	index := []byte("1.0.0 deps\n2.0.0 deps\n2.0.0-java deps\n3.0.0 deps\n4.0.0 deps\n")
-	_, kept := h.filterIndex(index, "testgem", docs)
+	_, kept := h.computeFilteredIndex(index, "testgem", docs, true)
 	if !slices.Equal(kept, []string{"1.0.0", "3.0.0", "4.0.0"}) {
 		t.Errorf("kept versions = %v", kept)
 	}
@@ -403,5 +409,427 @@ func TestGemCooldownVersionsSizeLimit(t *testing.T) {
 
 	if w.Code != http.StatusBadGateway {
 		t.Errorf("status = %d, want %d", w.Code, http.StatusBadGateway)
+	}
+}
+
+type countLogHandler struct {
+	mu   sync.Mutex
+	msgs []string
+}
+
+func (c *countLogHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (c *countLogHandler) Handle(_ context.Context, r slog.Record) error {
+	c.mu.Lock()
+	c.msgs = append(c.msgs, r.Message)
+	c.mu.Unlock()
+	return nil
+}
+func (c *countLogHandler) WithAttrs([]slog.Attr) slog.Handler { return c }
+func (c *countLogHandler) WithGroup(string) slog.Handler      { return c }
+func (c *countLogHandler) count(msg string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := 0
+	for _, m := range c.msgs {
+		if m == msg {
+			n++
+		}
+	}
+	return n
+}
+
+func TestGemVersionsCooldownRewritesMD5(t *testing.T) {
+	now := time.Now()
+	infoFoo := []byte("---\n1.0.0 |checksum:a\n2.0.0 |checksum:b\n")
+	rawFooMD5 := gem.IndexMD5(infoFoo)
+	barMD5 := gem.IndexMD5([]byte("---\n1.0.0 |checksum:c\n"))
+	versionsFoo, _ := json.Marshal([]gemVersion{
+		{Number: "1.0.0", Platform: "ruby", CreatedAt: now.Add(-10 * 24 * time.Hour).Format(time.RFC3339)},
+		{Number: "2.0.0", Platform: "ruby", CreatedAt: now.Add(-2 * time.Hour).Format(time.RFC3339)},
+	})
+	rawVersions := []byte("created_at: 2026-01-01T00:00:00Z\n---\n" +
+		"foo 1.0.0,2.0.0,-2.0.0 " + rawFooMD5 + "\n" +
+		"bar 1.0.0 " + barMD5 + "\n")
+
+	var infoRequests atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/info/foo":
+			infoRequests.Add(1)
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			_, _ = w.Write(infoFoo)
+		case "/api/v1/versions/foo.json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(versionsFoo)
+		case "/versions":
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.Header().Set("ETag", `"upstream-versions"`)
+			_, _ = w.Write(rawVersions)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	proxy := testProxy()
+	proxy.CacheMetadata = true
+	proxy.Cooldown = &cooldown.Config{Default: "3d"}
+	h := NewGemHandlerWithUpstream(proxy, "http://proxy.test", upstream.URL)
+	router := h.Routes()
+
+	infoRec := httptest.NewRecorder()
+	router.ServeHTTP(infoRec, httptest.NewRequest(http.MethodGet, "/info/foo", nil))
+	if infoRec.Code != http.StatusOK {
+		t.Fatalf("/info/foo status = %d, want 200", infoRec.Code)
+	}
+	filteredFooMD5 := gem.IndexMD5(infoRec.Body.Bytes())
+	if filteredFooMD5 == rawFooMD5 {
+		t.Fatalf("expected filtered /info/foo MD5 to differ from raw")
+	}
+
+	callsBeforeVersions := infoRequests.Load()
+	verRec := httptest.NewRecorder()
+	router.ServeHTTP(verRec, httptest.NewRequest(http.MethodGet, "/versions", nil))
+	if verRec.Code != http.StatusOK {
+		t.Fatalf("/versions status = %d, want 200", verRec.Code)
+	}
+	if infoRequests.Load() != callsBeforeVersions {
+		t.Fatalf("/versions triggered upstream /info fetches: before=%d after=%d", callsBeforeVersions, infoRequests.Load())
+	}
+	wantVersions := "created_at: 2026-01-01T00:00:00Z\n---\n" +
+		"foo 1.0.0 " + filteredFooMD5 + "\n" +
+		"bar 1.0.0 " + barMD5 + "\n"
+	if got := verRec.Body.String(); got != wantVersions {
+		t.Fatalf("/versions body =\n%s\nwant:\n%s", got, wantVersions)
+	}
+
+	etag := verRec.Header().Get("ETag")
+	if etag == "" || etag == `"upstream-versions"` {
+		t.Fatalf("rewritten /versions ETag = %q, want rewritten validator", etag)
+	}
+	condReq := httptest.NewRequest(http.MethodGet, "/versions", nil)
+	condReq.Header.Set("If-None-Match", etag)
+	condRec := httptest.NewRecorder()
+	router.ServeHTTP(condRec, condReq)
+	if condRec.Code != http.StatusNotModified {
+		t.Fatalf("conditional /versions status = %d, want 304", condRec.Code)
+	}
+}
+
+func TestGemVersionsServedFromRewriteCache(t *testing.T) {
+	now := time.Now()
+	infoFoo := []byte("---\n1.0.0 |checksum:a\n2.0.0 |checksum:b\n")
+	infoBar := []byte("---\n1.0.0 |checksum:c\n2.0.0 |checksum:d\n")
+	rawBarMD5 := gem.IndexMD5(infoBar)
+	versionsJSON, _ := json.Marshal([]gemVersion{
+		{Number: "1.0.0", Platform: "ruby", CreatedAt: now.Add(-10 * 24 * time.Hour).Format(time.RFC3339)},
+		{Number: "2.0.0", Platform: "ruby", CreatedAt: now.Add(-time.Hour).Format(time.RFC3339)},
+	})
+	rawVersions := []byte("created_at: 2026-01-01T00:00:00Z\n---\n" +
+		"foo 1.0.0,2.0.0 driftedmd5\n" +
+		"bar 1.0.0,2.0.0 " + rawBarMD5 + "\n")
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/info/foo":
+			_, _ = w.Write(infoFoo)
+		case "/info/bar":
+			_, _ = w.Write(infoBar)
+		case "/api/v1/versions/foo.json", "/api/v1/versions/bar.json":
+			_, _ = w.Write(versionsJSON)
+		case "/versions":
+			_, _ = w.Write(rawVersions)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	logs := &countLogHandler{}
+	proxy := testProxy()
+	proxy.Logger = slog.New(logs)
+	proxy.CacheMetadata = true
+	proxy.Cooldown = &cooldown.Config{Default: "3d"}
+	proxy.rewrites = newRewriteCache(1 << 20)
+	h := NewGemHandlerWithUpstream(proxy, "http://proxy.test", upstream.URL)
+	router := h.Routes()
+
+	fooRec := httptest.NewRecorder()
+	router.ServeHTTP(fooRec, httptest.NewRequest(http.MethodGet, "/info/foo", nil))
+	barRec := httptest.NewRecorder()
+	router.ServeHTTP(barRec, httptest.NewRequest(http.MethodGet, "/info/bar", nil))
+	filteredBarMD5 := gem.IndexMD5(barRec.Body.Bytes())
+	wantVersions := "created_at: 2026-01-01T00:00:00Z\n---\n" +
+		"foo 1.0.0,2.0.0 driftedmd5\n" +
+		"bar 1.0.0 " + filteredBarMD5 + "\n"
+
+	first := httptest.NewRecorder()
+	router.ServeHTTP(first, httptest.NewRequest(http.MethodGet, "/versions", nil))
+	if first.Code != http.StatusOK || first.Body.String() != wantVersions {
+		t.Fatalf("first /versions = (%d, %s), want 200", first.Code, first.Body.String())
+	}
+
+	const mismatchMsg = "gem /versions checksum mismatch, serving gem unmodified"
+	if got := logs.count(mismatchMsg); got != 1 {
+		t.Fatalf("mismatch logs after 1st request = %d, want 1", got)
+	}
+
+	second := httptest.NewRecorder()
+	router.ServeHTTP(second, httptest.NewRequest(http.MethodGet, "/versions", nil))
+	if second.Code != http.StatusOK || second.Body.String() != wantVersions {
+		t.Fatalf("second /versions = (%d, %s), want 200", second.Code, second.Body.String())
+	}
+	if second.Header().Get("ETag") != first.Header().Get("ETag") {
+		t.Fatalf("ETag mismatch: %q vs %q", second.Header().Get("ETag"), first.Header().Get("ETag"))
+	}
+	if got := logs.count(mismatchMsg); got != 1 {
+		t.Fatalf("mismatch logs after 2nd cached request = %d, want 1 (should serve from rewrite cache)", got)
+	}
+}
+
+func TestGemVersionsPassthroughWhenUncachedOrTooLarge(t *testing.T) {
+	infoFoo := []byte("---\n1.0.0 |checksum:a\n2.0.0 |checksum:b\n")
+	rawFooMD5 := gem.IndexMD5(infoFoo)
+	versionsFoo, _ := json.Marshal([]gemVersion{
+		{Number: "1.0.0", Platform: "ruby", CreatedAt: time.Now().Add(-10 * 24 * time.Hour).Format(time.RFC3339)},
+		{Number: "2.0.0", Platform: "ruby", CreatedAt: time.Now().Add(-time.Hour).Format(time.RFC3339)},
+	})
+	rawVersions := []byte("created_at: 2026-01-01T00:00:00Z\n---\n" +
+		"foo 1.0.0,2.0.0 " + rawFooMD5 + "\n" +
+		"padding 1.0.0 " + strings.Repeat("a", 512) + "\n")
+
+	var gzipCompressed bytes.Buffer
+	zw := gzip.NewWriter(&gzipCompressed)
+	_, _ = zw.Write(rawVersions)
+	_ = zw.Close()
+
+	var serveGzip atomic.Bool
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/info/foo":
+			_, _ = w.Write(infoFoo)
+		case "/api/v1/versions/foo.json":
+			_, _ = w.Write(versionsFoo)
+		case "/versions":
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			if serveGzip.Load() {
+				w.Header().Set("Content-Encoding", "gzip")
+				_, _ = w.Write(gzipCompressed.Bytes())
+				return
+			}
+			_, _ = w.Write(rawVersions)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	t.Run("CacheMetadata disabled", func(t *testing.T) {
+		proxy := testProxy()
+		proxy.CacheMetadata = false
+		proxy.Cooldown = &cooldown.Config{Default: "3d"}
+		h := NewGemHandlerWithUpstream(proxy, "http://proxy.test", upstream.URL)
+		h.setFilteredIndex("foo", filteredGemEntry{
+			index: gem.FilteredIndex{
+				SourceMD5: rawFooMD5,
+				MD5:       "filtered",
+				Withheld:  map[string]struct{}{"2.0.0": {}},
+			},
+			expires: time.Now().Add(time.Hour),
+		})
+		rec := httptest.NewRecorder()
+		h.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/versions", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		if !bytes.Equal(rec.Body.Bytes(), rawVersions) {
+			t.Fatalf("expected raw passthrough when CacheMetadata is false")
+		}
+	})
+
+	t.Run("identity exceeds MetadataMaxSize", func(t *testing.T) {
+		serveGzip.Store(false)
+		proxy := testProxy()
+		proxy.CacheMetadata = true
+		proxy.MetadataMaxSize = 128
+		proxy.Cooldown = &cooldown.Config{Default: "3d"}
+		h := NewGemHandlerWithUpstream(proxy, "http://proxy.test", upstream.URL)
+		h.setFilteredIndex("foo", filteredGemEntry{
+			index: gem.FilteredIndex{
+				SourceMD5: rawFooMD5,
+				MD5:       "filtered",
+				Withheld:  map[string]struct{}{"2.0.0": {}},
+			},
+			expires: time.Now().Add(time.Hour),
+		})
+		rec := httptest.NewRecorder()
+		h.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/versions", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		if !bytes.Equal(rec.Body.Bytes(), rawVersions) {
+			t.Fatalf("expected raw streamed passthrough on ErrMetadataTooLarge")
+		}
+	})
+
+	t.Run("gzip decoded exceeds MetadataMaxSize", func(t *testing.T) {
+		serveGzip.Store(true)
+		proxy := testProxy()
+		proxy.CacheMetadata = true
+		proxy.MetadataMaxSize = int64(gzipCompressed.Len() + 10)
+		proxy.Cooldown = &cooldown.Config{Default: "3d"}
+		h := NewGemHandlerWithUpstream(proxy, "http://proxy.test", upstream.URL)
+		h.setFilteredIndex("foo", filteredGemEntry{
+			index: gem.FilteredIndex{
+				SourceMD5: rawFooMD5,
+				MD5:       "filtered",
+				Withheld:  map[string]struct{}{"2.0.0": {}},
+			},
+			expires: time.Now().Add(time.Hour),
+		})
+		rec := httptest.NewRecorder()
+		h.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/versions", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		if !bytes.Equal(rec.Body.Bytes(), gzipCompressed.Bytes()) {
+			t.Fatalf("expected original gzip passthrough when decompressed body exceeds limit")
+		}
+	})
+}
+
+func TestGemVersionsRewritesAfterCachedRewriteHit(t *testing.T) {
+	baseNow := time.Now()
+	now := baseNow
+	infoFoo := []byte("---\n1.0.0 |checksum:a\n2.0.0 |checksum:b\n")
+	rawFooMD5 := gem.IndexMD5(infoFoo)
+	versionsFoo, _ := json.Marshal([]gemVersion{
+		{Number: "1.0.0", Platform: "ruby", CreatedAt: baseNow.Add(-10 * 24 * time.Hour).Format(time.RFC3339)},
+		{Number: "2.0.0", Platform: "ruby", CreatedAt: baseNow.Add(-time.Hour).Format(time.RFC3339)},
+	})
+	rawVersions := []byte("created_at: 2026-01-01T00:00:00Z\n---\nfoo 1.0.0,2.0.0 " + rawFooMD5 + "\n")
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/info/foo":
+			_, _ = w.Write(infoFoo)
+		case "/api/v1/versions/foo.json":
+			_, _ = w.Write(versionsFoo)
+		case "/versions":
+			_, _ = w.Write(rawVersions)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	proxy := testProxy()
+	proxy.CacheMetadata = true
+	proxy.now = func() time.Time { return now }
+	proxy.Cooldown = &cooldown.Config{Default: "3d"}
+	proxy.rewrites = newRewriteCache(1 << 20)
+	h := NewGemHandlerWithUpstream(proxy, "http://proxy.test", upstream.URL)
+	router := h.Routes()
+
+	first := httptest.NewRecorder()
+	router.ServeHTTP(first, httptest.NewRequest(http.MethodGet, "/info/foo", nil))
+	if first.Code != http.StatusOK {
+		t.Fatalf("first /info/foo = %d, want 200", first.Code)
+	}
+	filteredFooMD5 := gem.IndexMD5(first.Body.Bytes())
+
+	// Clear in-memory map while rewrite cache still has /info/foo.
+	h.clearFilteredIndex("foo")
+
+	second := httptest.NewRecorder()
+	router.ServeHTTP(second, httptest.NewRequest(http.MethodGet, "/info/foo", nil))
+	if second.Code != http.StatusOK {
+		t.Fatalf("second /info/foo = %d, want 200", second.Code)
+	}
+
+	verRec := httptest.NewRecorder()
+	router.ServeHTTP(verRec, httptest.NewRequest(http.MethodGet, "/versions", nil))
+	wantRewritten := "created_at: 2026-01-01T00:00:00Z\n---\nfoo 1.0.0 " + filteredFooMD5 + "\n"
+	if got := verRec.Body.String(); got != wantRewritten {
+		t.Fatalf("after cache hit /versions =\n%s\nwant:\n%s", got, wantRewritten)
+	}
+
+	// Advancing past expiry lazily drops the override on /versions without upstream refreshes.
+	now = baseNow.Add(4 * 24 * time.Hour)
+	expiredRec := httptest.NewRecorder()
+	router.ServeHTTP(expiredRec, httptest.NewRequest(http.MethodGet, "/versions", nil))
+	if !bytes.Equal(expiredRec.Body.Bytes(), rawVersions) {
+		t.Fatalf("after expiry /versions =\n%s\nwant raw:\n%s", expiredRec.Body.String(), rawVersions)
+	}
+}
+
+func TestGemVersionsSkipsOnlyMismatchedGemOnChecksumDrift(t *testing.T) {
+	now := time.Now()
+	infoFoo := []byte("---\n1.0.0 |checksum:a\n2.0.0 |checksum:b\n")
+	infoBar := []byte("---\n1.0.0 |checksum:c\n2.0.0 |checksum:d\n")
+	rawBarMD5 := gem.IndexMD5(infoBar)
+	versionsJSON, _ := json.Marshal([]gemVersion{
+		{Number: "1.0.0", Platform: "ruby", CreatedAt: now.Add(-10 * 24 * time.Hour).Format(time.RFC3339)},
+		{Number: "2.0.0", Platform: "ruby", CreatedAt: now.Add(-time.Hour).Format(time.RFC3339)},
+	})
+	rawVersions := []byte("created_at: 2026-01-01T00:00:00Z\n---\n" +
+		"foo 1.0.0,2.0.0 driftedmd5\n" +
+		"bar 1.0.0,2.0.0 " + rawBarMD5 + "\n")
+
+	var infoHitsDuringVersions atomic.Int32
+	var inVersions atomic.Bool
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/info/foo":
+			if inVersions.Load() {
+				infoHitsDuringVersions.Add(1)
+			}
+			_, _ = w.Write(infoFoo)
+		case "/info/bar":
+			if inVersions.Load() {
+				infoHitsDuringVersions.Add(1)
+			}
+			_, _ = w.Write(infoBar)
+		case "/api/v1/versions/foo.json", "/api/v1/versions/bar.json":
+			_, _ = w.Write(versionsJSON)
+		case "/versions":
+			_, _ = w.Write(rawVersions)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	proxy := testProxy()
+	proxy.CacheMetadata = true
+	proxy.Cooldown = &cooldown.Config{Default: "3d"}
+	h := NewGemHandlerWithUpstream(proxy, "http://proxy.test", upstream.URL)
+	router := h.Routes()
+
+	fooRec := httptest.NewRecorder()
+	router.ServeHTTP(fooRec, httptest.NewRequest(http.MethodGet, "/info/foo", nil))
+	barRec := httptest.NewRecorder()
+	router.ServeHTTP(barRec, httptest.NewRequest(http.MethodGet, "/info/bar", nil))
+	if fooRec.Code != http.StatusOK || barRec.Code != http.StatusOK {
+		t.Fatalf("unexpected /info status: foo=%d bar=%d", fooRec.Code, barRec.Code)
+	}
+	filteredBarMD5 := gem.IndexMD5(barRec.Body.Bytes())
+
+	inVersions.Store(true)
+	verRec := httptest.NewRecorder()
+	router.ServeHTTP(verRec, httptest.NewRequest(http.MethodGet, "/versions", nil))
+	inVersions.Store(false)
+
+	if verRec.Code != http.StatusOK {
+		t.Fatalf("/versions status = %d, want 200", verRec.Code)
+	}
+	if infoHitsDuringVersions.Load() != 0 {
+		t.Fatalf("/versions fetched /info %d times, want 0", infoHitsDuringVersions.Load())
+	}
+	want := "created_at: 2026-01-01T00:00:00Z\n---\n" +
+		"foo 1.0.0,2.0.0 driftedmd5\n" +
+		"bar 1.0.0 " + filteredBarMD5 + "\n"
+	if got := verRec.Body.String(); got != want {
+		t.Fatalf("/versions =\n%s\nwant:\n%s", got, want)
 	}
 }
