@@ -92,11 +92,14 @@ func listenControl(path string) (net.Listener, error) {
 }
 
 type configControl struct {
-	mu     sync.Mutex
-	opts   *serveOptions
-	active config.Config
-	srv    *server.Server
-	logger *slog.Logger
+	mu      sync.Mutex
+	opts    *serveOptions
+	active  config.Config
+	srv     *server.Server
+	logger  *slog.Logger
+	started time.Time
+	quit    chan net.Conn
+	stopped chan struct{}
 }
 
 func (c *configControl) serve(ln net.Listener) {
@@ -113,19 +116,34 @@ func (c *configControl) serve(ln net.Listener) {
 }
 
 func (c *configControl) handle(conn net.Conn) {
-	defer func() { _ = conn.Close() }()
 	const maxRequest = 128
 	if err := conn.SetDeadline(time.Now().Add(controlTimeout)); err != nil {
+		_ = conn.Close()
 		return
 	}
 	var action string
 	if err := json.NewDecoder(io.LimitReader(conn, maxRequest)).Decode(&action); err != nil {
+		_ = conn.Close()
 		return
 	}
-	if action != "diff" && action != "reload" {
+	if action == "quit" && c.srv.Ready() {
+		select {
+		case c.quit <- conn:
+			return
+		case <-c.stopped:
+			_ = conn.Close()
+			return
+		}
+	}
+	if action == "sighup" {
+		_ = conn.Close()
 		return
 	}
-	reply := c.run(action)
+	c.reply(conn, c.run(action))
+}
+
+func (c *configControl) reply(conn net.Conn, reply controlReply) {
+	defer func() { _ = conn.Close() }()
 	if err := json.NewEncoder(conn).Encode(reply); err != nil {
 		c.logger.Warn("sending control reply", "error", err)
 	}
@@ -134,6 +152,32 @@ func (c *configControl) handle(conn net.Conn) {
 func (c *configControl) run(action string) controlReply {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	select {
+	case <-c.stopped:
+		return controlReply{Error: "proxy shutting down"}
+	default:
+	}
+	if !c.srv.Ready() {
+		return controlReply{Error: "proxy still starting"}
+	}
+	switch action {
+	case "status":
+		return controlReply{Message: fmt.Sprintf("Running (PID %d)\nListen: %s\nUptime: %s\nDenylist entries: %d\nCooldown exemptions: %d\n",
+			os.Getpid(), c.active.Listen, time.Since(c.started).Truncate(time.Second),
+			len(c.active.Denylist.Packages), len(c.active.Cooldown.Exempt))}
+	case "reopen":
+		if err := c.srv.ReopenAccessLog(); err != nil {
+			return controlReply{Error: err.Error()}
+		}
+		return controlReply{Message: "Reopened access log.\n"}
+	case "diff", "reload", "sighup":
+		return c.reload(action)
+	default:
+		return controlReply{Error: "unknown control command"}
+	}
+}
+
+func (c *configControl) reload(action string) controlReply {
 	next, err := loadServeConfig(c.opts, action != "sighup")
 	if action == "diff" && err != nil {
 		return controlReply{Error: err.Error()}

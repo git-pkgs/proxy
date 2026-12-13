@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -87,5 +88,30 @@ func TestURLWithoutSecrets(t *testing.T) {
 	want := "https://registry.example/package.tgz"
 	if got != want {
 		t.Errorf("URLWithoutSecrets = %q, want %q", got, want)
+	}
+}
+
+func TestFailedReopenKeepsWriting(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := os.Mkdir("logs", 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join("logs", "access.log")
+	logger, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = logger.Close() }()
+	t.Chdir(t.TempDir())
+	if err := logger.Reopen(); err == nil {
+		t.Fatal("opened a log in a missing directory")
+	}
+	if err := logger.Write(Entry{Path: "/still-logging"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, path))
+	if err != nil || !strings.Contains(string(data), "/still-logging") {
+		t.Fatal("lost access log entry")
 	}
 }

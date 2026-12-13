@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -163,7 +164,10 @@ func runServe(opts *serveOptions, build Build) error {
 		return fmt.Errorf("failed to create server: %w", err)
 	}
 
-	control := &configControl{opts: opts, active: *cfg, srv: srv, logger: logger}
+	control := &configControl{
+		opts: opts, active: *cfg, srv: srv, logger: logger,
+		started: time.Now(), quit: make(chan net.Conn), stopped: make(chan struct{}),
+	}
 	if listener != nil {
 		go control.serve(listener)
 	}
@@ -179,28 +183,40 @@ func runServe(opts *serveOptions, build Build) error {
 			case <-ctx.Done():
 				return
 			case <-hupCh:
-				logger.Info("received SIGHUP, reloading denylist", "config", opts.configPath)
+				logger.Info("received SIGHUP, reloading configuration", "config", opts.configPath)
 				control.run("sighup")
 			}
 		}
 	}()
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.Start() }()
+	var quit net.Conn
 	select {
 	case <-ctx.Done():
 		logger.Info("received shutdown signal")
-		if listener != nil {
-			_ = listener.Close()
-		}
-		if err := srv.Shutdown(context.Background()); err != nil {
-			logger.Error("shutdown error", "error", err)
-		}
+	case quit = <-control.quit:
+		logger.Info("received quit command")
 	case err := <-errCh:
 		if err != nil {
 			return fmt.Errorf("server error: %w", err)
 		}
+		return nil
 	}
-	return nil
+	close(control.stopped)
+	if listener != nil {
+		_ = listener.Close()
+	}
+	control.mu.Lock()
+	defer control.mu.Unlock()
+	err = srv.Shutdown(context.Background())
+	if quit != nil {
+		reply := controlReply{Message: "Proxy shut down.\n"}
+		if err != nil {
+			reply = controlReply{Error: err.Error()}
+		}
+		control.reply(quit, reply)
+	}
+	return err
 }
 
 // loadServeConfig loads serve's configuration: the file, then environment
