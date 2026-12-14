@@ -1620,7 +1620,52 @@ In pub.dev package metadata, when `latest` is in cooldown it names the newest st
 
 Conda cooldown covers `repodata.json`, `current_repodata.json`, `repodata_from_packages.json` and sharded repodata (CEP 16). Other forms of the repodata, such as `repodata.json.zst`, `repodata.json.bz2` and `repodata.jlap` patches, would list versions still in cooldown, so with cooldown on they are answered 404 and conda and mamba fall back to `repodata.json`. With `cache_metadata`, `repodata.json` is read through the metadata cache as it is without cooldown: within `metadata_ttl` the stored copy is filtered as it is read from storage, after it the upstream is asked with its ETag, and while the upstream is down the stale copy is filtered. Once a document has been filtered, the proxy remembers the ETag of the result until the first entry it left out leaves cooldown, so a client revalidating with `If-None-Match` gets `304 Not Modified` without the document being filtered or sent again. The first response for each document has no ETag, as it is sent while it is filtered. Without `cache_metadata`, `repodata.json` is fetched and filtered on every request. Clients cache shards by the hash in the shard index, so with cooldown on the proxy serves a rewritten index whose shard hashes change every hour and filters each shard as it is fetched. Versions leaving cooldown show up within the hour, and clients fetch the shards they need again once an hour. If a channel's shard index points packages or shards somewhere the proxy doesn't route, the proxy answers 404 for it and clients fall back to `repodata.json`.
 
-Hex cooldown requires `HEX_UNSAFE_REGISTRY=1` because filtering releases re-encodes the protobuf payload without the original signature. The proxy preserves the package name and repository fields, so origin verification can stay enabled. `HEX_NO_VERIFY_REPO_ORIGIN` controls origin verification and does not disable signature verification. Without a cooldown, leave signature verification enabled too.
+Hex cooldown requires `HEX_UNSAFE_REGISTRY=1` because filtering releases re-encodes the protobuf payload without the original signature, unless the proxy [signs the registry itself](#hex-registry-signing). The proxy preserves the package name and repository fields, so origin verification can stay enabled. `HEX_NO_VERIFY_REPO_ORIGIN` controls origin verification and does not disable signature verification. Without a cooldown, leave signature verification enabled too. Hex registry files go out without a `Content-Encoding`, as repo.hex.pm serves them: Hex v2.8.0 and later decode a body labelled gzip-encoded and then find no gzip data in the file, which they report as `untrusted_signature`, also with `HEX_UNSAFE_REGISTRY=1`.
+
+## Hex registry signing
+
+Hex verifies registry files with a chain of keys ([registry signing keys](https://github.com/hexpm/specifications/blob/main/registry-signing-keys.md), Hex v2.8.0 and hex_core v0.22.0): root keys configured in the client sign the intermediate key list (`keys/intermediate`), its intermediate keys sign the signing key list (`keys/signing`), and the signing keys it lists sign `names`, `versions` and `packages/NAME`. Freshness keys, also in the signing key list, sign the `x-hex-freshness` header that shows a response is current. Upstream signatures can't cover a file the proxy filtered, so with `hex.signing` the proxy becomes a repository with root keys of its own:
+
+```yaml
+hex:
+  signing:
+    root_keys:
+      - private_key_file: /secrets/hex-root.pem
+```
+
+Clients are configured with the root public key and keep signature verification on:
+
+```bash
+openssl ec -in hex-root.pem -pubout -out hex-root.pub.pem
+mix hex.repo set hexpm --url https://proxy.example.com/hex --root-key hex-root.pub.pem
+```
+
+Keys are ECDSA P-256 or P-384 private keys in PEM, SEC 1 or PKCS #8 (`openssl ecparam -name prime256v1 -genkey -noout -out hex-root.pem`). With signing on, the proxy:
+
+- verifies every `names`, `versions` and `packages/NAME` file it reads from `upstream.hex` with the upstream's key lists, which it checks against the upstream's root keys: the hex.pm root keys, with a threshold of two, unless `upstream_root_keys` and `upstream_root_threshold` name others. It checks the key lists again every hour, and when a file doesn't verify, as clients do after a signing key was added, at most once a minute. A file that doesn't verify, or key lists that don't, are answered with 502.
+- signs every one of those files with its own signing keys, filtered by cooldown or not, and serves its own `keys/intermediate` and `keys/signing`. Signatures are deterministic (RFC 6979), so replicas with the same keys serve the same bytes and ETags.
+- adds its own `x-hex-freshness` header to every `200` and `304` for those files, expiring 23 to 24 hours later.
+- leaves the releases in cooldown out of `versions`, and the packages whose every release is in cooldown out of `names` and `versions`. Only a package updated within the longest cooldown can have one, so the proxy reads the Hex API's package listing sorted by `updated_at` (`upstream.hex_api`) down to the first package updated before that, at most 100 pages of 100. On hex.pm, where about 145 packages are updated a day, that covers a longest cooldown of about 69 days; with a longer one, `names` and `versions` fail with 502. The listing is read fresh, as a cached page older than `versions` could miss its newest releases, and its first page is read again at the end, since a package updated during the read moves there. One read serves `names` and `versions` for a minute, but only files the proxy first saw before it started. The filtered file is kept in the rewrite cache until a release it leaves out comes out of cooldown, or `versions` changes upstream.
+
+Tarballs keep their upstream bytes and checksums. The `retired` and `with_advisories` indexes in `versions` are moved to the versions that are kept.
+
+| Key | Signs | Default |
+|---|---|---|
+| `root_keys` | The intermediate key list | Required |
+| `intermediate_keys` | The signing key list | The root keys |
+| `signing_keys` | The registry files | The intermediate keys |
+| `freshness_keys` | The `x-hex-freshness` header | The signing keys |
+
+Each key has `private_key_file`, and a `status` of `active` (the default), `retiring` (root keys only, with an optional `retires_at` in RFC 3339 that clients show in their warning; the proxy signs with the key until its status changes) or `revoked`. A revoked key needs only `public_key_file`, and stays in its list so that clients stop trusting it. A revoked intermediate key also needs `revoked_at`, when it was revoked (RFC 3339). Each tier has at most 16 usable keys. Every usable key of a tier signs. `disable_freshness: true` leaves the freshness keys out of the signing key list, which turns the freshness check off in clients.
+
+The intermediate key list is signed again every 180 days and is valid for 365, the signing key list every 7 days and valid for 30, both at fixed times, so replicas agree. A list's version comes from that period and from `generation` (0 to 65535). Clients reject two lists with the same version and different contents, so **raise `generation` with every change of keys or statuses**, on all replicas at once. To replace a signing key without clients noticing:
+
+1. Add the new key next to the old one and raise `generation`. Files are now signed by both.
+2. Once no client can hold a file signed by the old key only (clients revalidate within a day), mark the old key `revoked` and raise `generation` again.
+
+Freshness and intermediate keys are replaced the same way. An intermediate key marked `revoked` also sets the lowest signing key list version clients accept: that of the signing key list published at its `revoked_at`, so set it to when the key was revoked, not to a later date. Replacing a root key needs every client to get the new one with `mix hex.repo set hexpm --root-key`: add it next to the old one, then mark the old one `retiring` and, once clients have the new key, `revoked` with `revoked_at` set to when you revoked it. Without `intermediate_keys`, the root keys are the intermediate keys too, so a revoked root key needs `revoked_at` like a revoked intermediate key. Clients store key lists and check new ones against them, so don't lower `generation` or replace keys without raising it.
+
+The proxy keeps the upstream key lists it last verified in memory only: after a restart it checks the upstream's lists as a client without stored lists does. It verifies upstream signatures but not the upstream `x-hex-freshness` header; its own header states only that the proxy served the file. Organization repositories (`hexpm:ORG`) and dependency policies aren't served.
 
 ## Version denylist
 
@@ -1945,7 +1990,7 @@ The route only exists when scanning is actually configured: it's not mounted at 
 
 By default the proxy fetches metadata fresh from upstream on every request. Enable `cache_metadata` to store metadata responses in the database and storage backend for offline fallback. When upstream is unreachable, the proxy serves the last cached copy. ETag-based revalidation avoids re-downloading unchanged metadata.
 
-Hex's `/names`, `/versions`, signing key lists and package records served without cooldown are relayed directly, including conditional requests and signed freshness headers. They require upstream access even with `cache_metadata` enabled. Hex package records used for cooldown filtering still use the metadata cache and require clients to disable signature verification; tarballs remain cached.
+Hex's `/names`, `/versions`, signing key lists and package records served without cooldown are relayed directly, including conditional requests and signed freshness headers. They require upstream access even with `cache_metadata` enabled. Hex package records used for cooldown filtering still use the metadata cache and require clients to disable signature verification; tarballs remain cached. With [Hex registry signing](#hex-registry-signing), `/names`, `/versions` and every package record go through the metadata cache, and the key lists are the proxy's own.
 
 OCI manifests and tag lists are always cached because cached image blobs cannot be pulled without their manifests and offline clients may need tag resolution. Digest-addressed manifests are immutable and served directly from cache. Tag-addressed manifests and tag lists follow `metadata_ttl`, revalidate when stale, and fall back to the last cached response when the registry is unavailable.
 
