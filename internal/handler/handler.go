@@ -332,6 +332,10 @@ type Proxy struct {
 	// documents for the download cooldown check; see publishIndex.
 	publishIndexes publishIndexCache
 
+	// timedPublish reuses parsed publish times maps across warm RubyGems and
+	// Hex metadata requests when upstream and document bytes match.
+	timedPublish timedPublishCache
+
 	// now is the clock rewritten metadata is dated by, and started the time
 	// the process started; see metadataDate.
 	now     func() time.Time
