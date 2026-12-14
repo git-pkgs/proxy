@@ -15,8 +15,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -24,6 +26,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -82,6 +85,11 @@ type Blob struct {
 	// fileRoot is the directory backing a file:// bucket, empty for cloud
 	// backends. Used only to clear sidecars an earlier version wrote.
 	fileRoot string
+
+	// dirs keeps Delete from removing empty directories while Store is
+	// creating its object's directories and temporary file in them. Store
+	// holds it shared, Delete exclusively, and only on a file:// bucket.
+	dirs sync.RWMutex
 }
 
 // Option configures OpenBucket.
@@ -319,8 +327,15 @@ func (b *Blob) clearLegacySidecar(key string) {
 	}
 }
 
-func (b *Blob) Store(ctx context.Context, path string, r io.Reader) (int64, string, error) {
+func (b *Blob) Store(ctx context.Context, path string, r io.Reader) (size int64, hash string, err error) {
 	b.clearLegacySidecar(path)
+	defer func() {
+		// fileblob removes its temporary file, but not the directories it
+		// created for it.
+		if err != nil {
+			b.removeEmptyDirs(path)
+		}
+	}()
 
 	// Compute hash while writing
 	h := sha256.New()
@@ -335,7 +350,7 @@ func (b *Blob) Store(ctx context.Context, path string, r io.Reader) (int64, stri
 		BufferSize:     uploadBufferSize,
 		MaxConcurrency: uploadConcurrency,
 	}
-	w, err := b.bucket.NewWriter(writeCtx, path, opts)
+	w, err := b.newWriter(writeCtx, path, opts)
 	if err != nil {
 		return 0, "", fmt.Errorf("creating writer: %w", err)
 	}
@@ -344,7 +359,7 @@ func (b *Blob) Store(ctx context.Context, path string, r io.Reader) (int64, stri
 	// call, however small the object, so the copy uses a pooled buffer.
 	buffer := storeCopyBuffers.Get().(*[]byte)
 	defer storeCopyBuffers.Put(buffer)
-	size, err := io.CopyBuffer(struct{ io.Writer }{w}, tee, *buffer)
+	size, err = io.CopyBuffer(struct{ io.Writer }{w}, tee, *buffer)
 	if err != nil {
 		abort()
 		_ = w.Close()
@@ -355,8 +370,44 @@ func (b *Blob) Store(ctx context.Context, path string, r io.Reader) (int64, stri
 		return 0, "", fmt.Errorf("closing writer: %w", err)
 	}
 
-	hash := hex.EncodeToString(h.Sum(nil))
-	return size, hash, nil
+	return size, hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// newWriterAttempts bounds how often newWriter retries a writer whose
+// directory another process's Delete removed.
+const newWriterAttempts = 3
+
+// newWriterBackoff is the wait before the first retry, growing linearly.
+const newWriterBackoff = 10 * time.Millisecond
+
+// newWriter opens a writer for path. On a file:// bucket it opens the file
+// eagerly, so that a directory that vanished fails the open before any of
+// the reader is consumed, and retries that for a Delete by another process.
+func (b *Blob) newWriter(ctx context.Context, path string, opts *blob.WriterOptions) (*blob.Writer, error) {
+	if b.fileRoot == "" {
+		return b.bucket.NewWriter(ctx, path, opts)
+	}
+	eager := *opts
+	eager.DisableContentTypeDetection = true
+	for attempt := 1; ; attempt++ {
+		b.dirs.RLock()
+		w, err := b.bucket.NewWriter(ctx, path, &eager)
+		b.dirs.RUnlock()
+		if err == nil || attempt == newWriterAttempts || !dirVanished(err) {
+			return w, err
+		}
+		time.Sleep(time.Duration(attempt) * newWriterBackoff)
+	}
+}
+
+// dirVanished reports whether an error is how the OS reports a directory on
+// the path removed meanwhile: ENOENT on Linux, EINVAL on Darwin and
+// ERROR_ACCESS_DENIED on Windows.
+func dirVanished(err error) bool {
+	if runtime.GOOS == osWindows && errors.Is(err, fs.ErrPermission) {
+		return true
+	}
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.EINVAL)
 }
 
 func (b *Blob) Open(ctx context.Context, path string) (io.ReadCloser, error) {
@@ -395,20 +446,44 @@ func (b *Blob) Exists(ctx context.Context, path string) (bool, error) {
 }
 
 // Delete removes the object at path. On a file:// bucket it also removes the
-// object's fetch directory once empty, since fileblob leaves directories
-// behind. Any other directory, such as a version directory another fetch may
-// be creating its own directory in, is left alone.
+// directories above the object that it leaves empty, up to the bucket root,
+// since fileblob leaves directories behind.
 func (b *Blob) Delete(ctx context.Context, path string) error {
 	err := b.bucket.Delete(ctx, path)
 	if err != nil && !isNotExist(err) {
 		return fmt.Errorf("deleting object: %w", err)
 	}
-	if p := b.localPath(path); p != "" {
-		if dir := filepath.Dir(p); dir != b.fileRoot && storage.IsFetchDir(filepath.Base(dir)) {
-			_ = os.Remove(dir) // fails, harmlessly, while the directory holds anything
-		}
-	}
+	b.removeEmptyDirs(path)
 	return nil
+}
+
+// removeEmptyDirs removes the empty directories above path on a file://
+// bucket.
+func (b *Blob) removeEmptyDirs(path string) {
+	if p := b.localPath(path); p != "" {
+		b.dirs.Lock()
+		b.removeEmptyParents(filepath.Dir(p))
+		b.dirs.Unlock()
+	}
+}
+
+// removeEmptyParents removes dir and then each directory above it while
+// they are empty, stopping below fileRoot. Rmdir fails, harmlessly, on a
+// directory that holds anything and on anything not a directory, such as an
+// object a failed Store named as its parent, which ends the walk.
+func (b *Blob) removeEmptyParents(dir string) {
+	// A bucket at a filesystem root, such as file:///, has a fileRoot that
+	// already ends in a separator.
+	below := b.fileRoot
+	if !strings.HasSuffix(below, string(filepath.Separator)) {
+		below += string(filepath.Separator)
+	}
+	for dir != b.fileRoot && strings.HasPrefix(dir, below) {
+		if syscall.Rmdir(dir) != nil {
+			return
+		}
+		dir = filepath.Dir(dir)
+	}
 }
 
 func (b *Blob) SignedURL(ctx context.Context, path string, expiry time.Duration) (string, error) {

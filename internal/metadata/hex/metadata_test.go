@@ -253,16 +253,6 @@ func TestPayload(t *testing.T) {
 	}
 }
 
-func TestFilterSignedDropsReleasesAndSignature(t *testing.T) {
-	out, err := FilterSigned(signed(pkg("1.0.0", "2.0.0"), []byte("sig")), map[string]bool{"2.0.0": true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, want := gunzip(t, out), signed(pkg("1.0.0"), nil); !bytes.Equal(got, want) {
-		t.Errorf("FilterSigned = %x, want %x", got, want)
-	}
-}
-
 // windowPolicy holds a version back until window has passed since it was
 // published, as judged at the evaluation time it is given.
 type windowPolicy struct {
@@ -409,15 +399,6 @@ func TestFilterPackageRejectsMalformedInput(t *testing.T) {
 	}
 }
 
-func TestFilterSignedRejectsMalformedInput(t *testing.T) {
-	if _, err := FilterSigned([]byte{0x80}, nil); err == nil {
-		t.Error("FilterSigned accepted a malformed Signed message")
-	}
-	if _, err := FilterSigned(signed(truncatedFixed32(), nil), nil); err == nil {
-		t.Error("FilterSigned accepted a malformed payload")
-	}
-}
-
 func TestUnsignedPackage(t *testing.T) {
 	payload := pkg("1.0.0")
 	out, err := UnsignedPackage(payload)
@@ -468,5 +449,26 @@ func TestTarballIdentity(t *testing.T) {
 		if name != want[0] || version != want[1] {
 			t.Errorf("TarballIdentity(%q) = (%q, %q), want (%q, %q)", filename, name, version, want[0], want[1])
 		}
+	}
+}
+
+// An exempt release is kept, so with nothing else held back upstream's
+// signed bytes are served as they are.
+func TestFilterPackageKeepsExemptReleases(t *testing.T) {
+	out, kept, err := FilterPackage("phoenix", signed(pkg("1.0.0", "2.0.0", "3.0.0"), []byte("sig")), Options{
+		Cooldown:    &windowPolicy{window: 72 * time.Hour},
+		EvaluatedAt: now,
+		Published:   published(),
+		Exempt:      func(name, version string) bool { return name == "phoenix" && version == "2.0.0" },
+		OnWithheld:  func(_, version string, _ time.Time) { t.Errorf("withheld %s", version) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != nil {
+		t.Errorf("FilterPackage = %x, want no output", out)
+	}
+	if want := []string{"1.0.0", "2.0.0", "3.0.0"}; !slices.Equal(kept, want) {
+		t.Errorf("kept = %q, want %q", kept, want)
 	}
 }

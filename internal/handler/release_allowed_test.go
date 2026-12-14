@@ -9,7 +9,7 @@ import (
 )
 
 func TestReleaseAllowed(t *testing.T) {
-	deny, err := denylist.New([]string{"pkg:npm/lodash@4.17.22"})
+	deny, err := denylist.New([]denylist.Entry{{PURL: "pkg:npm/lodash@4.17.22"}})
 	if err != nil {
 		t.Fatal(err)
 	}

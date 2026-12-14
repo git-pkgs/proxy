@@ -10,7 +10,8 @@ import (
 )
 
 // startRetentionLoop sweeps once at startup and then every
-// retention.sweep_interval, when a retention rule is set.
+// retention.sweep_interval, when a retention rule or a metadata period is
+// set.
 func (s *Server) startRetentionLoop(ctx context.Context, resolvers map[string]sourceResolver) {
 	reg := retention.Default
 	rules, err := s.cfg.RetentionRules(reg)
@@ -19,34 +20,24 @@ func (s *Server) startRetentionLoop(ctx context.Context, resolvers map[string]so
 		s.logger.Error("retention: invalid configuration, sweep disabled", "error", err)
 		return
 	}
-	if rules.MinPositive() == 0 {
+	sweepFiles := rules.MinPositive() > 0 && s.logRetentionCoverage(reg, rules)
+	if rules.Metadata > 0 {
+		s.logger.Info("metadata pruning enabled",
+			"metadata", rules.Metadata,
+			"sweep_interval", s.cfg.ParseRetentionSweepInterval())
+	}
+	if !sweepFiles && rules.Metadata <= 0 {
 		return
 	}
-
-	covered := reg.Keys()
-	if len(covered) == 0 {
-		// Only a default can be set without any registered ecosystem;
-		// validation rejects every other rule.
-		s.logger.Info("retention: no ecosystem supports retention in this version, sweep disabled",
-			"default_not_applied", notCovered(covered))
-		return
-	}
-	attrs := []any{
-		"covered", covered,
-		"default_not_applied", notCovered(covered),
-		"sweep_interval", s.cfg.ParseRetentionSweepInterval(),
-	}
-	if rules.KeepLatest > 0 {
-		attrs = append(attrs, "keep_latest", rules.KeepLatest, "keep_latest_covered", reg.KeepLatestKeys())
-	}
-	s.logger.Info("retention enabled", attrs...)
 
 	ticker := time.NewTicker(s.cfg.ParseRetentionSweepInterval())
 	defer ticker.Stop()
 
 	sweep := func() {
-		resolveRetentionSources(ctx, s.logger, resolvers, rules)
-		s.sweepRetention(ctx, reg, rules)
+		if sweepFiles {
+			resolveRetentionSources(ctx, s.logger, resolvers, rules)
+		}
+		s.sweepRetention(ctx, reg, rules, sweepFiles)
 	}
 	sweep()
 	for {
@@ -59,10 +50,37 @@ func (s *Server) startRetentionLoop(ctx context.Context, resolvers map[string]so
 	}
 }
 
-func (s *Server) sweepRetention(ctx context.Context, reg *retention.Registry, rules retention.Rules) {
+func (s *Server) sweepRetention(ctx context.Context, reg *retention.Registry, rules retention.Rules, sweepFiles bool) {
 	s.runExclusive(ctx, "retention", func() {
-		maintenance.SweepRetention(ctx, s.db, s.logger, reg, rules, time.Now(), maintenance.DefaultRetentionLimits())
+		now := time.Now()
+		if sweepFiles {
+			maintenance.SweepRetention(ctx, s.db, s.logger, reg, rules, now, maintenance.DefaultRetentionLimits())
+		}
+		maintenance.PruneMetadata(ctx, s.db, s.logger, rules.Metadata, now, maintenance.DefaultMetadataPruneLimits())
 	})
+}
+
+// logRetentionCoverage logs which ecosystems the file retention rules reach,
+// reporting whether any does.
+func (s *Server) logRetentionCoverage(reg *retention.Registry, rules retention.Rules) bool {
+	covered := reg.Keys()
+	if len(covered) == 0 {
+		// Only a default can be set without any registered ecosystem;
+		// validation rejects every other rule.
+		s.logger.Info("retention: no ecosystem supports retention in this version, sweep disabled",
+			"default_not_applied", notCovered(covered))
+		return false
+	}
+	attrs := []any{
+		"covered", covered,
+		"default_not_applied", notCovered(covered),
+		"sweep_interval", s.cfg.ParseRetentionSweepInterval(),
+	}
+	if rules.KeepLatest > 0 {
+		attrs = append(attrs, "keep_latest", rules.KeepLatest, "keep_latest_covered", reg.KeepLatestKeys())
+	}
+	s.logger.Info("retention enabled", attrs...)
+	return true
 }
 
 // notCovered returns the known ecosystem keys the global default cannot reach.

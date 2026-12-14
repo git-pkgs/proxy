@@ -32,7 +32,7 @@ func TestMetadataNotModifiedKeepsStoredDocument(t *testing.T) {
 
 	proxy, db, store, _ := setupTestProxy(t)
 	proxy.CacheMetadata = true
-	proxy.MetadataTTL = time.Nanosecond // revalidate on every request
+	proxy.MetadataTTL = time.Minute
 	proxy.HTTPClient = upstream.Client()
 
 	ctx := context.Background()
@@ -45,7 +45,12 @@ func TestMetadataNotModifiedKeepsStoredDocument(t *testing.T) {
 		t.Fatalf("cache row after first fetch: %v, %v", stored, err)
 	}
 
+	// Dated back past the TTL before each request, so each one revalidates.
+	aged := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
 	for range 2 {
+		if _, err := db.Exec(db.Rebind("UPDATE metadata_cache SET fetched_at = ? WHERE ecosystem = ? AND name = ?"), aged, "test", "pkg"); err != nil {
+			t.Fatal(err)
+		}
 		res := proxy.fetchMetadataDocument(ctx, "test", "pkg", upstream.URL+"/pkg", contentTypeJSON, nil)
 		if res.err != nil || string(res.body) != body || res.digest != first.digest {
 			t.Fatalf("revalidated fetch = %q, digest %q, err %v; want %q, digest %q", res.body, res.digest, res.err, body, first.digest)
@@ -61,8 +66,8 @@ func TestMetadataNotModifiedKeepsStoredDocument(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !refreshed.FetchedAt.Time.After(stored.FetchedAt.Time) {
-		t.Errorf("fetched_at = %v, want later than %v", refreshed.FetchedAt.Time, stored.FetchedAt.Time)
+	if !refreshed.FetchedAt.Time.After(aged) {
+		t.Errorf("fetched_at = %v, want later than %v", refreshed.FetchedAt.Time, aged)
 	}
 	if refreshed.ContentDigest != stored.ContentDigest || refreshed.ETag != stored.ETag {
 		t.Errorf("row validators changed: %+v, want %+v", refreshed, stored)

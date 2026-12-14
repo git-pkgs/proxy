@@ -184,6 +184,7 @@ func (h *GemHandler) filterIndex(body []byte, name string, docs timedDocuments) 
 		EvaluatedAt:     h.proxy.clock(),
 		Published:       docs.published,
 		WithholdUnknown: docs.withholdUnknown,
+		Exempt:          h.proxy.cooldownExemption("gem"),
 		OnWithheld:      h.cooldownFiltered,
 	})
 }

@@ -20,11 +20,11 @@ import (
 // and GHSA name it (pkg:swift/github.com/apple/swift-nio), as well as by its
 // registry identity. The proxy stores and compares registry identities, so
 // source repositories are resolved through the upstream's /identifiers: for
-// the denylist at startup, which fails when one can't be, and for retention
+// the denylist at startup and on reload, which fail when one can't be, and for retention
 // before each sweep, which leaves Swift unswept until all are.
 
 // sourceResolveTimeout bounds resolving the denylist's source repositories at
-// startup.
+// startup and on reload.
 const sourceResolveTimeout = time.Minute
 
 // sourceResolver resolves a package PURL that names a package by its source
@@ -61,22 +61,22 @@ func (s *Server) retentionResolvers(proxy *handler.Proxy) map[string]sourceResol
 
 // resolveDenylistSources returns entries with each Swift source repository
 // replaced by every registry identity the upstream lists for it, keeping the
-// version. An entry that can't be resolved is an error: left out, it would
-// let the version through.
-func resolveDenylistSources(ctx context.Context, h *handler.SwiftHandler, entries []string) ([]string, error) {
-	resolved := make([]string, 0, len(entries))
+// version or range and the reason. An entry that can't be resolved is an error: left
+// out, it would let the version through.
+func resolveDenylistSources(ctx context.Context, h *handler.SwiftHandler, entries []denylist.Entry) ([]denylist.Entry, error) {
+	resolved := make([]denylist.Entry, 0, len(entries))
 	for _, entry := range entries {
-		p, err := purl.Parse(entry)
+		p, err := purl.Parse(entry.PURL)
 		if err != nil || handler.SwiftSourcePURL(p) == "" {
 			resolved = append(resolved, entry)
 			continue
 		}
 		identities, err := h.ResolveSourcePURL(ctx, p)
 		if err != nil {
-			return nil, fmt.Errorf("resolving denylist package %q: %w", entry, err)
+			return nil, fmt.Errorf("resolving denylist package %q: %w", entry.PURL, err)
 		}
 		for _, identity := range identities {
-			resolved = append(resolved, identity.String())
+			resolved = append(resolved, denylist.Entry{PURL: identity.String(), Vers: entry.Vers, Reason: entry.Reason})
 		}
 	}
 	return resolved, nil
@@ -111,26 +111,55 @@ func resolveRetentionSources(ctx context.Context, logger *slog.Logger, resolvers
 	}
 }
 
-// ConfigureDenylist sets proxy's denylist from cfg, resolving Swift source
-// repositories through the upstream first. serve and proxy mirror call it
-// once proxy can fetch metadata. An entry that can't be resolved is an
-// error, so neither starts with a denylist that lets its versions through.
+// ConfigureDenylist sets proxy's denylist and cooldown exemptions from cfg,
+// resolving Swift source repositories through the upstream first. serve and
+// proxy mirror call it once proxy can fetch metadata. An entry that can't be
+// resolved is an error, so neither starts with a denylist that lets its
+// versions through. proxy keeps the *denylist.Policy values it is given here
+// for good, so views of it made later share them and ReloadDenylist can
+// replace their entries.
 func ConfigureDenylist(cfg *config.Config, proxy *handler.Proxy) error {
-	entries := cfg.Denylist.Packages
-	// Report a malformed entry before asking the upstream about any.
-	if _, err := denylist.New(entries); err != nil {
+	policy, err := resolveDenylist(cfg, proxy, cfg.Denylist.Entries(), denylist.New)
+	if err != nil {
 		return fmt.Errorf("configuring denylist: %w", err)
+	}
+	exempt, err := resolveDenylist(cfg, proxy, cfg.Cooldown.ExemptEntries(), denylist.NewExemptions)
+	if err != nil {
+		return fmt.Errorf("configuring cooldown.exempt: %w", err)
+	}
+	if proxy.Denylist == nil {
+		proxy.Denylist = new(denylist.Policy)
+	}
+	if proxy.CooldownExempt == nil {
+		proxy.CooldownExempt = new(denylist.Policy)
+	}
+	proxy.Denylist.Replace(policy)
+	proxy.CooldownExempt.Replace(exempt)
+	return nil
+}
+
+// configureDenylist is ConfigureDenylist for serve, which also shows the
+// proxy's exemptions on the package pages.
+func (s *Server) configureDenylist(proxy *handler.Proxy) error {
+	if err := ConfigureDenylist(s.cfg, proxy); err != nil {
+		return err
+	}
+	s.cooldown.exempt = proxy.CooldownExempt
+	return nil
+}
+
+// resolveDenylist builds the policy newPolicy makes of entries, with Swift
+// source repositories resolved through cfg's Swift upstream.
+func resolveDenylist(cfg *config.Config, proxy *handler.Proxy, entries []denylist.Entry, newPolicy func([]denylist.Entry) (*denylist.Policy, error)) (*denylist.Policy, error) {
+	// Report a malformed entry before asking the upstream about any.
+	if _, err := newPolicy(entries); err != nil {
+		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), sourceResolveTimeout)
 	defer cancel()
 	entries, err := resolveDenylistSources(ctx, handler.NewSwiftHandler(proxy, cfg.BaseURL, cfg.Upstream.Swift), entries)
 	if err != nil {
-		return fmt.Errorf("configuring denylist: %w", err)
+		return nil, err
 	}
-	policy, err := denylist.New(entries)
-	if err != nil {
-		return fmt.Errorf("configuring denylist: %w", err)
-	}
-	proxy.Denylist = policy
-	return nil
+	return newPolicy(entries)
 }

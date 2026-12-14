@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	"github.com/git-pkgs/proxy/internal/database"
-	"github.com/git-pkgs/proxy/internal/handler"
+	"github.com/git-pkgs/proxy/internal/metadata/conda"
 	"github.com/git-pkgs/proxy/internal/metadata/gem"
 	"github.com/git-pkgs/proxy/internal/metadata/pypi"
 	"github.com/git-pkgs/registries"
@@ -109,7 +109,7 @@ var fileEcosystems = map[string]fileEcosystem{
 		cacheKey: func(pv PackageVersion, file registries.Artifact) (string, string, string, bool) {
 			channel, _, _ := strings.Cut(pv.Name, "/")
 			subdir, _ := file.Metadata["subdir"].(string)
-			name, version := handler.CondaFilenameIdentity(file.Filename)
+			name, version := conda.FilenameIdentity(file.Filename)
 			if name == "" || subdir == "" || condaFileType(file.Filename) == "" {
 				return "", "", "", false
 			}

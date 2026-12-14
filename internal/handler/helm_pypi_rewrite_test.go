@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/git-pkgs/cooldown"
+	"github.com/git-pkgs/proxy/internal/metadata/pypi"
 )
 
 // getRewritten requests target and checks the response status.
@@ -273,7 +274,7 @@ func TestPyPISimpleRewriteFollowsCooldown(t *testing.T) {
 }
 
 // rewriteDownloadHrefsRegexp is the regular expression rewrite that
-// rewriteDownloadHrefs replaces.
+// pypi.RewriteDownloadHrefs replaces.
 func rewriteDownloadHrefsRegexp(h *PyPIHandler, body []byte) []byte {
 	re := regexp.MustCompile(`href="(` + regexp.QuoteMeta(h.downloadURL) + `/packages/[^"]+)"`)
 	return re.ReplaceAllFunc(body, func(match []byte) []byte {
@@ -301,7 +302,7 @@ func FuzzPyPIRewriteDownloadHrefs(f *testing.F) {
 	h := NewPyPIHandlerWithUpstreams(testProxy(), "http://proxy.test", "", dl)
 	f.Fuzz(func(t *testing.T, body string) {
 		want := rewriteDownloadHrefsRegexp(h, []byte(body))
-		if got := h.rewriteDownloadHrefs([]byte(body)); string(got) != string(want) {
+		if got := pypi.RewriteDownloadHrefs([]byte(body), h.urlOptions()); string(got) != string(want) {
 			t.Errorf("rewriteDownloadHrefs(%q)\n = %q\nwant %q", body, got, want)
 		}
 	})

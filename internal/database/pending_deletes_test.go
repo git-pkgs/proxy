@@ -64,36 +64,69 @@ func TestUpsertArtifactQueuesThePathItReplaces(t *testing.T) {
 	})
 }
 
-// TestUpsertArtifactSkipsRecordThatMoved is the race UpsertArtifact retries:
-// another commit moved the record after this one read it, so the write must
-// not apply, or the path that commit stored would never be queued.
-func TestUpsertArtifactSkipsRecordThatMoved(t *testing.T) {
+// queuedPaths returns every row of pending_deletes, including the paths a
+// record points at, which allPendingDeletes leaves out.
+func queuedPaths(t *testing.T, db *DB) []string {
+	t.Helper()
+	var paths []string
+	if err := db.Select(&paths, `SELECT path FROM pending_deletes ORDER BY path`); err != nil {
+		t.Fatalf("reading pending_deletes: %v", err)
+	}
+	return paths
+}
+
+// referencedPaths returns the storage path of every cached artifact record.
+func referencedPaths(t *testing.T, db *DB) []string {
+	t.Helper()
+	var paths []string
+	if err := db.Select(&paths, `SELECT storage_path FROM artifacts WHERE storage_path IS NOT NULL`); err != nil {
+		t.Fatalf("reading artifacts: %v", err)
+	}
+	return paths
+}
+
+// TestConcurrentRecordsAndClearsQueueEveryPath records and clears one
+// artifact from several goroutines at once. No transaction may fail, as two
+// that wait on each other would, and every path stored must end up recorded
+// or queued.
+func TestConcurrentRecordsAndClearsQueueEveryPath(t *testing.T) {
 	runWithBothDatabases(t, func(t *testing.T, db *DB) {
-		upsertPendingArtifact(t, db, "npm/pending/1.0.0/a/pending-1.0.0.tgz")
-		read := recordedPath(t, db)
-		upsertPendingArtifact(t, db, "npm/pending/1.0.0/b/pending-1.0.0.tgz")
+		const writers, rounds = 4, 15
+		paths := make(chan string, writers*rounds)
+		errs := make(chan error, 2*writers*rounds)
+		var wg sync.WaitGroup
+		for w := range writers {
+			wg.Go(func() {
+				for r := range rounds {
+					path := fmt.Sprintf("npm/pending/1.0.0/%d-%d/pending-1.0.0.tgz", w, r)
+					if err := db.UpsertArtifact(&Artifact{
+						VersionPURL: pendingVersionPURL,
+						Filename:    pendingFilename,
+						UpstreamURL: "https://example.com/" + pendingFilename,
+						StoragePath: sql.NullString{String: path, Valid: true},
+					}); err != nil {
+						errs <- fmt.Errorf("UpsertArtifact: %w", err)
+						continue
+					}
+					paths <- path
+					if _, err := db.ClearArtifactCache(pendingVersionPURL, pendingFilename, path); err != nil {
+						errs <- fmt.Errorf("ClearArtifactCache: %w", err)
+					}
+				}
+			})
+		}
+		wg.Wait()
+		close(errs)
+		close(paths)
+		for err := range errs {
+			t.Error(err)
+		}
 
-		late := &Artifact{
-			VersionPURL: pendingVersionPURL,
-			Filename:    pendingFilename,
-			UpstreamURL: "https://example.com/" + pendingFilename,
-			StoragePath: sql.NullString{String: "npm/pending/1.0.0/c/pending-1.0.0.tgz", Valid: true},
-		}
-		applied, err := db.upsertArtifactFrom(db, late, read)
-		if err != nil {
-			t.Fatalf("upsertArtifactFrom: %v", err)
-		}
-		if applied {
-			t.Error("write applied over a record that moved since it was read")
-		}
-		if got := recordedPath(t, db).String; got != "npm/pending/1.0.0/b/pending-1.0.0.tgz" {
-			t.Errorf("record points at %q, want the newer commit kept", got)
-		}
-
-		missing := &Artifact{VersionPURL: "pkg:npm/pending@2.0.0", Filename: pendingFilename, UpstreamURL: "u"}
-		applied, err = db.upsertArtifactFrom(db, missing, sql.NullString{})
-		if err != nil || !applied {
-			t.Errorf("insert of a new record: applied=%v err=%v", applied, err)
+		kept := append(queuedPaths(t, db), referencedPaths(t, db)...)
+		for path := range paths {
+			if !slices.Contains(kept, path) {
+				t.Errorf("%s is neither recorded nor queued", path)
+			}
 		}
 	})
 }
@@ -103,9 +136,7 @@ func TestUpsertArtifactSkipsRecordThatMoved(t *testing.T) {
 // queued, or its object is never deleted.
 func TestConcurrentUpsertsQueueEveryReplacedPath(t *testing.T) {
 	runWithBothDatabases(t, func(t *testing.T, db *DB) {
-		// A commit only retries after another commit succeeded, so this many
-		// always fit within upsertArtifactAttempts.
-		const commits = upsertArtifactAttempts - 1
+		const commits = 4
 		paths := make([]string, commits)
 		errs := make(chan error, commits)
 		var wg sync.WaitGroup

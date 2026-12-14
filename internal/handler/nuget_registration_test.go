@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/git-pkgs/cooldown"
+	"github.com/git-pkgs/proxy/internal/metadata/nuget"
 )
 
 const nugetTestProxyBase = "http://proxy.test/nuget"
@@ -355,14 +356,14 @@ func TestNuGetRegistrationLinksMatchProxyLink(t *testing.T) {
 						t.Fatal(err)
 					}
 					var out strings.Builder
-					if err := h.writeNuGetRegistration(&out, document, "testpkg", false, nil); err != nil {
+					if err := nuget.WriteRegistration(&out, document, "testpkg", false, nil, h.metadataOptions()); err != nil {
 						t.Fatal(err)
 					}
 					var got map[string]string
 					if err := json.Unmarshal([]byte(out.String()), &got); err != nil {
 						t.Fatalf("upstream %q, proxy %q, link %q: %v: %s", upstream, proxyURL, link, err, out.String())
 					}
-					if want := h.nugetProxyLink(link); got["@id"] != want {
+					if want := h.metadataOptions().ProxyLink(link); got["@id"] != want {
 						t.Errorf("upstream %q, proxy %q, link %q: rewritten to %q, want %q", upstream, proxyURL, link, got["@id"], want)
 					}
 				}

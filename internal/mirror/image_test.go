@@ -165,7 +165,7 @@ func TestMirrorRunCountsImages(t *testing.T) {
 
 func TestMirrorRunDeniedImage(t *testing.T) {
 	m := setupTestMirror(t, 1)
-	policy, err := denylist.New([]string{"pkg:docker/library/alpine@3.20"})
+	policy, err := denylist.New([]denylist.Entry{{PURL: "pkg:docker/library/alpine@3.20"}})
 	if err != nil {
 		t.Fatal(err)
 	}

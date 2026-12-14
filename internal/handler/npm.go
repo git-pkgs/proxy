@@ -3,6 +3,7 @@ package handler
 import (
 	"bytes"
 	"context"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io"
@@ -351,7 +352,6 @@ func (h *NPMHandler) serveStreamedPackument(w http.ResponseWriter, r *http.Reque
 		return false
 	}
 	fullRequired := h.packumentValidator() != nil
-	options := h.npmRewriteOptions(packageName, nil)
 	var rewritten rewrittenMetadata
 	err, fetchErr := h.readStoredPackument(r.Context(), upstreamURL, accept, metadataCacheKey, func(entry *database.MetadataCacheEntry) (err error) {
 		rewritten, err = h.proxy.streamedRewrite(r.Context(), "npm", h.proxyURL, metadataCacheKey, entry, func(open func() (io.ReadCloser, error), out io.Writer) error {
@@ -366,6 +366,9 @@ func (h *NPMHandler) serveStreamedPackument(w http.ResponseWriter, r *http.Reque
 			if fullRequired && scan.Abbreviated() {
 				return npm.ErrNotStreamable
 			}
+			// Read the denylist only now, after streamedRewrite has keyed
+			// the cache entry by it.
+			options := h.npmRewriteOptions(packageName, nil)
 			return readStored(open, func(in io.Reader) error {
 				_, err := npm.RewriteStream(packageName, scan, in, out, options)
 				return err
@@ -479,7 +482,7 @@ func (h *NPMHandler) packumentStreamValidator() func(io.Reader) error {
 	return func(r io.Reader) error {
 		entry, err := npm.LookupVersion(r, "")
 		if err != nil {
-			return err
+			return malformedPackument(err)
 		}
 		if entry.Abbreviated {
 			return errAbbreviatedPackument
@@ -498,7 +501,6 @@ func (h *NPMHandler) streamedVersionMetadata(ctx context.Context, packageName, s
 		return rewrittenMetadata{}, errInMemory
 	}
 	fullRequired := h.packumentValidator() != nil
-	options := h.npmRewriteOptions(packageName, nil)
 	var m rewrittenMetadata
 	err, fetchErr := h.readStoredPackument(ctx, packumentURL, accept, cacheKey, func(entry *database.MetadataCacheEntry) (err error) {
 		m, err = h.proxy.streamedRewrite(ctx, "npm", h.proxyURL, metadataCacheKey, entry, func(open func() (io.ReadCloser, error), out io.Writer) error {
@@ -513,10 +515,13 @@ func (h *NPMHandler) streamedVersionMetadata(ctx context.Context, packageName, s
 			if fullRequired && scan.Abbreviated() {
 				return npm.ErrNotStreamable
 			}
+			// Read the denylist only now, after streamedRewrite has keyed
+			// the cache entry by it.
+			options := h.npmRewriteOptions(packageName, nil)
 			return readStored(open, func(in io.Reader) error {
 				version, err := npm.VersionStream(packageName, specifier, scan, in, options)
 				if err != nil {
-					return npmRewriteError(err)
+					return h.npmRewriteError(packageName, specifier, err)
 				}
 				_, err = out.Write(version)
 				return err
@@ -595,10 +600,24 @@ func (h *NPMHandler) packumentValidator() func([]byte) error {
 // serve, is let through as before, and so is anything that is not a JSON
 // object, leaving it to the usual handling.
 func requireFullPackument(body []byte) error {
-	if npm.Abbreviated(body) {
-		return errAbbreviatedPackument
+	if !npm.Abbreviated(body) {
+		return nil
 	}
-	return nil
+	// Abbreviated reads the member names alone.
+	if !jsonscan.Valid(body) {
+		return fmt.Errorf("%w: %w", errMalformedMetadata, jsonscan.ErrMalformed)
+	}
+	return errAbbreviatedPackument
+}
+
+// malformedPackument marks a syntax error from reading a stored packument
+// with errMalformedMetadata. Failures to read the bytes are left as they are.
+func malformedPackument(err error) error {
+	var syntax *jsontext.SyntacticError
+	if errors.As(err, &syntax) || errors.Is(err, npm.ErrTrailingData) {
+		return fmt.Errorf("%w: %w", errMalformedMetadata, err)
+	}
+	return err
 }
 
 // handleFilteredNPMVersionMetadata serves /pkg/<version> and /pkg/<tag> from the
@@ -692,17 +711,14 @@ func (h *NPMHandler) npmVersionMetadataUsesFilteredPackument(packageName string)
 	if h.proxy.Cooldown != nil && h.proxy.Cooldown.Enabled() {
 		return true
 	}
-	if h.proxy.Denylist != nil {
-		return len(h.proxy.Denylist.Versions(canonicalPackagePURL("npm", packageName))) != 0
-	}
-	return false
+	return h.proxy.Denylist.Covers(canonicalPackagePURL("npm", packageName))
 }
 
 // rewriteNPMVersionFromPackument picks one version entry out of an already
 // filtered packument and rewrites its tarball URL.
 func (h *NPMHandler) rewriteNPMVersionFromPackument(packageName, specifier string, packument []byte) ([]byte, error) {
 	out, err := npm.Version(packageName, specifier, packument, h.npmRewriteOptions(packageName, nil))
-	return out, npmRewriteError(err)
+	return out, h.npmRewriteError(packageName, specifier, err)
 }
 
 // rewriteMetadataKeeping rewrites tarball URLs in npm package metadata to
@@ -718,7 +734,22 @@ func (h *NPMHandler) rewriteMetadataKeeping(packageName string, body []byte) ([]
 // dist-tags stay as upstream has them.
 func (h *NPMHandler) rewriteMetadataWithLocal(packageName string, body []byte, local []npmLocalEntry) ([]byte, []string, error) {
 	out, kept, err := npm.Rewrite(packageName, body, h.npmRewriteOptions(packageName, local))
-	return out, kept, npmRewriteError(err)
+	if errors.Is(err, npm.ErrVersionDenied) {
+		version, _, _ := jsonscan.LookupString(body, "version")
+		return out, kept, h.npmRewriteError(packageName, version, err)
+	}
+	return out, kept, h.npmRewriteError(packageName, "", err)
+}
+
+// npmDenied returns the denylist check for packageName's versions, nil when
+// the denylist names none of them.
+func (h *NPMHandler) npmDenied(packageName string) func(version string) bool {
+	if !h.proxy.Denylist.Covers(canonicalPackagePURL("npm", packageName)) {
+		return nil
+	}
+	return func(version string) bool {
+		return h.proxy.versionDenied("npm", packageName, version)
+	}
 }
 
 // npmRewriteOptions gathers what a rewrite of packageName's metadata depends
@@ -728,11 +759,12 @@ func (h *NPMHandler) rewriteMetadataWithLocal(packageName string, body []byte, l
 func (h *NPMHandler) npmRewriteOptions(packageName string, local []npmLocalEntry) npm.Options {
 	_, routed := h.routes.match(packageName)
 	return npm.Options{
-		ProxyURL:       h.proxyURL,
-		Cooldown:       h.proxy.cooldown(),
-		DeniedVersions: h.proxy.Denylist.Versions(canonicalPackagePURL("npm", packageName)),
-		EvaluatedAt:    time.Now(),
-		LocalVersions:  local,
+		ProxyURL:      h.proxyURL,
+		Cooldown:      h.proxy.cooldown(),
+		Denied:        h.npmDenied(packageName),
+		Exempt:        h.proxy.packageExemption("npm", packageName),
+		EvaluatedAt:   time.Now(),
+		LocalVersions: local,
 		// Logged once per document: a line per version flooded debug logs,
 		// since packages such as eslint list hundreds of versions and with
 		// cooldown on every request rewrites the document again.
@@ -753,9 +785,14 @@ func (h *NPMHandler) npmRewriteOptions(packageName string, local []npmLocalEntry
 
 // npmRewriteError maps the rewrite's errors to the handler's, which the
 // routes answer with 403 and 404.
-func npmRewriteError(err error) error {
+func (h *NPMHandler) npmRewriteError(packageName, version string, err error) error {
 	switch {
 	case errors.Is(err, npm.ErrVersionDenied):
+		if version != "" {
+			if denied := h.proxy.versionDenial("npm", packageName, version); denied != nil {
+				return denied
+			}
+		}
 		return ErrVersionDenied
 	case errors.Is(err, npm.ErrVersionNotFound):
 		return ErrVersionNotFound
@@ -787,8 +824,8 @@ func (h *NPMHandler) handleDownload(w http.ResponseWriter, r *http.Request) {
 	h.proxy.Logger.Debug("npm download request",
 		"package", packageName, "version", version, "filename", filename)
 
-	if h.proxy.versionDenied("npm", packageName, version) {
-		JSONError(w, http.StatusForbidden, ErrVersionDenied.Error()+": "+canonicalVersionPURL("npm", packageName, version))
+	if err := h.proxy.versionDenial("npm", packageName, version); err != nil {
+		JSONError(w, http.StatusForbidden, err.Error())
 		return
 	}
 	// Pushed versions are listed without cooldown, so they are served without
@@ -896,15 +933,7 @@ func npmEntryIntegrity(entry []byte) string {
 	return sha1Checksum(shasum)
 }
 
-// npmVersionTarball returns versions[version].dist.tarball from a packument,
-// or "" if it has none. It reads that one value in place rather than decoding
-// every version, since it runs on each tarball the proxy has not cached yet.
-func npmVersionTarball(body []byte, version string) string {
-	entry, _ := jsonscan.Lookup(body, "versions", version)
-	return npmEntryTarball(entry)
-}
-
-// npmEntryTarball is npmVersionTarball for the version's entry.
+// npmEntryTarball reads dist.tarball from a version entry.
 func npmEntryTarball(entry []byte) string {
 	tarball, _, _ := jsonscan.LookupString(entry, "dist", "tarball")
 	return tarball
@@ -1033,7 +1062,7 @@ func validateRegistryURL(what, raw, registryURL string) (string, error) {
 // public version, and moving a route to another upstream would keep the old
 // one's times.
 func (h *NPMHandler) versionInCooldown(packageName, version string, metadata func() (npmVersionData, error)) (bool, error) {
-	if !h.proxy.cooldownApplies("npm", packageName) {
+	if !h.proxy.cooldownApplies("npm", packageName) || h.proxy.cooldownExempt("npm", packageName, version) {
 		return false, nil
 	}
 

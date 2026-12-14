@@ -47,6 +47,7 @@ const serveEnvHelp = `Environment Variables:
   PROXY_UPSTREAM_GEM                  RubyGems upstream URL
   PROXY_UPSTREAM_GO                   Go module proxy upstream URL
   PROXY_UPSTREAM_GO_VULNDB            Go vulnerability database URL
+  PROXY_UPSTREAM_OSV                  OSV vulnerability API URL
   PROXY_UPSTREAM_HEX                  Hex repository upstream URL
   PROXY_UPSTREAM_HEX_API              Hex API upstream URL
   PROXY_UPSTREAM_PUB                  pub registry upstream URL
@@ -113,11 +114,75 @@ func runServe(opts *serveOptions, build Build) {
 		os.Exit(0)
 	}
 
-	// Load configuration
+	cfg, err := loadServeConfig(opts)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%v\n", err)
+		os.Exit(1)
+	}
+
+	// Setup logger
+	logger := setupLogger(cfg.Log.Level, cfg.Log.Format)
+	memlimit.Apply(logger)
+
+	// Create and start server
+	srv, err := server.New(cfg, logger, server.BuildInfo{
+		Version: build.Version,
+		Commit:  build.Commit,
+	})
+	if err != nil {
+		logger.Error("failed to create server", "error", err)
+		os.Exit(1)
+	}
+
+	// Reload the denylist on SIGHUP.
+	go func() {
+		hupCh := make(chan os.Signal, 1)
+		signal.Notify(hupCh, syscall.SIGHUP)
+		for range hupCh {
+			reloadDenylist(opts, srv, logger)
+		}
+	}()
+
+	// Handle shutdown signals
+	ctx, cancel := context.WithCancel(context.Background())
+
+	go func() {
+		sigCh := make(chan os.Signal, 1)
+		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+		<-sigCh
+		logger.Info("received shutdown signal")
+		cancel()
+	}()
+
+	// Start server in goroutine
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.Start()
+	}()
+
+	// Wait for shutdown or error
+	select {
+	case <-ctx.Done():
+		cancel()
+		if err := srv.Shutdown(context.Background()); err != nil {
+			logger.Error("shutdown error", "error", err)
+		}
+	case err := <-errCh:
+		cancel()
+		if err != nil {
+			logger.Error("server error", "error", err)
+			os.Exit(1)
+		}
+	}
+}
+
+// loadServeConfig loads serve's configuration: the file, then environment
+// variables, then command line flags, which take priority. The result has
+// passed Validate.
+func loadServeConfig(opts *serveOptions) (*config.Config, error) {
 	cfg, err := loadConfig(opts.configPath)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error loading config: %v\n", err)
-		os.Exit(1)
+		return nil, fmt.Errorf("error loading config: %w", err)
 	}
 
 	// Apply environment variables
@@ -155,57 +220,28 @@ func runServe(opts *serveOptions, build Build) {
 		cfg.AccessLog.Path = opts.accessLogPath
 	}
 
-	// Validate configuration
 	if err := cfg.Validate(); err != nil {
-		fmt.Fprintf(os.Stderr, "invalid configuration: %v\n", err)
-		os.Exit(1)
+		return nil, fmt.Errorf("invalid configuration: %w", err)
 	}
+	return cfg, nil
+}
 
-	// Setup logger
-	logger := setupLogger(cfg.Log.Level, cfg.Log.Format)
-	memlimit.Apply(logger)
-
-	// Create and start server
-	srv, err := server.New(cfg, logger, server.BuildInfo{
-		Version: build.Version,
-		Commit:  build.Commit,
-	})
+// reloadDenylist loads serve's configuration again, validated as at startup,
+// and applies its denylist and cooldown exemptions to srv. Anything else that
+// changed takes a restart. A configuration that fails to load or validate is
+// rejected and the current lists kept.
+func reloadDenylist(opts *serveOptions, srv *server.Server, logger *slog.Logger) {
+	logger.Info("received SIGHUP, reloading denylist", "config", opts.configPath)
+	cfg, err := loadServeConfig(opts)
+	if err == nil {
+		err = srv.ReloadDenylist(cfg)
+	}
 	if err != nil {
-		logger.Error("failed to create server", "error", err)
-		os.Exit(1)
+		logger.Error("denylist reload rejected, keeping the current denylist", "error", err)
+		return
 	}
-
-	// Handle shutdown signals
-	ctx, cancel := context.WithCancel(context.Background())
-
-	go func() {
-		sigCh := make(chan os.Signal, 1)
-		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-		<-sigCh
-		logger.Info("received shutdown signal")
-		cancel()
-	}()
-
-	// Start server in goroutine
-	errCh := make(chan error, 1)
-	go func() {
-		errCh <- srv.Start()
-	}()
-
-	// Wait for shutdown or error
-	select {
-	case <-ctx.Done():
-		cancel()
-		if err := srv.Shutdown(context.Background()); err != nil {
-			logger.Error("shutdown error", "error", err)
-		}
-	case err := <-errCh:
-		cancel()
-		if err != nil {
-			logger.Error("server error", "error", err)
-			os.Exit(1)
-		}
-	}
+	logger.Info("reloaded denylist", "entries", len(cfg.Denylist.Packages),
+		"cooldown_exempt", len(cfg.Cooldown.Exempt))
 }
 
 type statsOptions struct {

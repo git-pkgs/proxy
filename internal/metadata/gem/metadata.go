@@ -33,6 +33,9 @@ type Options struct {
 	// a caller whose times may be older than the index. They are kept
 	// otherwise.
 	WithholdUnknown bool
+	// Exempt reports whether cooldown lets a version of a package through
+	// whatever its age (cooldown.exempt). Nil exempts none.
+	Exempt func(name, version string) bool
 	// OnWithheld is called synchronously for each version cooldown holds
 	// back, with its publish time: the zero time for a version held back
 	// because Published doesn't have it.
@@ -93,6 +96,9 @@ func (o Options) withheld(packagePURL, name, version string) bool {
 	case publishedAt.IsZero():
 		return false
 	case o.Cooldown.Evaluate("gem", packagePURL, publishedAt, o.EvaluatedAt).Allowed:
+		return false
+	}
+	if o.Exempt != nil && o.Exempt(name, version) {
 		return false
 	}
 	if o.OnWithheld != nil {

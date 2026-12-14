@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
@@ -203,9 +202,11 @@ var errFreeBSDUnscannable = errors.New("package file can't be scanned: only pack
 // artifacts, so the file is refused while one covers freebsd.
 func (h *FreeBSDHandler) handleUncachedPackage(w http.ResponseWriter, r *http.Request, upstreamURL, path string) {
 	name, version := parseFreeBSDPackageFile(freebsdBase(path))
-	if name != "" && h.proxy.versionDenied(freebsdEcosystem, name, version) {
-		h.proxy.serveArtifactError(w, fmt.Errorf("%w: %s", ErrVersionDenied, canonicalVersionPURL(freebsdEcosystem, name, version)), "")
-		return
+	if name != "" {
+		if err := h.proxy.versionDenial(freebsdEcosystem, name, version); err != nil {
+			h.proxy.serveArtifactError(w, err, "")
+			return
+		}
 	}
 	if h.proxy.Scanners.Covers(freebsdEcosystem) {
 		h.proxy.Logger.Warn("refusing unscannable freebsd package", "path", path)

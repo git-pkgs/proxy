@@ -262,8 +262,8 @@ func (p *Proxy) CheckPush(ecosystem string, target HostedTarget) error {
 	if err != nil {
 		return err
 	}
-	if p.versionDenied(ecosystem, target.Name, target.Version) {
-		return fmt.Errorf("%w: %s", ErrVersionDenied, versionPURL)
+	if err := p.denialAs(versionPURL, canonicalVersionPURL(ecosystem, target.Name, target.Version)); err != nil {
+		return err
 	}
 	var existing []database.Artifact
 	if hostedEcosystems[ecosystem].multiFile() {
@@ -488,8 +488,8 @@ func (p *Proxy) GetLocalArtifact(ctx context.Context, ecosystem, name, version, 
 	if record == nil || record.Source != database.SourceLocal {
 		return nil, nil
 	}
-	if p.Denylist.Denied(versionPURL) {
-		return nil, fmt.Errorf("%w: %s", ErrVersionDenied, versionPURL)
+	if err := p.denial(versionPURL); err != nil {
+		return nil, err
 	}
 	result, err := p.readStored(ctx, pkgPURL, versionPURL, filename)
 	if err != nil || result != nil {

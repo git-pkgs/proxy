@@ -45,7 +45,7 @@ func wrapIntegrityReader(t *testing.T, source io.ReadCloser, contentHash, native
 	if err != nil {
 		t.Fatalf("newIntegrityChecks: %v", err)
 	}
-	reader, err := checks.wrap(source, onMismatch)
+	reader, err := checks.newVerifyingReader(source, onMismatch, false)
 	if err != nil {
 		t.Fatalf("wrap: %v", err)
 	}
@@ -168,17 +168,21 @@ func TestVerifyingReader(t *testing.T) {
 
 func TestVerifyingReaderPreservesSeekCapability(t *testing.T) {
 	const data = "hello world"
+	checks, err := newIntegrityChecks(sha256Hex("different"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Run("ordinary reads stay verified", func(t *testing.T) {
 		source := &seekableCloseTrackingReader{Reader: bytes.NewReader([]byte(data))}
 		var calls int
-		reader := wrapIntegrityReader(t, source, sha256Hex("different"), "", func(string) { calls++ })
+		reader, err := checks.wrapFailOnMismatch(source, func(string) { calls++ })
+		if err != nil {
+			t.Fatal(err)
+		}
 
 		got, err := io.ReadAll(reader)
-		if err != nil {
-			t.Fatalf("ReadAll: %v", err)
-		}
-		if string(got) != data {
-			t.Errorf("data = %q, want %q", got, data)
+		if !errors.Is(err, ErrArtifactDigestMismatch) || len(got) != 0 {
+			t.Errorf("ReadAll = %q, %v; want no bytes and a digest mismatch", got, err)
 		}
 		if calls != 1 {
 			t.Errorf("onMismatch called %d times, want 1", calls)
@@ -194,7 +198,10 @@ func TestVerifyingReaderPreservesSeekCapability(t *testing.T) {
 	t.Run("seek bypasses whole-object verification", func(t *testing.T) {
 		source := &seekableCloseTrackingReader{Reader: bytes.NewReader([]byte(data))}
 		var calls int
-		reader := wrapIntegrityReader(t, source, sha256Hex("different"), "", func(string) { calls++ })
+		reader, err := checks.wrapFailOnMismatch(source, func(string) { calls++ })
+		if err != nil {
+			t.Fatal(err)
+		}
 		seeker, ok := reader.(io.Seeker)
 		if !ok {
 			t.Fatal("seekable source did not retain io.Seeker")

@@ -12,7 +12,7 @@ import (
 )
 
 func TestMirrorOneDenylist(t *testing.T) {
-	policy, err := denylist.New([]string{"pkg:npm/demo@1.0.0"})
+	policy, err := denylist.New([]denylist.Entry{{PURL: "pkg:npm/demo@1.0.0"}})
 	if err != nil {
 		t.Fatal(err)
 	}

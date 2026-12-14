@@ -56,9 +56,9 @@ func streamCases() (map[string]string, map[string]Options) {
 	options := map[string]Options{
 		"plain":    {ProxyURL: "http://proxy"},
 		"cooldown": {ProxyURL: "http://proxy", Cooldown: &cooldown.Config{Default: "3d"}, EvaluatedAt: now},
-		"denylist": {ProxyURL: "http://proxy", DeniedVersions: map[string]bool{"2.0.0": true}},
+		"denylist": {ProxyURL: "http://proxy", Denied: deny("2.0.0")},
 		"both": {ProxyURL: "http://proxy", Cooldown: &cooldown.Config{Default: "3d"}, EvaluatedAt: now,
-			DeniedVersions: map[string]bool{"1.0.0": true}},
+			Denied: deny("1.0.0")},
 	}
 	return docs, options
 }

@@ -23,6 +23,7 @@ func upstreamConfigValues(upstream UpstreamConfig) map[string]string {
 		"gem":                  upstream.Gem,
 		"go":                   upstream.Go,
 		"go_vulndb":            upstream.GoVulnDB,
+		"osv":                  upstream.OSV,
 		"hex":                  upstream.Hex,
 		"hex_api":              upstream.HexAPI,
 		"pub":                  upstream.Pub,
@@ -56,6 +57,7 @@ func defaultUpstreamValues() map[string]string {
 		"gem":                  "https://rubygems.org",
 		"go":                   "https://proxy.golang.org",
 		"go_vulndb":            "https://vuln.go.dev",
+		"osv":                  "https://api.osv.dev/v1",
 		"hex":                  "https://repo.hex.pm",
 		"hex_api":              "https://hex.pm",
 		"pub":                  "https://pub.dev",
@@ -89,6 +91,7 @@ func upstreamEnvironmentVariables() map[string]string {
 		"gem":                  "PROXY_UPSTREAM_GEM",
 		"go":                   "PROXY_UPSTREAM_GO",
 		"go_vulndb":            "PROXY_UPSTREAM_GO_VULNDB",
+		"osv":                  "PROXY_UPSTREAM_OSV",
 		"hex":                  "PROXY_UPSTREAM_HEX",
 		"hex_api":              "PROXY_UPSTREAM_HEX_API",
 		"pub":                  "PROXY_UPSTREAM_PUB",
@@ -386,6 +389,7 @@ upstream:
   gem: "https://upstream.example.com/gem"
   go: "https://upstream.example.com/go"
   go_vulndb: "https://upstream.example.com/go_vulndb"
+  osv: "https://upstream.example.com/osv"
   hex: "https://upstream.example.com/hex"
   hex_api: "https://upstream.example.com/hex_api"
   pub: "https://upstream.example.com/pub"

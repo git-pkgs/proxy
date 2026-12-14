@@ -335,9 +335,11 @@ func TestGitSlowRequestBodyStartsNothing(t *testing.T) {
 
 // TestGitStalledClientIsDropped fetches a pack larger than the connection
 // buffers and never reads it. The request ends once a write has waited
-// writeStall, rather than holding upload-pack.
+// writeStall, rather than holding upload-pack. The clone that fills the cache
+// goes through the same handler, so writeStall leaves a slow runner time to
+// read its pack.
 func TestGitStalledClientIsDropped(t *testing.T) {
-	g := newGitTestSetup(t, 0, 200*time.Millisecond)
+	g := newGitTestSetup(t, 0, 2*time.Second)
 	data := make([]byte, 16<<20)
 	_, _ = rand.NewChaCha8([32]byte{}).Read(data)
 	if err := os.WriteFile(filepath.Join(g.work, "large"), data, 0o600); err != nil {

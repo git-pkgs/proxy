@@ -44,6 +44,9 @@ type Options struct {
 	// newest version back, only as far as versions can be in cooldown, so
 	// a caller can look times up lazily. An error ends the filter.
 	PublishTime func(version string) (time.Time, error)
+	// Exempt reports the versions cooldown lets through whatever their age
+	// (cooldown.exempt). Their times are not read. Nil exempts none.
+	Exempt func(version string) bool
 	// OnWithheld is called synchronously for each version cooldown holds
 	// back, with its publish time.
 	OnWithheld func(version string, publishedAt time.Time)
@@ -100,6 +103,11 @@ func Filter(artifactDir string, body []byte, o Options) ([]byte, error) {
 	for i := len(doc.Versions) - 1; i >= 0; i-- {
 		v := doc.Versions[i].Value
 		if strings.HasSuffix(v, Snapshot) {
+			continue
+		}
+		if o.Exempt != nil && o.Exempt(v) {
+			// Kept, and the walk goes on: an exempt version says nothing
+			// about the age of the ones before it.
 			continue
 		}
 		var published time.Time

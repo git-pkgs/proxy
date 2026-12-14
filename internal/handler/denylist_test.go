@@ -19,8 +19,12 @@ import (
 
 func setTestDenylist(t testing.TB, p *Proxy, packages ...string) {
 	t.Helper()
+	entries := make([]denylist.Entry, len(packages))
+	for i, pkg := range packages {
+		entries[i] = denylist.Entry{PURL: pkg}
+	}
 	var err error
-	p.Denylist, err = denylist.New(packages)
+	p.Denylist, err = denylist.New(entries)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -436,5 +440,74 @@ func TestPyPIDenylistSimpleMatchesSeparators(t *testing.T) {
 	h.Routes().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/simple/zope-interface/", nil))
 	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "6.0") || !strings.Contains(w.Body.String(), "7.0") {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
+// TestDenylistReasonInResponse checks that each way a download is refused
+// shows the reason the entry gives, and that an entry without one keeps the
+// message it had.
+func TestDenylistReasonInResponse(t *testing.T) {
+	const reason = "GHSA-aaaa-bbbb-cccc"
+	npm := func(p *Proxy) http.Handler { return NewNPMHandler(p, "http://proxy.test", "").Routes() }
+	for _, tc := range []struct {
+		name, purl, path string
+		handler          func(*Proxy) http.Handler
+		// shown is the PURL the response names, when it differs from purl.
+		shown string
+	}{
+		{"npm download", "pkg:npm/demo@1.0.0", "/demo/-/demo-1.0.0.tgz", npm, ""},
+		{"npm attestations", "pkg:npm/demo@1.0.0", "/-/npm/v1/attestations/demo@1.0.0", npm, ""},
+		{"pypi download", "pkg:pypi/demo@1.0.0", "/packages/a/b/demo-1.0.0.tar.gz", func(p *Proxy) http.Handler {
+			return NewPyPIHandlerWithUpstreams(p, "http://proxy.test", "", "").Routes()
+		}, ""},
+		{"go module zip", "pkg:golang/example.com/mod@v1.0.0", "/example.com/mod/@v/v1.0.0.zip", func(p *Proxy) http.Handler {
+			return NewGoHandler(p, "http://proxy.test").Routes()
+		}, ""},
+		{"oci manifest", "pkg:oci/library/alpine@3.19", "/library/alpine/manifests/3.19", func(p *Proxy) http.Handler {
+			return NewContainerHandlerWithRegistry(p, "http://proxy.test", "https://registry.invalid").Routes()
+		}, "pkg:oci/library%2Falpine@3.19"},
+	} {
+		for _, withReason := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/reason=%t", tc.name, withReason), func(t *testing.T) {
+				p, db, store, fetcher := setupTestProxy(t)
+				fetcher.fetchErr = errors.New("offline")
+				seedPackage(t, db, store, "pypi", "demo", "1.0.0", "demo-1.0.0.tar.gz", "cached content")
+				entry := denylist.Entry{PURL: tc.purl}
+				if withReason {
+					entry.Reason = reason
+				}
+				var err error
+				if p.Denylist, err = denylist.New([]denylist.Entry{entry}); err != nil {
+					t.Fatal(err)
+				}
+				w := httptest.NewRecorder()
+				tc.handler(p).ServeHTTP(w, httptest.NewRequest(http.MethodGet, tc.path, nil))
+				shown := tc.shown
+				if shown == "" {
+					shown = tc.purl
+				}
+				body := w.Body.String()
+				if w.Code != http.StatusForbidden || !strings.Contains(body, ErrVersionDenied.Error()+": "+shown) {
+					t.Fatalf("status=%d body=%s", w.Code, body)
+				}
+				if got := strings.Contains(body, "(reason: "+reason+")"); got != withReason {
+					t.Errorf("body shows reason = %t, want %t: %s", got, withReason, body)
+				}
+			})
+		}
+	}
+}
+
+func TestDeniedError(t *testing.T) {
+	err := error(&DeniedError{PURL: "pkg:npm/demo@1.0.0", Reason: "CVE-2024-0001"})
+	if !errors.Is(err, ErrVersionDenied) {
+		t.Fatal("DeniedError doesn't match ErrVersionDenied")
+	}
+	if got, want := err.Error(), "package version blocked by denylist: pkg:npm/demo@1.0.0 (reason: CVE-2024-0001)"; got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
+	}
+	err = &DeniedError{PURL: "pkg:npm/demo@1.0.0"}
+	if got, want := err.Error(), "package version blocked by denylist: pkg:npm/demo@1.0.0"; got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
 	}
 }

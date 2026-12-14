@@ -225,6 +225,7 @@ func (h *PubHandler) rewriteMetadata(name string, body []byte) ([]byte, error) {
 		ProxyURL:         h.proxyURL,
 		Cooldown:         h.proxy.cooldown(),
 		EvaluatedAt:      time.Now(),
+		Exempt:           h.proxy.cooldownExemption("pub"),
 		OnCooldownFilter: h.cooldownFiltered,
 	})
 }

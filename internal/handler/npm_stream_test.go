@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/git-pkgs/cooldown"
+	"github.com/git-pkgs/proxy/internal/denylist"
 	"github.com/git-pkgs/registries/fetch"
 )
 
@@ -68,7 +69,7 @@ func (u *streamUpstream) replace(body, etag string) {
 	u.etag.Store(etag)
 }
 
-func newStreamUpstream(t *testing.T, body string) *streamUpstream {
+func newStreamUpstream(t testing.TB, body string) *streamUpstream {
 	t.Helper()
 	u := &streamUpstream{}
 	u.replace(body, `"v1"`)
@@ -317,10 +318,11 @@ func TestNPMStreamedVersionBlobMissing(t *testing.T) {
 func TestNPMStreamedPackumentChangedInStorage(t *testing.T) {
 	u := newStreamUpstream(t, bigPackument(10))
 	proxy, store, _ := streamProxy(t, u)
-	entry, err := proxy.storedMetadataDocument(context.Background(), "npm", "big", u.URL+"/big", contentTypeJSON, nil)
-	if err != nil {
-		t.Fatal(err)
+	stored := proxy.storedMetadata(t.Context(), "npm", "big", u.URL+"/big", contentTypeJSON, "", nil, "")
+	if stored.err != nil {
+		t.Fatal(stored.err)
 	}
+	entry := stored.entry
 	store.mu.Lock()
 	store.files[entry.StoragePath] = []byte(bigPackument(11))
 	store.mu.Unlock()
@@ -438,6 +440,21 @@ func TestNPMStreamedVersionMetadata(t *testing.T) {
 	}
 	if n := u.requests.Load(); n != 1 {
 		t.Errorf("upstream asked %d times, want once", n)
+	}
+}
+
+func TestNPMStreamedVersionMetadataDenied(t *testing.T) {
+	const reason = "GHSA-stream-1234-5678"
+	body := bigPackument(100)
+	u := newStreamUpstream(t, body)
+	proxy, _, handler := streamProxy(t, u)
+	proxy.MetadataMaxSize = int64(len(body) / 4)
+	setTestDenylistEntries(t, proxy, denylist.Entry{PURL: "pkg:npm/big@1.0.5", Reason: reason})
+
+	rec := serve(handler, "/big/1.0.5", nil)
+	want := ErrVersionDenied.Error() + ": pkg:npm/big@1.0.5 (reason: " + reason + ")"
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), want) {
+		t.Fatalf("status=%d body=%s, want 403 containing %q", rec.Code, rec.Body.String(), want)
 	}
 }
 

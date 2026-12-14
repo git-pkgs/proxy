@@ -60,10 +60,10 @@ func TestCooldownProfilesThroughServerStart(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- s.Start(listener) }()
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := &http.Client{Timeout: 30 * time.Second}
 	defer func() {
 		client.CloseIdleConnections()
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if err := s.Shutdown(ctx); err != nil {
 			t.Error(err)

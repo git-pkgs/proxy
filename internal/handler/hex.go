@@ -10,7 +10,6 @@ import (
 
 	"github.com/git-pkgs/proxy/internal/metadata/hex"
 	"github.com/git-pkgs/proxy/internal/retention"
-	"google.golang.org/protobuf/encoding/protowire"
 )
 
 const (
@@ -30,16 +29,22 @@ type HexHandler struct {
 	upstreamURL string
 	apiURL      string
 	proxyURL    string
+	// signed is set when the proxy signs the registry itself.
+	signed *hexSigned
 }
 
 // NewHexHandler creates a new Hex.pm protocol handler.
 func NewHexHandler(proxy *Proxy, proxyURL string) *HexHandler {
-	return &HexHandler{
+	h := &HexHandler{
 		proxy:       proxy,
 		upstreamURL: hexUpstream,
 		apiURL:      hexAPIURL,
 		proxyURL:    strings.TrimSuffix(proxyURL, "/"),
 	}
+	if proxy != nil && proxy.HexSigning != nil {
+		h.signed = &hexSigned{h: h, HexSigning: proxy.HexSigning}
+	}
+	return h
 }
 
 // NewHexHandlerWithUpstreams creates a Hex handler with custom repository and
@@ -58,10 +63,26 @@ func (h *HexHandler) Routes() http.Handler {
 	// Package tarballs (cache these)
 	mux.HandleFunc("GET /tarballs/{filename}", h.handleDownload)
 
+	mux.HandleFunc("GET /packages/{name}", h.handlePackages)
+
+	if s := h.signed; s != nil {
+		// The proxy signs the registry with keys of its own, and serves
+		// the key lists that name them.
+		mux.HandleFunc("GET /names", func(w http.ResponseWriter, r *http.Request) {
+			s.serveRegistryFile(w, r, hex.ResourceNames, s.filterNames)
+		})
+		mux.HandleFunc("GET /versions", func(w http.ResponseWriter, r *http.Request) {
+			s.serveRegistryFile(w, r, hex.ResourceVersions, s.filterVersions)
+		})
+		mux.HandleFunc("GET /keys/intermediate", s.serveKeyList)
+		mux.HandleFunc("GET /keys/signing", s.serveKeyList)
+		mux.HandleFunc("GET /public_key", h.proxyUpstream)
+		return mux
+	}
+
 	// Registry freshness signatures must accompany both 200 and 304 responses.
 	mux.HandleFunc("GET /names", h.proxyUpstream)
 	mux.HandleFunc("GET /versions", h.proxyUpstream)
-	mux.HandleFunc("GET /packages/{name}", h.handlePackages)
 
 	// Public keys
 	mux.HandleFunc("GET /public_key", h.proxyUpstream)
@@ -108,6 +129,10 @@ const hexAPIURL = "https://hex.pm"
 func (h *HexHandler) handlePackages(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if name == "" || !h.proxy.cooldownApplies("hex", name) {
+		if h.signed != nil && name != "" {
+			h.handleSignedPackage(w, r, name)
+			return
+		}
 		h.proxyUpstream(w, r)
 		return
 	}
@@ -128,11 +153,22 @@ func (h *HexHandler) handlePackages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	m, err := h.proxy.cachedRewrite(r.Context(), "hex", h.proxyURL, "packages/"+name, docs.doc.body, docs.rewriteDigest(),
+	rewriteName, digest := "packages/"+name, docs.rewriteDigest()
+	if h.signed != nil {
+		if rewriteName, digest, err = h.signed.signedRewrite(r.Context(), rewriteName, digest, nil); err != nil {
+			h.proxy.Logger.Error("failed to sign hex package", "name", name, "error", err)
+			http.Error(w, "failed to verify or sign package", http.StatusBadGateway)
+			return
+		}
+	}
+	m, err := h.proxy.cachedRewrite(r.Context(), "hex", h.proxyURL, rewriteName, docs.doc.body, digest,
 		func([]byte) ([]byte, []string, error) {
 			body, err := h.proxy.decodedMetadataBody(docs.doc)
 			if err != nil {
 				return nil, nil, err
+			}
+			if h.signed != nil {
+				return h.signed.signedPackage(r.Context(), name, body, &docs)
 			}
 			return h.filterPackage(name, body, docs)
 		})
@@ -143,13 +179,49 @@ func (h *HexHandler) handlePackages(w http.ResponseWriter, r *http.Request) {
 	}
 
 	markStale(w, docs.doc.stale || docs.times.stale)
+	if h.signed != nil {
+		h.signed.serve(w, r, m)
+		return
+	}
 	serveHexPackage(w, r, m)
 }
 
+// handleSignedPackage serves a package cooldown doesn't apply to, verified
+// and signed by the proxy.
+func (h *HexHandler) handleSignedPackage(w http.ResponseWriter, r *http.Request, name string) {
+	doc := h.proxy.lookupMetadata(r.Context(), "hex", "packages/"+name, h.upstreamURL+"/packages/"+name, "*/*", "identity", nil)
+	if doc.err != nil {
+		h.proxy.writeMetadataFetchError(w, doc.err)
+		return
+	}
+	rewriteName, digest, err := h.signed.signedRewrite(r.Context(), "packages/"+name, doc.digest, doc.body)
+	if err != nil {
+		h.proxy.Logger.Error("failed to sign hex package", "name", name, "error", err)
+		http.Error(w, "failed to verify or sign package", http.StatusBadGateway)
+		return
+	}
+	m, err := h.proxy.cachedRewrite(r.Context(), "hex", h.proxyURL, rewriteName, doc.body, digest,
+		func(in []byte) ([]byte, []string, error) {
+			body, err := h.proxy.decodedMetadataBody(metadataResult{body: in, contentEncoding: doc.contentEncoding})
+			if err != nil {
+				return nil, nil, err
+			}
+			return h.signed.signedPackage(r.Context(), name, body, nil)
+		})
+	if err != nil {
+		h.proxy.Logger.Error("failed to sign hex package", "name", name, "error", err)
+		http.Error(w, "failed to verify or sign package", http.StatusBadGateway)
+		return
+	}
+	markStale(w, doc.stale)
+	h.signed.serve(w, r, m)
+}
+
 // serveHexPackage writes a package with its validators, or 304 when they
-// show the client's copy is current. The registry file is gzip itself, and
-// Hex clients gunzip it however it is labelled, so it is never compressed
-// again.
+// show the client's copy is current. The registry file is gzip itself and
+// goes out as repo.hex.pm serves it, without a Content-Encoding: Hex since
+// v2.8.0 decodes a body labelled gzip-encoded, and then finds no gzip data
+// to verify.
 func serveHexPackage(w http.ResponseWriter, r *http.Request, m rewrittenMetadata) {
 	w.Header().Set(headerETag, m.etag)
 	if !m.lastModified.IsZero() {
@@ -160,7 +232,6 @@ func serveHexPackage(w http.ResponseWriter, r *http.Request, m rewrittenMetadata
 		return
 	}
 	w.Header().Set(headerContentType, "application/octet-stream")
-	w.Header().Set(headerContentEncoding, "gzip")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(m.content())
 }
@@ -247,13 +318,7 @@ func (h *HexHandler) filterPackage(name string, gzippedData []byte, docs timedDo
 	if err != nil {
 		return nil, nil, err
 	}
-	out, kept, err := hex.FilterPackage(name, signed, hex.Options{
-		Cooldown:        h.proxy.cooldown(),
-		EvaluatedAt:     h.proxy.clock(),
-		Published:       docs.published,
-		WithholdUnknown: docs.withholdUnknown,
-		OnWithheld:      h.cooldownFiltered,
-	})
+	out, kept, err := hex.FilterPackage(name, signed, h.cooldownOptions(docs))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -263,38 +328,24 @@ func (h *HexHandler) filterPackage(name string, gzippedData []byte, docs timedDo
 	return out, kept, nil
 }
 
+// cooldownOptions are the options a package is filtered with, by the
+// publish times in docs.
+func (h *HexHandler) cooldownOptions(docs timedDocuments) hex.Options {
+	return hex.Options{
+		Cooldown:        h.proxy.cooldown(),
+		EvaluatedAt:     h.proxy.clock(),
+		Published:       docs.published,
+		WithholdUnknown: docs.withholdUnknown,
+		Exempt:          h.proxy.cooldownExemption("hex"),
+		OnWithheld:      h.cooldownFiltered,
+	}
+}
+
 // cooldownFiltered logs a release a package was served without and records
 // it for the package page.
 func (h *HexHandler) cooldownFiltered(name, version string, publishedAt time.Time) {
 	h.proxy.Logger.Info("cooldown: filtering hex version", "package", name, "version", version)
 	h.proxy.recordWithheld("hex", name, version, publishedAt)
-}
-
-// filterSignedPackage decompresses gzipped data, with the metadata limit
-// applied, and returns it gzipped without the releases filteredVersions
-// holds and without the signature, since the payload has changed.
-func (h *HexHandler) filterSignedPackage(gzippedData []byte, filteredVersions map[string]bool) ([]byte, error) {
-	signed, err := h.decompressSigned(gzippedData)
-	if err != nil {
-		return nil, err
-	}
-	return hex.FilterSigned(signed, filteredVersions)
-}
-
-// filterPackageReleases filters releases from a Package protobuf message
-// (see hex.FilterReleases).
-func filterPackageReleases(payload []byte, filteredVersions map[string]bool, seen func(string)) ([]byte, error) {
-	return hex.FilterReleases(payload, filteredVersions, seen)
-}
-
-// extractReleaseVersion extracts the version string from a Release message.
-func extractReleaseVersion(release []byte) string {
-	return hex.ReleaseVersion(release)
-}
-
-// extractProtobufBytes extracts a bytes field from a protobuf message by field number.
-func extractProtobufBytes(data []byte, fieldNum protowire.Number) ([]byte, error) {
-	return hex.BytesField(data, fieldNum)
 }
 
 // proxyUpstream forwards a request to hex.pm without caching.

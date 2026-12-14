@@ -9,7 +9,8 @@ func (p *Proxy) WithCooldown(policy CooldownPolicy, shortest time.Duration, long
 	view := &Proxy{
 		DB: p.DB, Storage: p.Storage, Fetcher: p.Fetcher, Resolver: p.Resolver,
 		RouteFor: p.RouteFor, Logger: p.Logger,
-		Cooldown: policy, ShortestCooldown: shortest, LongestCooldown: longest, Denylist: p.Denylist,
+		Cooldown: policy, ShortestCooldown: shortest, LongestCooldown: longest,
+		Denylist: p.Denylist, CooldownExempt: p.CooldownExempt,
 		CacheMetadata: p.CacheMetadata, MetadataTTL: p.MetadataTTL,
 		MetadataRefreshWait: p.MetadataRefreshWait, MetadataStaleMaxAge: p.MetadataStaleMaxAge,
 		MetadataMaxSize: p.MetadataMaxSize, MetadataStreamMaxSize: p.MetadataStreamMaxSize,
@@ -17,7 +18,7 @@ func (p *Proxy) WithCooldown(policy CooldownPolicy, shortest time.Duration, long
 		GradleMaxUploadSize: p.GradleMaxUploadSize, NPMFullMetadata: p.NPMFullMetadata,
 		DirectServe: p.DirectServe, DirectServeTTL: p.DirectServeTTL,
 		HTTPClient: p.HTTPClient,
-		RateLimits: p.RateLimits, HostedNPMScopes: p.HostedNPMScopes,
+		RateLimits: p.RateLimits, HexSigning: p.HexSigning, HostedNPMScopes: p.HostedNPMScopes,
 		HostedComposerVendors: p.HostedComposerVendors, StreamArtifacts: p.StreamArtifacts,
 		Scanners: p.Scanners, ScanSigningKey: p.ScanSigningKey, ScanFetchBaseURL: p.ScanFetchBaseURL,
 		rewrites: p.rewrites, now: p.now, started: p.started, shared: p.sharedProxy(),

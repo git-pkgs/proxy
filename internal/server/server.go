@@ -76,6 +76,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/git-pkgs/proxy/internal/protocol"
@@ -140,6 +141,13 @@ type Server struct {
 	scheduler   *mirror.Scheduler
 	git         *gitcache.Cache
 	cooldown    *cooldownView
+	hexSigning  *handler.HexSigning
+
+	// proxy is the proxy serve configured, once it has, for ReloadDenylist.
+	proxy atomic.Pointer[handler.Proxy]
+	// reloadMu keeps denylist reloads in order, so the last one requested
+	// is the one that stays in place.
+	reloadMu sync.Mutex
 
 	// browseLimits overrides defaultBrowseLimits when set; tests use it.
 	browseLimits archives.StreamOptions
@@ -149,13 +157,21 @@ type Server struct {
 	// background counts the goroutines Start runs until cancel, which
 	// Shutdown waits for before it closes storage and the database.
 	background sync.WaitGroup
-	// waitMetadataRefreshes waits for the proxy's background metadata
-	// refreshes, which use the database and storage Shutdown closes.
-	waitMetadataRefreshes func()
+	// waitDetached waits for the proxy's background metadata refreshes and
+	// the fetches that outlived their requests, which use the database and
+	// storage Shutdown closes.
+	waitDetached func()
 }
 
 // New creates a new Server with the given configuration.
 func New(cfg *config.Config, logger *slog.Logger, buildInfo BuildInfo) (*Server, error) {
+	// The keys are read first, so a key that can't be read stops the
+	// server before it opens anything.
+	hexSigning, err := handler.LoadHexSigning(cfg.Hex.Signing)
+	if err != nil {
+		return nil, fmt.Errorf("configuring hex signing: %w", err)
+	}
+
 	var activityLog *accesslog.Logger
 	if cfg.AccessLog.Path != "" {
 		var err error
@@ -173,7 +189,6 @@ func New(cfg *config.Config, logger *slog.Logger, buildInfo BuildInfo) (*Server,
 
 	// Initialize database
 	var db *database.DB
-	var err error
 
 	switch cfg.Database.Driver {
 	case "postgres":
@@ -235,6 +250,7 @@ func New(cfg *config.Config, logger *slog.Logger, buildInfo BuildInfo) (*Server,
 		accessLog:   activityLog,
 		ecr:         newECRTokens(logger),
 		activity:    upstreamhttp.NewUpstreamActivity(upstreamHosts(&cfg.Upstream)),
+		hexSigning:  hexSigning,
 	}
 	closeAccessLog = false
 	return server, nil
@@ -255,9 +271,12 @@ func (s *Server) Start(listeners ...net.Listener) error {
 	return s.serve(listener)
 }
 
-// mountEnrichmentAPI registers the API endpoints for enrichment data.
-func (s *Server) mountEnrichmentAPI(r chi.Router) {
-	apiHandler := s.newAPIHandler(enrichment.New(s.logger))
+// mountEnrichmentAPI registers the API endpoints for enrichment data. Their
+// vulnerability lookups go through proxy's OSV handler, in process, so they
+// share its cache and reach upstream.osv as the /osv/v1 route does.
+func (s *Server) mountEnrichmentAPI(r chi.Router, proxy *handler.Proxy) {
+	osv := handler.NewOSVHandler(proxy, s.cfg.Upstream.OSV).Routes()
+	apiHandler := s.newAPIHandler(enrichment.New(s.logger, enrichment.WithOSV(osv)))
 	r.Get("/api/package/{ecosystem}/*", apiHandler.HandlePackagePath)
 	r.Get("/api/vulns/{ecosystem}/*", apiHandler.HandleVulnsPath)
 	r.Post("/api/outdated", apiHandler.HandleOutdated)
@@ -323,19 +342,15 @@ func (s *Server) serve(listener net.Listener) error {
 		return fmt.Errorf("configuring scanners: %w", err)
 	}
 	configureMetadata(proxy, s.cfg)
-	s.waitMetadataRefreshes = proxy.WaitForMetadataRefreshes
-	proxy.GradleReadOnly = s.cfg.Gradle.BuildCache.ReadOnly
-	proxy.HostedEnabled = s.cfg.Hosted.Enabled
-	proxy.HostedNPMScopes = s.cfg.Hosted.NPMScopes
-	proxy.HostedComposerVendors = s.cfg.Hosted.ComposerVendors
-	proxy.NPMFullMetadata = s.cfg.Upstream.NPMFullMetadata
-	proxy.GradleMaxUploadSize = s.cfg.ParseGradleBuildCacheMaxUploadSize()
+	s.waitDetached = proxy.WaitForDetached
+	configureEcosystems(proxy, s.cfg, s.hexSigning)
 	proxy.DirectServe = s.cfg.Storage.DirectServe
 	proxy.DirectServeTTL = s.cfg.ParseDirectServeTTL()
 	proxy.StreamArtifacts = !s.cfg.Storage.CacheArtifacts
-	if err := ConfigureDenylist(s.cfg, proxy); err != nil {
+	if err := s.configureDenylist(proxy); err != nil {
 		return err
 	}
+	s.proxy.Store(proxy)
 
 	if err := s.configureGitCache(artifactClient); err != nil {
 		return err
@@ -421,7 +436,7 @@ func (s *Server) serve(listener net.Listener) error {
 		}
 	}
 
-	s.mountEnrichmentAPI(r)
+	s.mountEnrichmentAPI(r, proxy)
 
 	// Start background context (used by mirror jobs and cleanup)
 	bgCtx, bgCancel := context.WithCancel(context.Background())
@@ -500,7 +515,9 @@ func (s *Server) serve(listener net.Listener) error {
 // middleware to r, so it must be called before r has routes.
 func (s *Server) mountProtocolHandlers(r chi.Router, proxy *handler.Proxy) *handler.GitHandler {
 	r.Use(protocol.DecodeDoubleEscapedPath)
-	return s.mountProtocolHandlersAt(r, proxy, s.cfg.BaseURL)
+	git := s.mountProtocolHandlersAt(r, proxy, s.cfg.BaseURL)
+	protocol.MountOSV(r, handler.NewOSVHandler(proxy, s.cfg.Upstream.OSV))
+	return git
 }
 
 func (s *Server) mountProtocolHandlersAt(r chi.Router, proxy *handler.Proxy, baseURL string) *handler.GitHandler {
@@ -509,6 +526,7 @@ func (s *Server) mountProtocolHandlersAt(r chi.Router, proxy *handler.Proxy, bas
 		git = handler.NewGitHandler(proxy, s.git, s.cfg.Upstream).WithBaseURL(baseURL)
 	}
 	protocol.Mount(r, proxy, s.cfg, baseURL, git)
+	s.mountRepositories(r, proxy, baseURL)
 	return git
 }
 
@@ -606,6 +624,18 @@ func configureMetadata(proxy *handler.Proxy, cfg *config.Config) {
 	proxy.MetadataMaxSize = cfg.ParseMetadataMaxSize()
 	proxy.MetadataStreamMaxSize = cfg.ParseMetadataStreamMaxSize()
 	proxy.SetMetadataRewriteCacheSize(cfg.ParseMetadataRewriteCacheSize())
+}
+
+// configureEcosystems sets the proxy's settings for single ecosystems and
+// for hosted packages.
+func configureEcosystems(proxy *handler.Proxy, cfg *config.Config, hexSigning *handler.HexSigning) {
+	proxy.GradleReadOnly = cfg.Gradle.BuildCache.ReadOnly
+	proxy.GradleMaxUploadSize = cfg.ParseGradleBuildCacheMaxUploadSize()
+	proxy.HexSigning = hexSigning
+	proxy.HostedEnabled = cfg.Hosted.Enabled
+	proxy.HostedNPMScopes = cfg.Hosted.NPMScopes
+	proxy.HostedComposerVendors = cfg.Hosted.ComposerVendors
+	proxy.NPMFullMetadata = cfg.Upstream.NPMFullMetadata
 }
 
 func configureScanning(proxy *handler.Proxy, cfg config.ScanningConfig, baseURL string, logger *slog.Logger) (*scanner.Group, error) {
@@ -775,8 +805,8 @@ func (s *Server) waitForBackground(ctx context.Context) {
 	done := make(chan struct{})
 	go func() {
 		s.background.Wait()
-		if s.waitMetadataRefreshes != nil {
-			s.waitMetadataRefreshes()
+		if s.waitDetached != nil {
+			s.waitDetached()
 		}
 		close(done)
 	}()

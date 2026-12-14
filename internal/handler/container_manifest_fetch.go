@@ -63,18 +63,23 @@ type capturedResponse struct {
 }
 
 func (h *ContainerHandler) captureResponse(resp *http.Response) *capturedResponse {
-	captured := &capturedResponse{status: resp.StatusCode, header: resp.Header.Clone()}
-	if resp.Request != nil && resp.Request.Method == http.MethodHead {
-		return captured
-	}
 	limit := h.proxy.MetadataMaxSize
 	if limit <= 0 {
 		limit = defaultMetadataMaxSize
 	}
-	captured.body, captured.readErr = io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	captured := readResponsePrefix(resp, limit)
 	if captured.readErr == nil && int64(len(captured.body)) > limit {
 		captured.body, captured.readErr = captured.body[:limit], ErrMetadataTooLarge
 	}
+	return captured
+}
+
+func readResponsePrefix(resp *http.Response, limit int64) *capturedResponse {
+	captured := &capturedResponse{status: resp.StatusCode, header: resp.Header.Clone()}
+	if resp.Request != nil && resp.Request.Method == http.MethodHead {
+		return captured
+	}
+	captured.body, captured.readErr = io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	captured.trailer = resp.Trailer.Clone()
 	return captured
 }
@@ -84,17 +89,20 @@ type failingReader struct{ err error }
 func (f failingReader) Read([]byte) (int, error) { return 0, f.err }
 
 func (c *capturedResponse) write(p *Proxy, w http.ResponseWriter, r *http.Request) {
+	p.relayResponse(w, r, c.response(), copyContainerManifestHeaders)
+}
+
+func (c *capturedResponse) response() *http.Response {
 	var body io.Reader = bytes.NewReader(c.body)
 	if c.readErr != nil {
 		body = io.MultiReader(body, failingReader{c.readErr})
 	}
-	resp := &http.Response{
+	return &http.Response{
 		StatusCode: c.status,
 		Header:     c.header.Clone(),
 		Trailer:    c.trailer.Clone(),
 		Body:       io.NopCloser(body),
 	}
-	p.relayResponse(w, r, resp, copyContainerManifestHeaders)
 }
 
 // coalescedManifest runs the upstream part of a manifest request once for

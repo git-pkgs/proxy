@@ -190,8 +190,8 @@ func (h *GoHandler) handleDownload(w http.ResponseWriter, r *http.Request, modul
 		http.NotFound(w, r)
 		return
 	}
-	if h.proxy.versionDenied("golang", decodedModule, unescaped) {
-		http.Error(w, ErrVersionDenied.Error()+": "+canonicalVersionPURL("golang", decodedModule, unescaped), http.StatusForbidden)
+	if err := h.proxy.versionDenial("golang", decodedModule, unescaped); err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
 	if h.checkCooldown(w, r, module, decodedModule, unescaped) {

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/git-pkgs/proxy/internal/handler"
+	"github.com/git-pkgs/proxy/internal/metadata/rpm"
 	"github.com/git-pkgs/registries"
 )
 
@@ -95,7 +96,7 @@ func (m *Mirror) mirrorRPM(ctx context.Context, pv PackageVersion, tracker *prog
 		return
 	}
 	filePath := path.Clean(strings.TrimPrefix(artifact.URL, upstreamURL+"/"))
-	name, version, _ := handler.OSPackageIdentity("rpm", filePath)
+	name, version, _ := rpm.PathIdentity(filePath)
 	if name == "" {
 		fail(fmt.Errorf("%s isn't a package file the RPM handler serves", filePath))
 		return

@@ -105,14 +105,14 @@ func TestHexHandlerUsesConfiguredAPIUpstream(t *testing.T) {
 
 func TestPyPIHandlerRewritesConfiguredDownloadUpstream(t *testing.T) {
 	h := NewPyPIHandlerWithUpstreams(
-		nil,
+		testProxy(),
 		"https://proxy.example.com",
 		"https://upstream.example.com/pypi",
 		"https://upstream.example.com/pypi",
 	)
 	body := []byte(`<a href="https://upstream.example.com/pypi/packages/packages/ab/demo.whl#sha256=abc">demo</a>`)
 	want := `<a href="https://proxy.example.com/pypi/packages/packages/packages/ab/demo.whl#sha256=abc">demo</a>`
-	if got := string(h.rewriteSimpleHTML(body, nil)); got != want {
+	if got := string(h.rewriteSimpleHTML("demo", body, nil)); got != want {
 		t.Errorf("rewritten HTML = %q, want %q", got, want)
 	}
 }

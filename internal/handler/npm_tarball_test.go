@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/git-pkgs/cooldown"
+	"github.com/git-pkgs/proxy/internal/jsonscan"
 	registryclient "github.com/git-pkgs/registries/client"
 	"github.com/git-pkgs/registries/fetch"
 )
@@ -47,7 +48,10 @@ func TestNPMContentAddressedTarball(t *testing.T) {
 			if metadata.Code != http.StatusOK {
 				t.Fatalf("metadata status = %d: %s", metadata.Code, metadata.Body.String())
 			}
-			tarball := npmVersionTarball(metadata.Body.Bytes(), testVersion100)
+			tarball, _, err := jsonscan.LookupString(metadata.Body.Bytes(), "versions", testVersion100, "dist", "tarball")
+			if err != nil {
+				t.Fatal(err)
+			}
 			if want := "http://proxy.test/npm/@example/widget/-/widget-1.0.0.tgz"; tarball != want {
 				t.Fatalf("rewritten tarball = %q, want %q", tarball, want)
 			}
@@ -419,8 +423,8 @@ func TestNPMTarballCooldownRefreshIgnoresSharedStale(t *testing.T) {
 	blocked.Store(true)
 	other := make(chan error, 1)
 	go func() {
-		_, err := p.storedMetadataDocument(context.Background(), "npm", cacheKey, packumentURL, accept, h.packumentStreamValidator())
-		other <- err
+		res := p.storedMetadata(context.Background(), "npm", cacheKey, packumentURL, accept, "", h.packumentStreamValidator(), "")
+		other <- res.err
 	}()
 	<-arrived
 

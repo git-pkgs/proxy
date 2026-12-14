@@ -33,6 +33,9 @@ type CooldownOptions struct {
 	// newest version back, only as far as versions can be in cooldown, so
 	// a caller can look times up lazily. An error ends the walk.
 	PublishTime func(version string) (time.Time, error)
+	// Exempt reports the versions cooldown lets through whatever their age
+	// (cooldown.exempt). Their times are not read. Nil exempts none.
+	Exempt func(version string) bool
 	// OnWithheld is called synchronously for each version cooldown holds
 	// back, with its publish time.
 	OnWithheld func(version string, publishedAt time.Time)
@@ -139,6 +142,11 @@ func Withheld(packagePURL string, updated time.Time, versions []string, o Cooldo
 
 	withheld := map[string]bool{}
 	for _, v := range sorted {
+		if o.Exempt != nil && o.Exempt(v) {
+			// Kept, and the walk goes on: an exempt version says nothing
+			// about the age of the ones below it.
+			continue
+		}
 		var published time.Time
 		if o.PublishTime != nil {
 			var err error

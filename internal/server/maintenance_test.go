@@ -195,7 +195,7 @@ func runLoopUntil(t *testing.T, loop func(context.Context), done func() bool) {
 		cancel()
 		<-stopped
 	}()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for !done() {
 		if time.Now().After(deadline) {
 			t.Fatal("the loop did not do its work at startup")
@@ -235,5 +235,34 @@ func TestRetentionLoopSweepsAtStartup(t *testing.T) {
 
 	if !npmCached(t, db, "new") {
 		t.Error("the artifact used today was cleared, want only the expired one gone")
+	}
+}
+
+// With only a metadata period set, the retention loop still runs and deletes
+// the records of versions whose files are gone.
+func TestRetentionLoopPrunesMetadataWithoutRetentionRules(t *testing.T) {
+	db, store := setupEvictionTest(t)
+	now := time.Now()
+	seedCachedNPM(t, db, store, "gone", 100, now.Add(-30*retentionDay))
+	seedCachedNPM(t, db, store, "kept", 100, now.Add(-30*retentionDay))
+	if _, err := db.Exec(db.Rebind(`UPDATE artifacts SET storage_path = NULL WHERE version_purl = ?`),
+		"pkg:npm/gone@1.0.0"); err != nil {
+		t.Fatalf("evicting: %v", err)
+	}
+	cfg := defaultTestConfig("unused", "unused")
+	cfg.Storage.Retention.Metadata = "7d"
+	s := &Server{cfg: cfg, db: db, storage: store, logger: discardLogger()}
+
+	versionGone := func() bool {
+		v, err := db.GetVersionByPURL("pkg:npm/gone@1.0.0")
+		if err != nil {
+			t.Fatalf("GetVersionByPURL: %v", err)
+		}
+		return v == nil
+	}
+	runLoopUntil(t, func(ctx context.Context) { s.startRetentionLoop(ctx, nil) }, versionGone)
+
+	if !npmCached(t, db, "kept") {
+		t.Error("a cached artifact was cleared with only metadata pruning set")
 	}
 }

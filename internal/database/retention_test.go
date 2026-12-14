@@ -199,6 +199,9 @@ func TestClearExpiredArtifact(t *testing.T) {
 		if err != nil || cleared {
 			t.Errorf("ClearExpiredArtifact(moved record) = %v, %v, want false, nil", cleared, err)
 		}
+		if got := queuedPaths(t, db); len(got) != 0 {
+			t.Errorf("queued %v, want nothing while no record gave up its path", got)
+		}
 
 		cleared, err = db.ClearExpiredArtifact("pkg:npm/stale@1.0.0", "stale.tgz", stalePath, cutoff)
 		if err != nil || !cleared {

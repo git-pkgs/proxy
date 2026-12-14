@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -83,6 +84,22 @@ func TestStreamAcquireResolvedMiss(t *testing.T) {
 	}
 	if fetcher.calls.Load() != 1 || registry.calls.Load() != 2 {
 		t.Fatalf("downloads=%d resolutions=%d; want 1 and 2", fetcher.calls.Load(), registry.calls.Load())
+	}
+}
+
+func TestStreamAcquireResolvedURLDoesNotReceiveRequestHeaders(t *testing.T) {
+	p, _, _, fetcher := setupTestProxy(t)
+	fetcher.artifact = artifactBody("tarball")
+	result, err := p.StreamAcquire(t.Context(), ArtifactRequest{
+		Ecosystem: "npm", Name: "demo", Version: "1.0.0",
+		Headers: http.Header{"Authorization": {"Bearer direct-download-token"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	drain(result)
+	if !fetcher.fetchCalled || len(fetcher.fetchedHeader) != 0 {
+		t.Errorf("resolved fetch called=%t headers=%v, want a fetch without request headers", fetcher.fetchCalled, fetcher.fetchedHeader)
 	}
 }
 

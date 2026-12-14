@@ -147,8 +147,15 @@ func TestLateLeaderKeepsRefreshedEntry(t *testing.T) {
 	fetcher.fetchErr = errors.New("must not fetch")
 	upstream := sha256Hex("new bytes")
 
-	res, err := proxy.coalescedFetchFromURL(context.Background(),
-		"npm", "pkg", "1.0.0", staleFilename, stalePkgPURL, staleVersionPURL, staleURL, nil, upstream, "")
+	req, err := proxy.prepare(t.Context(), ArtifactRequest{
+		Ecosystem: "npm", Name: "pkg", Version: "1.0.0", Filename: staleFilename,
+		DownloadURL: staleURL, Digest: "sha256:" + upstream,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, recheck, commit := proxy.fetchKey(req)
+	res, err := proxy.coalesceFetch(t.Context(), key, recheck, commit)
 	if err != nil {
 		t.Fatalf("late leader failed: %v", err)
 	}

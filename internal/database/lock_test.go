@@ -264,9 +264,9 @@ func TestFetchLeases(t *testing.T) {
 
 	acquire := func(owner string, ttl time.Duration) bool {
 		t.Helper()
-		ok, err := db.AcquireFetchLease("k", owner, ttl)
+		ok, err := db.acquireFetchLease("k", owner, ttl)
 		if err != nil {
-			t.Fatalf("AcquireFetchLease(%s): %v", owner, err)
+			t.Fatalf("acquireFetchLease(%s): %v", owner, err)
 		}
 		return ok
 	}
@@ -276,20 +276,20 @@ func TestFetchLeases(t *testing.T) {
 	if acquire("b", time.Minute) {
 		t.Fatal("b took a lease a holds")
 	}
-	if held, err := db.RenewFetchLease("k", "b", time.Minute); err != nil || held {
+	if held, err := db.renewFetchLease("k", "b", time.Minute); err != nil || held {
 		t.Fatalf("b renewed a's lease: %v, %v", held, err)
 	}
-	if held, err := db.RenewFetchLease("k", "a", time.Minute); err != nil || !held {
+	if held, err := db.renewFetchLease("k", "a", time.Minute); err != nil || !held {
 		t.Fatalf("a could not renew its lease: %v, %v", held, err)
 	}
 	// Only the owner can release it.
-	if err := db.ReleaseFetchLease("k", "b"); err != nil {
+	if err := db.releaseFetchLease("k", "b"); err != nil {
 		t.Fatal(err)
 	}
 	if acquire("b", time.Minute) {
 		t.Fatal("b's release dropped a's lease")
 	}
-	if err := db.ReleaseFetchLease("k", "a"); err != nil {
+	if err := db.releaseFetchLease("k", "a"); err != nil {
 		t.Fatal(err)
 	}
 	if !acquire("b", time.Millisecond) {
@@ -312,36 +312,73 @@ func TestFetchLeaseFailure(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 
-	if ok, err := db.AcquireFetchLease("k", "a", time.Minute); err != nil || !ok {
+	if ok, err := db.acquireFetchLease("k", "a", time.Minute); err != nil || !ok {
 		t.Fatalf("a could not take a free lease: %v, %v", ok, err)
 	}
-	if owner, failed, ok, err := db.FetchLeaseHolder("k"); err != nil || !ok || owner != "a" || failed {
-		t.Fatalf("FetchLeaseHolder = %q, failed %v, ok %v, %v; want a's live lease", owner, failed, ok, err)
+	if owner, failed, ok, err := db.fetchLeaseHolder("k"); err != nil || !ok || owner != "a" || failed {
+		t.Fatalf("fetchLeaseHolder = %q, failed %v, ok %v, %v; want a's live lease", owner, failed, ok, err)
 	}
 	// A failed lease stays readable for those waiting on it, and is free to
 	// take.
-	if err := db.FailFetchLease("k", "b"); err != nil {
+	if err := db.failFetchLease("k", "b"); err != nil {
 		t.Fatal(err)
 	}
-	if _, failed, _, _ := db.FetchLeaseHolder("k"); failed {
+	if _, failed, _, _ := db.fetchLeaseHolder("k"); failed {
 		t.Fatal("b failed a's lease")
 	}
-	if err := db.FailFetchLease("k", "a"); err != nil {
+	if err := db.failFetchLease("k", "a"); err != nil {
 		t.Fatal(err)
 	}
-	if owner, failed, ok, err := db.FetchLeaseHolder("k"); err != nil || !ok || owner != "a" || !failed {
-		t.Fatalf("FetchLeaseHolder = %q, failed %v, ok %v, %v; want a's failed lease", owner, failed, ok, err)
+	if owner, failed, ok, err := db.fetchLeaseHolder("k"); err != nil || !ok || owner != "a" || !failed {
+		t.Fatalf("fetchLeaseHolder = %q, failed %v, ok %v, %v; want a's failed lease", owner, failed, ok, err)
 	}
-	if ok, err := db.AcquireFetchLease("k", "b", time.Minute); err != nil || !ok {
+	if ok, err := db.acquireFetchLease("k", "b", time.Minute); err != nil || !ok {
 		t.Fatalf("b could not take a's failed lease: %v, %v", ok, err)
 	}
-	if owner, failed, _, _ := db.FetchLeaseHolder("k"); owner != "b" || failed {
+	if owner, failed, _, _ := db.fetchLeaseHolder("k"); owner != "b" || failed {
 		t.Fatalf("after takeover: owner %q, failed %v", owner, failed)
 	}
-	if err := db.ReleaseFetchLease("k", "b"); err != nil {
+	if err := db.releaseFetchLease("k", "b"); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, ok, err := db.FetchLeaseHolder("k"); err != nil || ok {
-		t.Fatalf("FetchLeaseHolder after release: ok %v, %v", ok, err)
+	if _, _, ok, err := db.fetchLeaseHolder("k"); err != nil || ok {
+		t.Fatalf("fetchLeaseHolder after release: ok %v, %v", ok, err)
+	}
+}
+
+// TryFetchLease gives each lease its own holder: a second take of a held key
+// gets none, and only the lease that holds the key can renew or release it.
+func TestTryFetchLease(t *testing.T) {
+	db := createTestPostgresDB(t)
+	if db == nil {
+		t.Skip("PROXY_DATABASE_URL not set")
+	}
+	defer func() { _ = db.Close() }()
+
+	first, err := db.TryFetchLease("artifact", "pkg:npm/left-pad@1.3.0", time.Minute)
+	if err != nil || first == nil {
+		t.Fatalf("TryFetchLease on a free key = %v, %v", first, err)
+	}
+	if second, err := db.TryFetchLease("artifact", "pkg:npm/left-pad@1.3.0", time.Minute); err != nil || second != nil {
+		t.Fatalf("TryFetchLease on a held key = %v, %v; want none", second, err)
+	}
+	if other, err := db.TryFetchLease("metadata", "pkg:npm/left-pad@1.3.0", time.Minute); err != nil || other == nil {
+		t.Fatalf("TryFetchLease for another kind = %v, %v; want its own lease", other, err)
+	}
+	holder, failed, ok, err := db.FetchLeaseHolder("artifact", "pkg:npm/left-pad@1.3.0")
+	if err != nil || !ok || failed || holder != first.owner {
+		t.Fatalf("FetchLeaseHolder = %q, %v, %v, %v; want the first lease's live holder", holder, failed, ok, err)
+	}
+	if held, err := first.Renew(time.Minute); err != nil || !held {
+		t.Fatalf("Renew = %v, %v; want held", held, err)
+	}
+	if err := first.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok, err := db.FetchLeaseHolder("artifact", "pkg:npm/left-pad@1.3.0"); err != nil || ok {
+		t.Fatalf("FetchLeaseHolder after Release: ok %v, %v; want none", ok, err)
+	}
+	if held, err := first.Renew(time.Minute); err != nil || held {
+		t.Fatalf("Renew after Release = %v, %v; want not held", held, err)
 	}
 }

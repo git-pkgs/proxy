@@ -5,7 +5,6 @@ import (
 	"compress/gzip"
 	cryptorand "crypto/rand"
 	"encoding/json"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -92,127 +91,6 @@ func buildHexSigned(payload []byte) []byte {
 	return buf.Bytes()
 }
 
-func TestHexFilterPackageReleases(t *testing.T) {
-	pkg := buildHexPackage("phoenix", []string{testVersion100, "2.0.0", "3.0.0"})
-
-	filtered, err := filterPackageReleases(pkg, map[string]bool{"2.0.0": true}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Extract remaining versions
-	var versions []string
-	data := filtered
-	for len(data) > 0 {
-		num, wtype, n := protowire.ConsumeTag(data)
-		if n < 0 {
-			break
-		}
-		data = data[n:]
-		switch wtype {
-		case protowire.BytesType:
-			v, vn := protowire.ConsumeBytes(data)
-			if vn < 0 {
-				break
-			}
-			if num == 1 { // release field
-				version := extractReleaseVersion(v)
-				if version != "" {
-					versions = append(versions, version)
-				}
-			}
-			data = data[vn:]
-		case protowire.VarintType:
-			_, vn := protowire.ConsumeVarint(data)
-			if vn < 0 {
-				break
-			}
-			data = data[vn:]
-		}
-	}
-
-	if len(versions) != 2 {
-		t.Fatalf("expected 2 versions, got %d: %v", len(versions), versions)
-	}
-	if versions[0] != testVersion100 || versions[1] != "3.0.0" {
-		t.Errorf("expected [1.0.0, 3.0.0], got %v", versions)
-	}
-}
-
-func TestHexFilterSignedPackage(t *testing.T) {
-	pkg := buildHexPackage("phoenix", []string{testVersion100, "2.0.0"})
-	gzipped := buildHexSigned(pkg)
-
-	h := &HexHandler{
-		proxy:    testProxy(),
-		proxyURL: "http://proxy.local",
-	}
-
-	filtered, err := h.filterSignedPackage(gzipped, map[string]bool{"2.0.0": true})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Decompress and check
-	gr, err := gzip.NewReader(bytes.NewReader(filtered))
-	if err != nil {
-		t.Fatal(err)
-	}
-	signed, err := io.ReadAll(gr)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	payload, err := extractProtobufBytes(signed, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Check that only version 1.0.0 remains
-	version := extractReleaseVersion(mustExtractFirstRelease(t, payload))
-	if version != testVersion100 {
-		t.Errorf("expected version 1.0.0, got %s", version)
-	}
-
-	// Verify no signature in the output
-	_, err = extractProtobufBytes(signed, 2)
-	if err == nil {
-		t.Error("expected no signature in filtered output")
-	}
-}
-
-func mustExtractFirstRelease(t *testing.T, payload []byte) []byte {
-	t.Helper()
-	data := payload
-	for len(data) > 0 {
-		num, wtype, n := protowire.ConsumeTag(data)
-		if n < 0 {
-			t.Fatal("invalid protobuf")
-		}
-		data = data[n:]
-		if wtype == protowire.BytesType {
-			v, vn := protowire.ConsumeBytes(data)
-			if vn < 0 {
-				t.Fatal("invalid bytes")
-			}
-			if num == 1 {
-				return v
-			}
-			data = data[vn:]
-		}
-	}
-	t.Fatal("no release found")
-	return nil
-}
-
-func TestHexExtractReleaseVersion(t *testing.T) {
-	release := buildHexRelease("1.2.3")
-	version := extractReleaseVersion(release)
-	if version != "1.2.3" {
-		t.Errorf("expected 1.2.3, got %s", version)
-	}
-}
-
 func TestHexHandlePackagesWithCooldown(t *testing.T) {
 	now := time.Now()
 	oldTime := now.Add(-7 * 24 * time.Hour).Format(time.RFC3339Nano)
@@ -232,7 +110,7 @@ func TestHexHandlePackagesWithCooldown(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/packages/testpkg":
-			w.Header().Set("Content-Encoding", "gzip")
+			w.Header().Set("Content-Type", "application/octet-stream")
 			_, _ = w.Write(gzippedProto)
 		case "/api/packages/testpkg":
 			w.Header().Set("Content-Type", "application/json")
@@ -248,61 +126,14 @@ func TestHexHandlePackagesWithCooldown(t *testing.T) {
 		Default: "3d",
 	}
 
-	// Override hexAPIURL for testing by using the upstream URL
-	h := &HexHandler{
-		proxy:       proxy,
-		upstreamURL: upstream.URL,
-		proxyURL:    "http://proxy.local",
+	h := NewHexHandlerWithUpstreams(proxy, "http://proxy.test", upstream.URL, upstream.URL)
+	w := getWith(t, h.Routes(), "/packages/testpkg", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
 	}
-
-	// We need to override the API URL - but it's a const. Let's test via the lower-level methods instead.
-	// Test fetchFilteredVersions by making a request to the API endpoint
-	// Actually, let me test the full flow through handlePackages
-
-	req := httptest.NewRequest(http.MethodGet, "/packages/testpkg", nil)
-	req.SetPathValue("name", "testpkg")
-	w := httptest.NewRecorder()
-
-	// Since hexAPIURL is a const pointing to hex.pm, we can't easily override it in tests.
-	// Instead test the protobuf filtering directly which is the core logic.
-	filtered, err := h.filterSignedPackage(gzippedProto, map[string]bool{"2.0.0": true})
-	if err != nil {
-		t.Fatal(err)
+	if versions := hexVersions(t, w.Body.Bytes()); len(versions) != 1 || versions[0] != testVersion100 {
+		t.Errorf("filtered versions = %v, want [%s]", versions, testVersion100)
 	}
-
-	// Verify only version 1.0.0 survives
-	gr, _ := gzip.NewReader(bytes.NewReader(filtered))
-	signed, _ := io.ReadAll(gr)
-	payload, _ := extractProtobufBytes(signed, 1)
-
-	var versions []string
-	data := payload
-	for len(data) > 0 {
-		num, wtype, n := protowire.ConsumeTag(data)
-		if n < 0 {
-			break
-		}
-		data = data[n:]
-		if wtype == protowire.BytesType {
-			v, vn := protowire.ConsumeBytes(data)
-			if vn < 0 {
-				break
-			}
-			if num == 1 {
-				if ver := extractReleaseVersion(v); ver != "" {
-					versions = append(versions, ver)
-				}
-			}
-			data = data[vn:]
-		}
-	}
-
-	if len(versions) != 1 || versions[0] != testVersion100 {
-		t.Errorf("expected [1.0.0], got %v", versions)
-	}
-
-	_ = w
-	_ = req
 }
 
 func TestHexHandlePackagesWithoutCooldown(t *testing.T) {

@@ -40,7 +40,13 @@ type Options struct {
 	Cooldown    CooldownPolicy
 	EvaluatedAt time.Time
 	// Denied reports whether the denylist names a version of a package.
+	// The simple API rewrites pass the project as a file's name spells it,
+	// or "" for the PEP 700 versions list, since a page lists one project's
+	// files; a caller that knows the page's project can ignore name.
 	Denied func(name, version string) bool
+	// Exempt reports whether cooldown lets a version of a package through
+	// whatever its age (cooldown.exempt). Nil exempts none.
+	Exempt func(name, version string) bool
 	// Optional callbacks report changes synchronously. OnFiltered is called
 	// for each release the JSON API rewrite leaves out, OnWithheld for each
 	// of those that cooldown held back, with its newest upload time.
@@ -55,14 +61,26 @@ var (
 	simpleLinkTextRe = regexp.MustCompile(`>([^<]+)</a>`)
 )
 
+// simpleFilter returns whether a simple page leaves out the files of a
+// version: one in filteredVersions or one o.Denied names. It returns nil when
+// the page leaves out nothing.
+func simpleFilter(filteredVersions map[string]bool, o Options) func(name, version string) bool {
+	if len(filteredVersions) == 0 && o.Denied == nil {
+		return nil
+	}
+	filteredVersions = canonicalVersions(filteredVersions)
+	return func(name, version string) bool {
+		return version != "" && (filteredVersions[CanonicalVersion(version)] || o.denied(name, version))
+	}
+}
+
 // RewriteSimpleHTML rewrites package URLs in simple API HTML to point at the
-// proxy. Links for the versions in filteredVersions are removed entirely.
+// proxy. Links for the versions in filteredVersions and those o.Denied names
+// are removed entirely.
 func RewriteSimpleHTML(body []byte, filteredVersions map[string]bool, o Options) []byte {
-	if len(filteredVersions) > 0 {
-		filteredVersions = canonicalVersions(filteredVersions)
+	if filter := simpleFilter(filteredVersions, o); filter != nil {
 		withheld := func(label []byte) bool {
-			_, version := FilenameIdentity(strings.TrimSpace(string(label)))
-			return version != "" && filteredVersions[CanonicalVersion(version)]
+			return filter(FilenameIdentity(strings.TrimSpace(string(label))))
 		}
 		if hasWithheldLabel(body, withheld) {
 			body = simpleLinkRe.ReplaceAllFunc(body, func(match []byte) []byte {
@@ -140,13 +158,13 @@ func RewriteDownloadHrefs(body []byte, o Options) []byte {
 	return append(out, body[done:]...)
 }
 
-// FilterSimpleHTMLLinks removes the links to files of the given versions,
-// read from their hrefs rather than their display text. Tokenization handles
-// single quotes, entity escaping and nested link text without reserializing
-// the rest of the index.
-func FilterSimpleHTMLLinks(body []byte, versions map[string]bool) []byte {
-	versions = canonicalVersions(versions)
-	if len(versions) == 0 {
+// FilterSimpleHTMLLinks removes the links to files of the given versions and
+// of those o.Denied names, read from their hrefs rather than their display
+// text. Tokenization handles single quotes, entity escaping and nested link
+// text without reserializing the rest of the index.
+func FilterSimpleHTMLLinks(body []byte, versions map[string]bool, o Options) []byte {
+	filter := simpleFilter(versions, o)
+	if filter == nil {
 		return body
 	}
 	var result bytes.Buffer
@@ -161,7 +179,7 @@ func FilterSimpleHTMLLinks(body []byte, versions map[string]bool) []byte {
 		if tokenType == html.StartTagToken || tokenType == html.SelfClosingTagToken {
 			token := z.Token()
 			if token.Data == "a" {
-				skip = deniedSimpleLink(token, versions)
+				skip = deniedSimpleLink(token, filter)
 			}
 		} else if tokenType == html.EndTagToken && z.Token().Data == "a" {
 			if skip {
@@ -175,7 +193,7 @@ func FilterSimpleHTMLLinks(body []byte, versions map[string]bool) []byte {
 	}
 }
 
-func deniedSimpleLink(token html.Token, versions map[string]bool) bool {
+func deniedSimpleLink(token html.Token, filter func(name, version string) bool) bool {
 	for _, attr := range token.Attr {
 		if attr.Key != "href" {
 			continue
@@ -184,8 +202,7 @@ func deniedSimpleLink(token html.Token, versions map[string]bool) bool {
 		if err != nil {
 			continue
 		}
-		_, version := FilenameIdentity(path.Base(u.Path))
-		if versions[CanonicalVersion(version)] {
+		if filter(FilenameIdentity(path.Base(u.Path))) {
 			return true
 		}
 	}
@@ -193,13 +210,11 @@ func deniedSimpleLink(token html.Token, versions map[string]bool) bool {
 }
 
 // RewriteSimpleJSON rewrites a PEP 691 simple API document: file URLs point
-// at the proxy, and the files and versions of filteredVersions are left out.
+// at the proxy, and the files and versions of filteredVersions and those
+// o.Denied names are left out.
 //
 // A document as registries write it is rewritten in place: members and file
-// entries keep the order and bytes upstream sent, apart from the URLs. One a
-// client could read differently from the filter is decoded and encoded
-// again instead, which writes each member once, in a fixed order, as valid
-// UTF-8.
+// entries keep the order and bytes upstream sent, apart from the URLs.
 func RewriteSimpleJSON(body []byte, filteredVersions map[string]bool, o Options) ([]byte, error) {
 	out, err := rewriteSimpleJSONInPlace(body, filteredVersions, o)
 	if errors.Is(err, errUnusualDocument) {
@@ -220,7 +235,7 @@ func rewriteSimpleJSONInPlace(body []byte, filteredVersions map[string]bool, o O
 	if !utf8.Valid(body) || bytes.Contains(body, []byte(`\ud`)) || bytes.Contains(body, []byte(`\uD`)) {
 		return nil, errUnusualDocument
 	}
-	doc := simpleDocument{body: body, filtered: canonicalVersions(filteredVersions), filesAt: -1, versionsAt: -1}
+	doc := simpleDocument{body: body, filter: simpleFilter(filteredVersions, o), filesAt: -1, versionsAt: -1}
 	end, err := jsonscan.WalkObject(body, 0, doc.member)
 	if errors.Is(err, errUnusualDocument) {
 		return nil, err
@@ -268,7 +283,7 @@ func rewriteSimpleJSONDecoded(body []byte, filteredVersions map[string]bool, o O
 	if !ok {
 		return nil, errors.New("pypi simple json response has no files array")
 	}
-	filteredVersions = canonicalVersions(filteredVersions)
+	filter := simpleFilter(filteredVersions, o)
 
 	rewrittenFiles := make([]any, 0, len(files))
 	for _, file := range files {
@@ -278,11 +293,8 @@ func rewriteSimpleJSONDecoded(body []byte, filteredVersions map[string]bool, o O
 			continue
 		}
 
-		if filename, ok := entry["filename"].(string); ok {
-			_, version := FilenameIdentity(filename)
-			if version != "" && filteredVersions[CanonicalVersion(version)] {
-				continue
-			}
+		if filename, ok := entry["filename"].(string); ok && filter != nil && filter(FilenameIdentity(filename)) {
+			continue
 		}
 
 		rewriteURLEntry(entry, o)
@@ -293,10 +305,10 @@ func rewriteSimpleJSONDecoded(body []byte, filteredVersions map[string]bool, o O
 
 	// The versions list (PEP 700) loses the filtered versions too, whose
 	// files were all left out above.
-	if versions, ok := metadata["versions"].([]any); ok && len(filteredVersions) > 0 {
+	if versions, ok := metadata["versions"].([]any); ok && filter != nil {
 		keptVersions := make([]any, 0, len(versions))
 		for _, v := range versions {
-			if version, ok := v.(string); ok && filteredVersions[CanonicalVersion(version)] {
+			if version, ok := v.(string); ok && filter("", version) {
 				continue
 			}
 			keptVersions = append(keptVersions, v)
@@ -329,9 +341,9 @@ func namedLike(quoted []byte, a, b string) bool {
 // top-level members, the file entries it keeps and, when versions are
 // filtered, the elements of the versions list it keeps.
 type simpleDocument struct {
-	body     []byte
-	filtered map[string]bool
-	members  []jsonscan.Member
+	body    []byte
+	filter  func(name, version string) bool // nil when nothing is left out
+	members []jsonscan.Member
 	// filesAt and versionsAt index the files and versions members, or are
 	// -1. filesListed is whether the files member is an array.
 	filesAt, versionsAt int
@@ -369,7 +381,7 @@ func (d *simpleDocument) member(keyStart, keyEnd, valStart int) (int, error) {
 		}
 	case isVersions:
 		d.versionsAt = len(d.members)
-		if body[valStart] == '[' && len(d.filtered) > 0 {
+		if body[valStart] == '[' && d.filter != nil {
 			d.versions = []jsonscan.Member{}
 			valEnd, err = jsonscan.WalkArray(body, valStart, d.version)
 		} else {
@@ -396,12 +408,9 @@ func (d *simpleDocument) file(start int) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if len(d.filtered) > 0 {
-		if filename, ok := jsonString(body, d.filename); ok {
-			_, version := FilenameIdentity(filename)
-			if version != "" && d.filtered[CanonicalVersion(version)] {
-				return end, nil
-			}
+	if d.filter != nil {
+		if filename, ok := jsonString(body, d.filename); ok && d.filter(FilenameIdentity(filename)) {
+			return end, nil
 		}
 	}
 	file := simpleFile{start: start, end: end}
@@ -437,7 +446,7 @@ func (d *simpleDocument) version(start int) (int, error) {
 		return 0, err
 	}
 	element := jsonscan.Member{ValStart: start, ValEnd: end}
-	if version, ok := jsonString(d.body, element); !ok || !d.filtered[CanonicalVersion(version)] {
+	if version, ok := jsonString(d.body, element); !ok || !d.filter("", version) {
 		d.versions = append(d.versions, element)
 	}
 	return end, nil
@@ -564,7 +573,7 @@ func filterAndRewriteReleases(metadata map[string]any, packageName, packagePURL 
 		denied := o.denied(packageName, version)
 		held, publishedAt := false, time.Time{}
 		if !denied {
-			held, publishedAt = heldBack(packagePURL, files, o)
+			held, publishedAt = heldBack(packagePURL, packageName, version, files, o)
 		}
 		if denied || held {
 			if o.OnFiltered != nil {
@@ -592,7 +601,7 @@ func filterAndRewriteURLs(metadata map[string]any, packagePURL string, o Options
 	name, version := documentNameVersion(metadata)
 	if o.denied(name, version) {
 		metadata["urls"] = []any{}
-	} else if held, publishedAt := heldBack(packagePURL, urls, o); held {
+	} else if held, publishedAt := heldBack(packagePURL, name, version, urls, o); held {
 		if o.OnWithheld != nil {
 			o.OnWithheld(name, version, publishedAt)
 		}
@@ -614,7 +623,7 @@ func (o Options) denied(name, version string) bool {
 
 // heldBack reports whether cooldown holds a release back, and the newest
 // upload time that decided it.
-func heldBack(packagePURL string, files any, o Options) (bool, time.Time) {
+func heldBack(packagePURL, name, version string, files any, o Options) (bool, time.Time) {
 	if o.Cooldown == nil || !o.Cooldown.Enabled() || packagePURL == "" {
 		return false, time.Time{}
 	}
@@ -623,7 +632,9 @@ func heldBack(packagePURL string, files any, o Options) (bool, time.Time) {
 		return false, time.Time{}
 	}
 	publishedAt := newestUploadTime(filesArr)
-	return !publishedAt.IsZero() && !o.Cooldown.Evaluate("pypi", packagePURL, publishedAt, o.EvaluatedAt).Allowed, publishedAt
+	held := !publishedAt.IsZero() && !o.Cooldown.Evaluate("pypi", packagePURL, publishedAt, o.EvaluatedAt).Allowed &&
+		(o.Exempt == nil || !o.Exempt(name, version))
+	return held, publishedAt
 }
 
 func rewriteFileEntries(files any, o Options) {

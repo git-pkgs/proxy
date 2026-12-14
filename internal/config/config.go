@@ -248,6 +248,9 @@ type Config struct {
 	// Gradle configures Gradle HttpBuildCache behavior.
 	Gradle GradleConfig `json:"gradle" yaml:"gradle"`
 
+	// Hex configures Hex-specific features.
+	Hex HexConfig `json:"hex" yaml:"hex"`
+
 	// Health configures the /health endpoint behavior.
 	Health HealthConfig `json:"health" yaml:"health"`
 
@@ -277,6 +280,20 @@ type CooldownConfig struct {
 	// PackagePatterns overrides the cooldown for packages whose PURLs match a glob.
 	// Exact package overrides take precedence over matching patterns.
 	PackagePatterns map[string]string `json:"package_patterns" yaml:"package_patterns"`
+
+	// Exempt lists exact versions, as versioned PURLs, that cooldown lets
+	// through whatever their age, such as a release that fixes a
+	// vulnerability. It is set at the top level only and applies to every
+	// profile too.
+	Exempt []DenylistEntry `json:"exempt,omitempty" yaml:"exempt,omitempty"`
+}
+
+// ExemptEntries returns cooldown.exempt in the denylist package's form.
+func (c *CooldownConfig) ExemptEntries() []denylist.Entry {
+	if c == nil {
+		return nil
+	}
+	return DenylistConfig{Packages: c.Exempt}.Entries()
 }
 
 // NormalizedPackages returns a copy of the package overrides with valid PURL
@@ -649,6 +666,11 @@ type RetentionConfig struct {
 	// KeepLatest is how many of the highest cached versions of each package
 	// are never evicted by age, in the ecosystems that support it. Default: 0.
 	KeepLatest int `json:"keep_latest" yaml:"keep_latest"`
+
+	// Metadata deletes the records of versions whose files have all been
+	// evicted and that were not requested for this long, and then packages
+	// left without versions. Empty or "0" keeps them. Default: off.
+	Metadata string `json:"metadata" yaml:"metadata"`
 }
 
 // GradleConfig configures Gradle-specific features.
@@ -805,6 +827,11 @@ type UpstreamConfig struct {
 	// Default: https://vuln.go.dev
 	GoVulnDB string `json:"go_vulndb" yaml:"go_vulndb"`
 
+	// OSV is the OSV vulnerability API served at /osv/v1, for OSV clients
+	// and the enrichment API's vulnerability lookups.
+	// Default: https://api.osv.dev/v1
+	OSV string `json:"osv" yaml:"osv"`
+
 	// Hex is the upstream Hex repository URL.
 	// Default: https://repo.hex.pm
 	Hex string `json:"hex" yaml:"hex"`
@@ -910,6 +937,11 @@ type UpstreamConfig struct {
 	// base URLs, served at /debian/{name}/.
 	// Example: {"security": "https://security.debian.org/debian-security"}.
 	DebianRepositories map[string]string `json:"debian_repositories" yaml:"debian_repositories"`
+
+	// Repositories are named repositories, each served at /repo/{name}/ next
+	// to the default upstreams. An entry takes the keys of upstream itself
+	// for the ecosystems it serves; see RepositoryUpstreams.
+	Repositories map[string]RepositoryUpstreams `json:"repositories" yaml:"repositories"`
 
 	// RPM is the upstream RPM repository base URL.
 	// Default: https://dl.fedoraproject.org/pub/fedora/linux
@@ -1120,6 +1152,9 @@ func (u *UpstreamConfig) Validate() error {
 				name,
 			)
 		}
+	}
+	if err := u.validateRepositories(); err != nil {
+		return err
 	}
 	return validateRPMRepositoryPaths(u.RPMRepositoryPaths)
 }
@@ -1552,6 +1587,7 @@ func Default() *Config {
 			Gem:                "https://rubygems.org",
 			Go:                 "https://proxy.golang.org",
 			GoVulnDB:           "https://vuln.go.dev",
+			OSV:                "https://api.osv.dev/v1",
 			Hex:                "https://repo.hex.pm",
 			HexAPI:             "https://hex.pm",
 			Pub:                "https://pub.dev",
@@ -1724,6 +1760,7 @@ func (c *Config) LoadFromEnv() {
 	c.setEnvBool(&c.Storage.CacheArtifacts, "PROXY_STORAGE_CACHE_ARTIFACTS")
 	setEnvString(&c.Storage.Retention.Default, "PROXY_STORAGE_RETENTION_DEFAULT")
 	setEnvString(&c.Storage.Retention.SweepInterval, "PROXY_STORAGE_RETENTION_SWEEP_INTERVAL")
+	setEnvString(&c.Storage.Retention.Metadata, "PROXY_STORAGE_RETENTION_METADATA")
 	setEnvString(&c.Database.Driver, "PROXY_DATABASE_DRIVER")
 	setEnvString(&c.Database.Path, "PROXY_DATABASE_PATH")
 	setEnvString(&c.Database.URL, "PROXY_DATABASE_URL")
@@ -1744,6 +1781,7 @@ func (c *Config) LoadFromEnv() {
 	setEnvString(&c.Upstream.Gem, "PROXY_UPSTREAM_GEM")
 	setEnvString(&c.Upstream.Go, "PROXY_UPSTREAM_GO")
 	setEnvString(&c.Upstream.GoVulnDB, "PROXY_UPSTREAM_GO_VULNDB")
+	setEnvString(&c.Upstream.OSV, "PROXY_UPSTREAM_OSV")
 	setEnvString(&c.Upstream.Hex, "PROXY_UPSTREAM_HEX")
 	setEnvString(&c.Upstream.HexAPI, "PROXY_UPSTREAM_HEX_API")
 	setEnvString(&c.Upstream.Pub, "PROXY_UPSTREAM_PUB")
@@ -1946,8 +1984,11 @@ func (c *Config) validateComponents() error {
 		return err
 	}
 
-	if _, err := denylist.New(c.Denylist.Packages); err != nil {
+	if _, err := denylist.New(c.Denylist.Entries()); err != nil {
 		return err
+	}
+	if _, err := denylist.NewExemptions(c.Cooldown.ExemptEntries()); err != nil {
+		return fmt.Errorf("cooldown.exempt: %w", err)
 	}
 
 	if err := c.validateUpstream(); err != nil {
@@ -1992,6 +2033,9 @@ func (c *Config) validateComponents() error {
 		}
 	}
 
+	if err := c.Hex.Signing.Validate(); err != nil {
+		return err
+	}
 	return c.Gradle.BuildCache.Validate()
 }
 

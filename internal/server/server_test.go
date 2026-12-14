@@ -330,7 +330,7 @@ func testStartUsesConfiguredLoopbackUpstreams(t *testing.T) {
 		Packages:        map[string]string{"pkg:npm/@example/exact": "7d"},
 		PackagePatterns: map[string]string{"pkg:npm/@example/*": "0"},
 	}
-	cfg.Denylist.Packages = []string{"pkg:pypi/ruff@1.0.0"}
+	cfg.Denylist.Packages = []config.DenylistEntry{{PURL: "pkg:pypi/ruff@1.0.0"}}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("validating config: %v", err)
 	}

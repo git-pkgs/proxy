@@ -163,7 +163,7 @@ func TestRefreshSkipsDeniedRelease(t *testing.T) {
 	m, fetcher := setupRefreshMirror(t, "tarball")
 	cacheNPM(t, m, "lodash", "4.17.20")
 	m.Versions = stubReleases{"npm/lodash": oldReleases("4.17.20", "4.17.21", "4.17.22")}
-	policy, err := denylist.New([]string{"pkg:npm/lodash@4.17.22"})
+	policy, err := denylist.New([]denylist.Entry{{PURL: "pkg:npm/lodash@4.17.22"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -324,13 +324,23 @@ func TestRefreshRefusesIndexDocumentsOverTheMetadataLimit(t *testing.T) {
 	clientFetchesCurl(t, m, "debian", idx.URL+"/debian/dists/bookworm/InRelease",
 		"deb", "7.88.1-10", "curl_7.88.1-10_amd64.deb", idx.URL+"/debian/pool/main/c/curl/curl_7.88.1-10_amd64.deb")
 
-	m.proxy.MetadataMaxSize = int64(len(release))
-	idx.set("/debian/dists/bookworm/InRelease", []byte(release+" 0000 1 contrib/binary-amd64/Packages.gz\n"))
-	fetcher.reset()
-
-	progress := refreshOnce(t, m)
-	if progress.Failed != 1 || len(progress.Errors) != 1 || !strings.Contains(progress.Errors[0].Error, handler.ErrMetadataTooLarge.Error()) || len(fetcher.fetched()) != 0 {
-		t.Errorf("progress = %+v, fetched %v; want the index failing for its size", progress, fetcher.fetched())
+	m.proxy.MetadataMaxSize = 256
+	oversized := release + strings.Repeat(" 0000 1 contrib/binary-amd64/Packages.gz\n", 32)
+	for _, tc := range []struct {
+		encoding string
+		body     []byte
+	}{
+		{"identity", []byte(oversized)},
+		{"gzip", gzipped(t, oversized)},
+	} {
+		t.Run(tc.encoding, func(t *testing.T) {
+			idx.setEncoded("/debian/dists/bookworm/InRelease", tc.body, tc.encoding)
+			fetcher.reset()
+			progress := refreshOnce(t, m)
+			if progress.Failed != 1 || len(progress.Errors) != 1 || !strings.Contains(progress.Errors[0].Error, handler.ErrMetadataTooLarge.Error()) || len(fetcher.fetched()) != 0 {
+				t.Errorf("progress = %+v, fetched %v; want the index failing for its size", progress, fetcher.fetched())
+			}
+		})
 	}
 }
 

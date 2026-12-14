@@ -46,6 +46,9 @@ type Options struct {
 	// a caller whose times may be older than the package file. They are
 	// kept otherwise.
 	WithholdUnknown bool
+	// Exempt reports whether cooldown lets a version of a package through
+	// whatever its age (cooldown.exempt). Nil exempts none.
+	Exempt func(name, version string) bool
 	// OnWithheld is called synchronously for each release cooldown holds
 	// back, with its publish time: the zero time for a release held back
 	// because Published doesn't have it.
@@ -106,6 +109,9 @@ func (o Options) withheld(packagePURL, name, version string) bool {
 	case o.Cooldown.Evaluate("hex", packagePURL, publishedAt, o.EvaluatedAt).Allowed:
 		return false
 	}
+	if o.Exempt != nil && o.Exempt(name, version) {
+		return false
+	}
 	if o.OnWithheld != nil {
 		o.OnWithheld(name, version, publishedAt)
 	}
@@ -129,21 +135,6 @@ func ReleaseVersions(payload []byte) ([]string, error) {
 		versions = append(versions, version)
 	})
 	return versions, err
-}
-
-// FilterSigned leaves the releases whose versions withheld holds out of a
-// decompressed Signed message, and returns it gzipped. The payload has
-// changed, so the result carries no signature.
-func FilterSigned(signed []byte, withheld map[string]bool) ([]byte, error) {
-	payload, err := Payload(signed)
-	if err != nil {
-		return nil, err
-	}
-	filtered, err := FilterReleases(payload, withheld, nil)
-	if err != nil {
-		return nil, fmt.Errorf("filtering releases: %w", err)
-	}
-	return UnsignedPackage(filtered)
 }
 
 // UnsignedPackage wraps a Package payload in a Signed message without a

@@ -3,11 +3,13 @@ package handler
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -311,5 +313,84 @@ func TestCondaRepodataCooldownAbortsTruncatedStream(t *testing.T) {
 	}
 	if _, err := io.ReadAll(resp.Body); err == nil {
 		t.Fatal("read a truncated repodata response without an error")
+	}
+}
+
+func TestCondaStreamsLargeCachedIndexForCooldown(t *testing.T) {
+	for _, file := range []string{"repodata.json", "repodata.json.zst"} {
+		t.Run(file, func(t *testing.T) {
+			var calls atomic.Int32
+			packed := gzipPayload(t, largeRepodata(20))
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if file == "repodata.json" {
+					w.Header().Set("Content-Encoding", "gzip")
+				}
+				_, _ = w.Write(packed)
+			}))
+			defer s.Close()
+			p, _, _, _ := setupTestProxy(t)
+			p.CacheMetadata = true
+			p.MetadataTTL = time.Hour
+			p.MetadataMaxSize = 10
+			h := NewCondaHandlerWithUpstream(p, "http://proxy", s.URL).Routes()
+			for i := range 3 {
+				if i == 1 && file == "repodata.json" {
+					p.Cooldown = &cooldown.Config{Default: "3d"}
+				}
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/conda-forge/linux-64/"+file, nil))
+				if w.Code != http.StatusOK {
+					t.Fatalf("response %d: %s", w.Code, w.Body.String())
+				}
+				if file == "repodata.json" && i > 0 && !json.Valid(w.Body.Bytes()) {
+					t.Fatal("invalid filtered JSON")
+				}
+			}
+			if calls.Load() != 1 {
+				t.Errorf("registry requests = %d, want 1", calls.Load())
+			}
+		})
+	}
+}
+
+func TestCondaStreamsRepodataAfterFailedCacheRepair(t *testing.T) {
+	c := condaCooldownCase(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c.metadata(w, r, map[string]time.Time{
+			cooldownOldVersion:    time.Now().Add(-30 * 24 * time.Hour),
+			cooldownRecentVersion: time.Now(),
+		})
+	}))
+	defer upstream.Close()
+	for _, tt := range []struct {
+		name     string
+		storeErr error
+	}{
+		{"cannot store replacement", errors.New("write failed")},
+		{"cannot reopen replacement", nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p, _, store, _ := setupTestProxy(t)
+			p.CacheMetadata = true
+			p.MetadataTTL = time.Hour
+			p.Cooldown = &cooldown.Config{Default: "7d"}
+			h := c.handler(p, upstream.URL)
+			const path = "/conda-forge/noarch/repodata.json"
+			if w := getWith(t, h, path, nil); w.Code != http.StatusOK {
+				t.Fatalf("warming cache: %d %s", w.Code, w.Body.String())
+			}
+			c.seedCachedArtifact(t, p, cooldownRecentVersion)
+			store.openErr = errors.New("cannot open cached object")
+			store.storeErr = tt.storeErr
+
+			w := getWith(t, h, path, nil)
+			if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "demo-"+cooldownOldVersion) || strings.Contains(w.Body.String(), "demo-"+cooldownRecentVersion) {
+				t.Errorf("filtered repodata: %d %s", w.Code, w.Body.String())
+			}
+			if w := getWith(t, h, c.path(cooldownRecentVersion), nil); w.Code != http.StatusNotFound {
+				t.Errorf("download in cooldown: %d %s", w.Code, w.Body.String())
+			}
+		})
 	}
 }

@@ -298,8 +298,8 @@ func (h *TerraformHandler) handleArchive(w http.ResponseWriter, r *http.Request)
 	name := provider.packageName()
 	pkgPURL, versionPURL := provider.purls(version)
 	filename := provider.archiveFilename(version, goos, arch)
-	if h.proxy.Denylist.Denied(versionPURL) {
-		h.proxy.serveArtifactError(w, fmt.Errorf("%w: %s", ErrVersionDenied, versionPURL), "failed to fetch provider")
+	if err := h.proxy.denial(versionPURL); err != nil {
+		h.proxy.serveArtifactError(w, err, "failed to fetch provider")
 		return
 	}
 	cached, err := h.proxy.checkCache(r.Context(), pkgPURL, versionPURL, filename)

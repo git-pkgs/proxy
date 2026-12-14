@@ -258,3 +258,24 @@ func TestNewest(t *testing.T) {
 		}
 	}
 }
+
+func TestFilterListKeepsExemptVersions(t *testing.T) {
+	old, recent := evaluatedAt.Add(-30*24*time.Hour), evaluatedAt.Add(-time.Hour)
+	list := []byte("v1.0.0\nv1.1.0\nv1.2.0\n")
+	lookup, asked := timesOf(map[string]time.Time{"v1.0.0": old, "v1.1.0": recent, "v1.2.0": recent})
+	got, err := FilterList(context.Background(), testPackagePURL, list, CooldownOptions{
+		Cooldown:    testCooldown(),
+		EvaluatedAt: evaluatedAt,
+		PublishTime: lookup,
+		Exempt:      func(version string) bool { return version == "v1.2.0" },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"v1.0.0", "v1.2.0"}; !slices.Equal(got, want) {
+		t.Errorf("allowed = %q, want %q", got, want)
+	}
+	if want := []string{"v1.0.0", "v1.1.0"}; !slices.Equal(asked(), want) {
+		t.Errorf("times asked for %q, want %q: none for the exempt version", asked(), want)
+	}
+}

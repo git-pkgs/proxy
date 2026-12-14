@@ -3,7 +3,6 @@ package handler
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -89,11 +88,11 @@ func (p *Proxy) prepare(ctx context.Context, req ArtifactRequest) (*preparedRequ
 	// Some protocols use qualified cache keys. Check their package identity
 	// too, and the cache key itself for those, such as Swift, whose name has
 	// no PURL of its own.
-	if p.versionDenied(req.Ecosystem, req.Name, req.Version) {
-		return nil, fmt.Errorf("%w: %s", ErrVersionDenied, canonicalVersionPURL(req.Ecosystem, req.Name, req.Version))
+	if err := p.versionDenial(req.Ecosystem, req.Name, req.Version); err != nil {
+		return nil, err
 	}
-	if p.Denylist.Denied(r.versionPURL) {
-		return nil, fmt.Errorf("%w: %s", ErrVersionDenied, r.versionPURL)
+	if err := p.denial(r.versionPURL); err != nil {
+		return nil, err
 	}
 	return r, nil
 }
@@ -113,8 +112,8 @@ func (p *Proxy) prepareResolved(ctx context.Context, r *preparedRequest) error {
 	}
 	// Deny before resolution as well as before reading the cache. Mirror callers
 	// do not supply a filename, and resolving it can contact an upstream registry.
-	if p.Denylist.Denied(r.versionPURL) {
-		return fmt.Errorf("%w: %s", ErrVersionDenied, r.versionPURL)
+	if err := p.denial(r.versionPURL); err != nil {
+		return err
 	}
 	if r.Filename != "" {
 		return nil
@@ -161,7 +160,7 @@ func (p *Proxy) fetchKey(r *preparedRequest) (string, func() (artifacts.Artifact
 				return p.cachedArtifactRecord(r.pkgPURL, r.versionPURL, r.Filename, "")
 			},
 			func(fetchCtx context.Context) (artifacts.Artifact, string, error) {
-				return p.fetchAndCache(fetchCtx, r.Ecosystem, r.Name, r.Version, r.Filename, r.pkgPURL, r.versionPURL, r.info)
+				return p.fetchAndCache(fetchCtx, r)
 			}
 	}
 	// The caller running the fetch discards a stale entry under the key,
@@ -172,7 +171,7 @@ func (p *Proxy) fetchKey(r *preparedRequest) (string, func() (artifacts.Artifact
 		},
 		func(fetchCtx context.Context) (artifacts.Artifact, string, error) {
 			p.discardStaleArtifact(r.pkgPURL, r.versionPURL, r.Filename, r.upstreamHash)
-			return p.fetchAndCacheFromURL(fetchCtx, r.Ecosystem, r.Name, r.Version, r.Filename, r.pkgPURL, r.versionPURL, r.DownloadURL, r.Headers, r.upstreamHash, r.declared)
+			return p.fetchAndCache(fetchCtx, r)
 		}
 }
 

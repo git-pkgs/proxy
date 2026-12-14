@@ -2,7 +2,10 @@ package mirror
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"maps"
@@ -14,6 +17,9 @@ import (
 
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/handler"
+	"github.com/git-pkgs/proxy/internal/metadata/alpine"
+	"github.com/git-pkgs/proxy/internal/metadata/deb"
+	"github.com/git-pkgs/proxy/internal/metadata/rpm"
 	"github.com/git-pkgs/vers"
 )
 
@@ -28,7 +34,8 @@ type osIndex struct {
 	// the index documents are cached under.
 	ecosystem, metaEcosystem string
 	// scheme orders versions.
-	scheme string
+	scheme       string
+	pathIdentity func(path string) (name, version, arch string)
 	// base returns the repository base package paths are relative to, for
 	// the URL of an index document a refresh starts from, or false for
 	// other documents.
@@ -39,24 +46,26 @@ type osIndex struct {
 	// files lists the package files of the index document body fetched
 	// from indexURL. cached are the files of the most used packages under
 	// the repository base, for indexes that list their files in parts.
-	files func(ctx context.Context, m *Mirror, indexURL string, body []byte, cached []cachedOSFile) ([]indexFile, error)
+	files func(ctx context.Context, indexes refreshIndexes, indexURL string, body []byte, cached []cachedOSFile) ([]indexFile, error)
 }
 
 var osIndexes = map[string]osIndex{
 	"alpine": {
-		ecosystem: "alpine", metaEcosystem: "alpine", scheme: "alpine",
+		pathIdentity: alpine.PathIdentity,
+		ecosystem:    "alpine", metaEcosystem: "alpine", scheme: "alpine",
 		base: func(u string) (string, bool) {
 			return strings.CutSuffix(u, "/APKINDEX.tar.gz")
 		},
 		upstreams: func(m *Mirror) []string {
 			return slices.Collect(maps.Values(handler.APKRepositories(m.APKRepositories)))
 		},
-		files: func(_ context.Context, _ *Mirror, indexURL string, body []byte, _ []cachedOSFile) ([]indexFile, error) {
+		files: func(_ context.Context, _ refreshIndexes, indexURL string, body []byte, _ []cachedOSFile) ([]indexFile, error) {
 			return parseAPKIndex(bytes.NewReader(body), indexURL)
 		},
 	},
 	"deb": {
-		ecosystem: "deb", metaEcosystem: "debian", scheme: "deb",
+		pathIdentity: deb.PathIdentity,
+		ecosystem:    "deb", metaEcosystem: "debian", scheme: "deb",
 		base: func(u string) (string, bool) {
 			if !strings.HasSuffix(u, "/InRelease") && !strings.HasSuffix(u, "/Release") {
 				return "", false
@@ -70,7 +79,8 @@ var osIndexes = map[string]osIndex{
 		files: debIndexFiles,
 	},
 	"rpm": {
-		ecosystem: "rpm", metaEcosystem: "rpm", scheme: "rpm",
+		pathIdentity: rpm.PathIdentity,
+		ecosystem:    "rpm", metaEcosystem: "rpm", scheme: "rpm",
 		base: func(u string) (string, bool) {
 			return strings.CutSuffix(u, "/repodata/repomd.xml")
 		},
@@ -98,6 +108,10 @@ func (m *Mirror) indexRefreshItems(ctx context.Context, ix osIndex, packages []d
 	if err != nil {
 		return nil, []error{fmt.Errorf("listing %s indexes: %w", ix.metaEcosystem, err)}
 	}
+	reader := refreshIndexes{m: m, ecosystem: ix.metaEcosystem, keys: make(map[string]string, len(docs))}
+	for _, doc := range docs {
+		reader.keys[doc.UpstreamURL] = doc.Name
+	}
 	var items []PackageVersion
 	var errs []error
 	seenIndex := map[string]bool{}
@@ -113,17 +127,17 @@ func (m *Mirror) indexRefreshItems(ctx context.Context, ix osIndex, packages []d
 		if !belowUpstream(base, upstreams) {
 			continue
 		}
-		cached := cachedUnder(ix.ecosystem, base, packages)
+		cached := ix.cachedUnder(base, packages)
 		if len(cached) == 0 {
 			continue
 		}
 		seenIndex[urlDir(doc.UpstreamURL)] = true
-		body, err := m.readIndexDocument(ctx, doc.UpstreamURL)
+		body, err := reader.readDocument(ctx, doc.UpstreamURL)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", doc.UpstreamURL, err))
 			continue
 		}
-		files, err := ix.files(ctx, m, doc.UpstreamURL, body, cached)
+		files, err := ix.files(ctx, reader, doc.UpstreamURL, body, cached)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", doc.UpstreamURL, err))
 			continue
@@ -151,7 +165,7 @@ func belowUpstream(base string, upstreams []string) bool {
 }
 
 // cachedUnder returns the cached files of packages below base.
-func cachedUnder(ecosystem, base string, packages []database.UsedPackage) []cachedOSFile {
+func (ix osIndex) cachedUnder(base string, packages []database.UsedPackage) []cachedOSFile {
 	var cached []cachedOSFile
 	for _, pkg := range packages {
 		for _, f := range pkg.Files {
@@ -159,7 +173,7 @@ func cachedUnder(ecosystem, base string, packages []database.UsedPackage) []cach
 			if !ok {
 				continue
 			}
-			name, version, arch := handler.OSPackageIdentity(ecosystem, rel)
+			name, version, arch := ix.pathIdentity(rel)
 			if name != "" {
 				cached = append(cached, cachedOSFile{file: f, rel: rel, name: name, version: version, arch: arch})
 			}
@@ -188,7 +202,7 @@ func (m *Mirror) newerIndexFiles(ix osIndex, base string, cached []cachedOSFile,
 		if !confinedIndexPath(f.Path) {
 			continue
 		}
-		name, version, arch := handler.OSPackageIdentity(ix.ecosystem, f.Path)
+		name, version, arch := ix.pathIdentity(f.Path)
 		key := name + "\x00" + arch
 		if name == "" || len(cachedByKey[key]) == 0 {
 			continue
@@ -259,7 +273,7 @@ func confinedIndexPath(p string) bool {
 
 // debIndexFiles reads the Packages indexes an InRelease or Release file
 // lists for the components and architectures of the cached files.
-func debIndexFiles(ctx context.Context, m *Mirror, indexURL string, body []byte, cached []cachedOSFile) ([]indexFile, error) {
+func debIndexFiles(ctx context.Context, reader refreshIndexes, indexURL string, body []byte, cached []cachedOSFile) ([]indexFile, error) {
 	indexes := debPackagesIndexes(body)
 	wanted := map[string]bool{}
 	for _, c := range cached {
@@ -282,7 +296,9 @@ func debIndexFiles(ctx context.Context, m *Mirror, indexURL string, body []byte,
 	suite := urlDir(indexURL)
 	var files []indexFile
 	for dir := range wanted {
-		listed, err := m.readIndex(ctx, suite+"/"+indexes[dir], parseDebPackages)
+		rel := indexes[dir]
+		sum := handler.DebianReleaseSHA256(body, rel)
+		listed, err := reader.readIndex(ctx, suite+"/"+rel, sum, parseDebPackages)
 		if err != nil {
 			return nil, err
 		}
@@ -312,54 +328,143 @@ func debComponent(rel string, indexes map[string]string) (string, bool) {
 }
 
 // rpmIndexFiles reads the primary metadata a repomd.xml points at.
-func rpmIndexFiles(ctx context.Context, m *Mirror, indexURL string, body []byte, _ []cachedOSFile) ([]indexFile, error) {
+func rpmIndexFiles(ctx context.Context, reader refreshIndexes, indexURL string, body []byte, _ []cachedOSFile) ([]indexFile, error) {
 	primary, err := repomdPrimary(body)
 	if err != nil {
 		return nil, err
 	}
 	base := strings.TrimSuffix(indexURL, "/repodata/repomd.xml")
-	return m.readIndex(ctx, base+"/"+primary, parseRPMPrimary)
+	return reader.readIndex(ctx, base+"/"+primary, handler.RepomdSHA256(body, primary), parseRPMPrimary)
 }
 
-// readIndexDocument reads the index document a refresh starts from directly
-// from upstream. Read through the metadata cache it would count as a client
-// fetching it, and the suite would never age out of since. It is held in
-// memory, so it is limited like any metadata document.
-func (m *Mirror) readIndexDocument(ctx context.Context, indexURL string) ([]byte, error) {
-	body, err := m.openIndex(ctx, indexURL)
+// Refresh reads must not count as client accesses or unused suites never expire.
+type refreshIndexes struct {
+	m         *Mirror
+	ecosystem string
+	keys      map[string]string
+}
+
+func (ix refreshIndexes) entry(url string) *database.MetadataCacheEntry {
+	key, ok := ix.keys[url]
+	if !ok || !ix.m.proxy.CacheMetadata {
+		return nil
+	}
+	entry, err := ix.m.db.GetMetadataCache(ix.ecosystem, key)
+	if err != nil || entry == nil || entry.UpstreamURL.String != url || entry.ContentEncoding.String != "" ||
+		!strings.HasPrefix(entry.ContentDigest.String, "sha256:") {
+		return nil
+	}
+	return entry
+}
+
+func (ix refreshIndexes) readDocument(ctx context.Context, url string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = body.Close() }()
-	return m.proxy.ReadMetadata(body)
+	req.Header.Set("Accept-Encoding", "identity")
+	entry := ix.entry(url)
+	if entry != nil {
+		if entry.ETag.Valid {
+			req.Header.Set("If-None-Match", entry.ETag.String)
+		}
+		if entry.LastModified.Valid {
+			req.Header.Set("If-Modified-Since", entry.LastModified.Time.UTC().Format(http.TimeFormat))
+		}
+	}
+	resp, err := ix.m.proxy.HTTPClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusNotModified && entry != nil {
+		_ = resp.Body.Close()
+		if body, ok := ix.storedDocument(ctx, entry); ok {
+			return body, nil
+		}
+		req.Header.Del("If-None-Match")
+		req.Header.Del("If-Modified-Since")
+		resp, err = ix.m.proxy.HTTPClient.Do(req)
+		if err != nil {
+			return nil, err
+		}
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("%s: upstream returned %d", url, resp.StatusCode)
+	}
+	return ix.readDocumentBody(resp)
 }
 
-// openIndex starts reading an index from upstream.
-func (m *Mirror) openIndex(ctx context.Context, indexURL string) (io.ReadCloser, error) {
+func (ix refreshIndexes) readDocumentBody(resp *http.Response) ([]byte, error) {
+	encoding := strings.Join(resp.Header.Values("Content-Encoding"), ",")
+	switch strings.ToLower(strings.TrimSpace(encoding)) {
+	case "", "identity":
+		return ix.m.proxy.ReadMetadata(resp.Body)
+	case "gzip", "x-gzip":
+		r, err := gzip.NewReader(resp.Body)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = r.Close() }()
+		return ix.m.proxy.ReadMetadata(r)
+	default:
+		return nil, fmt.Errorf("unsupported content encoding %q", encoding)
+	}
+}
+
+func (ix refreshIndexes) storedDocument(ctx context.Context, entry *database.MetadataCacheEntry) ([]byte, bool) {
+	r, err := ix.m.proxy.Storage.Open(ctx, entry.StoragePath)
+	if err != nil {
+		return nil, false
+	}
+	defer func() { _ = r.Close() }()
+	body, err := ix.m.proxy.ReadMetadata(r)
+	sum := sha256.Sum256(body)
+	return body, err == nil && entry.ContentDigest.String == "sha256:"+hex.EncodeToString(sum[:])
+}
+
+func (ix refreshIndexes) readIndex(ctx context.Context, indexURL, sum string, parse func(io.Reader) ([]indexFile, error)) ([]indexFile, error) {
+	if len(sum) == sha256.Size*2 {
+		for _, url := range []string{indexURL, urlDir(indexURL) + "/by-hash/SHA256/" + sum} {
+			if entry := ix.entry(url); entry != nil && entry.ContentDigest.String == "sha256:"+sum {
+				if files, ok := ix.storedIndex(ctx, entry, indexURL, sum, parse); ok {
+					return files, nil
+				}
+			}
+		}
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, indexURL, nil)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := m.proxy.HTTPClient.Do(req)
+	resp, err := ix.m.proxy.HTTPClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		_ = resp.Body.Close()
 		return nil, fmt.Errorf("%s: upstream returned %d", indexURL, resp.StatusCode)
 	}
-	return resp.Body, nil
+	return parseIndex(indexURL, resp.Body, parse)
 }
 
-// readIndex streams an index from upstream through parse, decompressed as
-// its name says and limited to maxIndexBytes. It is read directly rather than through the metadata
-// cache, since it can be far larger than a metadata document may be.
-func (m *Mirror) readIndex(ctx context.Context, indexURL string, parse func(io.Reader) ([]indexFile, error)) ([]indexFile, error) {
-	body, err := m.openIndex(ctx, indexURL)
+func (ix refreshIndexes) storedIndex(ctx context.Context, entry *database.MetadataCacheEntry, indexURL, sum string, parse func(io.Reader) ([]indexFile, error)) ([]indexFile, bool) {
+	body, err := ix.m.proxy.Storage.Open(ctx, entry.StoragePath)
 	if err != nil {
-		return nil, err
+		return nil, false
 	}
 	defer func() { _ = body.Close() }()
+	hash := sha256.New()
+	raw := io.TeeReader(&indexLimitReader{r: body, url: indexURL, remaining: maxIndexBytes}, hash)
+	files, err := parseIndex(indexURL, raw, parse)
+	if err != nil {
+		return nil, false
+	}
+	_, err = io.Copy(io.Discard, raw)
+	return files, err == nil && hex.EncodeToString(hash.Sum(nil)) == sum
+}
+
+func parseIndex(indexURL string, body io.Reader, parse func(io.Reader) ([]indexFile, error)) ([]indexFile, error) {
 	r, err := decompressByName(indexURL, body)
 	if err != nil {
 		return nil, err

@@ -70,7 +70,7 @@ func (h *SwiftHandler) allowedAt(scope, name string, published time.Time) bool {
 // checkCooldown answers a request for a release in cooldown, or whose time
 // couldn't be read, and reports whether it did.
 func (h *SwiftHandler) checkCooldown(w http.ResponseWriter, r *http.Request, scope, name, version string) bool {
-	if !h.swiftCooldownApplies(scope, name) {
+	if !h.swiftCooldownApplies(scope, name) || h.proxy.cooldownExemptPURL(swiftPolicyPURL(scope, name, version)) {
 		return false
 	}
 	published, err := h.publishTime(r.Context(), scope, name, version)
@@ -93,6 +93,9 @@ func (h *SwiftHandler) filterReleases(ctx context.Context, scope, name string, b
 	return swift.FilterReleases(swiftPolicyPURL(scope, name, ""), body, swift.CooldownOptions{
 		Cooldown:    h.proxy.cooldown(),
 		EvaluatedAt: time.Now(),
+		Exempt: func(version string) bool {
+			return h.proxy.cooldownExemptPURL(swiftPolicyPURL(scope, name, version))
+		},
 		PublishTime: func(version string) (time.Time, error) {
 			return h.publishTime(ctx, scope, name, version)
 		},
@@ -112,8 +115,5 @@ func (h *SwiftHandler) recordWithheld(scope, name, version string, published tim
 		return
 	}
 	pkg := &database.Package{PURL: key.packagePURL, Ecosystem: "swift", Name: key.packageName}
-	if err := h.proxy.DB.RecordWithheldVersion(pkg, key.versionPURL, published); err != nil {
-		h.proxy.Logger.Warn("cooldown: failed to record withheld version",
-			"ecosystem", "swift", "name", key.packageName, "version", version, "error", err)
-	}
+	h.proxy.writeWithheld(pkg, key.versionPURL, published, false)
 }

@@ -57,6 +57,7 @@ func (s *Server) handleUpstreams(w http.ResponseWriter, r *http.Request) {
 		Ecosystems: upstreamEcosystems(s.cfg.BaseURL, &s.cfg.Upstream),
 	}
 	upstreamStatuses(data.Ecosystems, s.activity, s.breakers.snapshot(), s.rateLimits.Holds(), time.Now())
+	sortUpstreamsByActivity(data.Ecosystems)
 	data.Summary = statusSummary(data.Ecosystems)
 
 	// The 60-second snapshot the analytics page reads, so a page load costs
@@ -74,6 +75,20 @@ func (s *Server) handleUpstreams(w http.ResponseWriter, r *http.Request) {
 	if err := s.templates.Render(w, "upstreams", data); err != nil {
 		s.logger.Error("failed to render upstreams", "error", err)
 	}
+}
+
+// sortUpstreamsByActivity puts non-idle ecosystems and rows first, even
+// when a quiet or blocked upstream has no recent requests.
+func sortUpstreamsByActivity(ecosystems []UpstreamEcosystem) {
+	for _, eco := range ecosystems {
+		rows := eco.Upstreams
+		sort.SliceStable(rows, func(i, j int) bool {
+			return rows[i].Status.Level != statusIdle && rows[j].Status.Level == statusIdle
+		})
+	}
+	sort.SliceStable(ecosystems, func(i, j int) bool {
+		return ecosystems[i].Status.Level != statusIdle && ecosystems[j].Status.Level == statusIdle
+	})
 }
 
 // upstreamSetting is one config key on the upstreams page: a single URL
@@ -146,6 +161,7 @@ func upstreamEcosystems(baseURL string, u *config.UpstreamConfig) []UpstreamEcos
 		{"RPM", "rpm", []upstreamSetting{single("upstream.rpm", "/rpm/", u.RPM)}},
 		{"Generic", "generic", []upstreamSetting{named("upstream.generic", "/generic/{name}/", u.Generic)}},
 		{"Git", "git", []upstreamSetting{named("upstream.git", "/git/{name}/", git)}},
+		{"OSV", "osv", []upstreamSetting{single("upstream.osv", "/osv/v1/", u.OSV)}},
 	}
 	base := strings.TrimSuffix(baseURL, "/")
 	ecosystems := make([]UpstreamEcosystem, 0, len(groups))
