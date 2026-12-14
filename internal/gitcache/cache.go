@@ -48,10 +48,11 @@ const (
 	checkedStamp        = "proxy-checked"
 	// urlFile holds the upstream URL the last successful refresh used, for
 	// background refreshes.
-	urlFile             = "proxy-url"
-	usedStamp           = "proxy-used"
-	dirPermissions      = 0o750
-	lockFilePermissions = 0o600
+	urlFile              = "proxy-url"
+	usedStamp            = "proxy-used"
+	dirPermissions       = 0o750
+	groupFilePermissions = 0o640
+	lockFilePermissions  = 0o600
 )
 
 // Options configures a Cache.
@@ -80,6 +81,9 @@ type Options struct {
 	// path at startup, or removed when a copy is already there: no request
 	// reaches it any more.
 	FoldCase map[string]bool
+	// GroupReadable gives group members read (and execute on directories)
+	// access to cached repositories and their metadata files.
+	GroupReadable bool
 
 	// refCheckTimeout, lowSpeedTime, maxRequestBody, maxUploadPacks,
 	// maxRefListings and warmTick override their defaults in tests, and
@@ -186,12 +190,20 @@ func (rp *repo) repoURL() string {
 
 // rememberURL records repoURL as the one a refresh succeeded with, on disk
 // too once the repository is cached.
-func (rp *repo) rememberURL(repoURL string) {
+func (c *Cache) rememberURL(rp *repo, repoURL string) {
 	if rp.repoURL() == repoURL || !rp.exists() {
 		return
 	}
 	rp.url.Store(&repoURL)
-	_ = os.WriteFile(filepath.Join(rp.dir, urlFile), []byte(repoURL+"\n"), lockFilePermissions)
+	perm := fs.FileMode(lockFilePermissions)
+	if c.opts.GroupReadable {
+		perm = groupFilePermissions
+	}
+	path := filepath.Join(rp.dir, urlFile)
+	_ = os.WriteFile(path, []byte(repoURL+"\n"), perm)
+	if c.opts.GroupReadable {
+		ensureGroupReadableMode(path, false)
+	}
 }
 
 var errLocked = errors.New("locked by another process")
@@ -224,6 +236,9 @@ func New(opts Options) (*Cache, error) {
 	}
 	if err := os.MkdirAll(dir, dirPermissions); err != nil {
 		return nil, err
+	}
+	if opts.GroupReadable {
+		ensureGroupReadableMode(dir, true)
 	}
 	lock, err := lockFile(filepath.Join(dir, lockFileName))
 	if errors.Is(err, errLocked) {
@@ -348,15 +363,25 @@ func (c *Cache) load() error {
 			c.foldRepositories(root)
 		}
 		removeEmptyDirs(root)
+		if c.opts.GroupReadable {
+			ensureGroupReadableMode(root, true)
+		}
 		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-			if err != nil || !d.IsDir() || !strings.HasSuffix(d.Name(), ".git") || path == root {
+			if err != nil || !d.IsDir() || path == root {
 				return err
+			}
+			if !strings.HasSuffix(d.Name(), ".git") {
+				if c.opts.GroupReadable {
+					ensureGroupReadableMode(path, true)
+				}
+				return nil
 			}
 			rel, _ := filepath.Rel(c.dir, path)
 			rp := newRepo(c.repoKey(filepath.ToSlash(rel)), path)
 			if c.reftable && !hasReftable(path) {
 				c.migrate(rp)
 			}
+			c.ensureGroupReadableTree(path)
 			rp.size.Store(dirSize(path))
 			rp.lastChecked.Store(stampTime(path, checkedStamp))
 			rp.lastUsed.Store(stampTime(path, usedStamp))
@@ -402,6 +427,7 @@ func (c *Cache) foldRepositories(root string) {
 				c.logger.Info("git cache: removed a repository cached again under its lowercased path", "directory", from)
 			}
 		} else if err = os.MkdirAll(filepath.Dir(to), dirPermissions); err == nil {
+			c.ensureGroupReadableAncestors(filepath.Dir(to), root)
 			if err = os.Rename(from, to); err == nil {
 				c.logger.Info("git cache: moved a repository to its lowercased path", "from", from, "to", to)
 			}
@@ -465,6 +491,7 @@ func (c *Cache) migrate(rp *repo) {
 			"repository", rp.key, "error", err, "output", strings.TrimSpace(string(out)))
 		return
 	}
+	c.ensureGroupReadableTree(rp.dir)
 	c.logger.Info("git cache: converted a repository to the reftable format", "repository", rp.key)
 }
 
@@ -547,7 +574,7 @@ func (c *Cache) release(rp *repo) {
 	exists := rp.exists()
 	if exists && now.Sub(time.Unix(0, rp.usedWritten.Load())) >= usedStampInterval {
 		rp.usedWritten.Store(now.UnixNano())
-		touch(rp.dir, usedStamp, now)
+		c.touch(rp.dir, usedStamp, now)
 	}
 	c.drop(rp, exists)
 }
@@ -692,7 +719,7 @@ func stampTime(dir, name string) int64 {
 	return info.ModTime().UnixNano()
 }
 
-func touch(dir, name string, t time.Time) {
+func (c *Cache) touch(dir, name string, t time.Time) {
 	path := filepath.Join(dir, name)
 	if err := os.Chtimes(path, t, t); errors.Is(err, fs.ErrNotExist) {
 		if f, err := os.Create(path); err == nil {
@@ -700,6 +727,62 @@ func touch(dir, name string, t time.Time) {
 			_ = os.Chtimes(path, t, t)
 		}
 	}
+	if c.opts.GroupReadable {
+		ensureGroupReadableMode(path, false)
+	}
+}
+
+func groupReadableMode(mode fs.FileMode, isDir bool) (cur, want fs.FileMode) {
+	cur = mode & (fs.ModePerm | fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky)
+	want = cur | 0o040
+	if isDir || cur&0o100 != 0 {
+		want |= 0o010
+	}
+	return cur, want
+}
+
+func ensureGroupReadableMode(path string, isDir bool) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return
+	}
+	cur, want := groupReadableMode(info.Mode(), isDir)
+	if want != cur {
+		_ = os.Chmod(path, want)
+	}
+}
+
+func (c *Cache) ensureGroupReadableAncestors(dir, stopAt string) {
+	if !c.opts.GroupReadable {
+		return
+	}
+	stopAt = filepath.Clean(stopAt)
+	for cur := filepath.Clean(dir); ; cur = filepath.Dir(cur) {
+		ensureGroupReadableMode(cur, true)
+		if cur == stopAt || cur == filepath.Dir(cur) {
+			return
+		}
+	}
+}
+
+func (c *Cache) ensureGroupReadableTree(root string) {
+	if !c.opts.GroupReadable {
+		return
+	}
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		cur, want := groupReadableMode(info.Mode(), d.IsDir())
+		if want != cur {
+			_ = os.Chmod(path, want)
+		}
+		return nil
+	})
 }
 
 // caseInsensitive reports whether the file system holding dir ignores case

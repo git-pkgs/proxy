@@ -151,6 +151,11 @@ type GitConfig struct {
 	// site cut off from its forges.
 	Offline bool `json:"offline" yaml:"offline"`
 
+	// GroupReadable gives group members read (and execute on directories)
+	// access to the cached repositories and their metadata files, so another
+	// service in the same group (such as cgit) can read them.
+	GroupReadable bool `json:"group_readable" yaml:"group_readable"`
+
 	maxSize     int64
 	maxRepoSize int64
 	refreshWait time.Duration

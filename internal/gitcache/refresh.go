@@ -162,7 +162,7 @@ func (c *Cache) startRefreshLocked(rp *repo, repoURL string, background bool) *r
 			rp.lastError.Store(nil)
 			// The upstream answered at this URL, so background refreshes
 			// use it.
-			rp.rememberURL(repoURL)
+			c.rememberURL(rp, repoURL)
 		case c.ctx.Err() == nil:
 			metrics.RecordUpstreamError(ecosystem, errorType(call.err), metrics.FailureDetail{URL: repoURL, Err: call.err})
 			c.logger.Warn("git cache: refresh failed", "repository", rp.key, "error", call.err)
@@ -218,7 +218,7 @@ func (c *Cache) refresh(ctx context.Context, rp *repo, repoURL string, checked f
 	}
 	now := time.Now()
 	rp.lastChecked.Store(now.UnixNano())
-	touch(rp.dir, checkedStamp, now)
+	c.touch(rp.dir, checkedStamp, now)
 	return nil
 }
 
@@ -251,9 +251,11 @@ func (c *Cache) clone(ctx context.Context, rp *repo, repoURL string, remote remo
 	if c.opts.MaxRepoSize > 0 && size > c.opts.MaxRepoSize {
 		return ErrTooLarge
 	}
+	c.ensureGroupReadableTree(tmp)
 	if err := os.MkdirAll(filepath.Dir(rp.dir), dirPermissions); err != nil {
 		return err
 	}
+	c.ensureGroupReadableAncestors(filepath.Dir(rp.dir), c.dir)
 	if err := os.Rename(tmp, rp.dir); err != nil {
 		return fmt.Errorf("moving clone into place: %w", err)
 	}
@@ -298,6 +300,7 @@ func (c *Cache) update(ctx context.Context, rp *repo, repoURL string, remote rem
 	if moved {
 		rp.refsWritten.Add(1)
 	}
+	c.ensureGroupReadableTree(rp.dir)
 	return err
 }
 

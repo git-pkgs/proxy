@@ -1846,6 +1846,7 @@ func (c *Config) LoadFromEnv() {
 	setEnvString(&c.Git.StaleMaxAge, "PROXY_GIT_STALE_MAX_AGE")
 	setEnvString(&c.Git.WarmMaxIdle, "PROXY_GIT_WARM_MAX_IDLE")
 	c.setEnvBool(&c.Git.Offline, "PROXY_GIT_OFFLINE")
+	c.setEnvBool(&c.Git.GroupReadable, "PROXY_GIT_GROUP_READABLE")
 }
 
 // validateAbsoluteURL returns an error if value is not a parseable URL with

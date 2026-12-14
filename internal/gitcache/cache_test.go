@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"math"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -1162,4 +1164,79 @@ func TestFoldCaseKeysShareOneEntry(t *testing.T) {
 	if n != 1 {
 		t.Errorf("%d repository entries, want 1", n)
 	}
+}
+
+func TestGroupReadablePermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX group permission bits are not supported on Windows")
+	}
+	upstream := newFakeUpstream(t)
+	work := upstream.newRepo("nested/repo")
+	cacheDir := filepath.Join(t.TempDir(), "cache")
+
+	// Start without GroupReadable and clone once.
+	tc := newTestCache(t, upstream.server.URL, func(o *Options) {
+		o.CacheDir = cacheDir
+	})
+	tc.clone(t, "nested/repo")
+	waitIdle(t, tc.Cache)
+
+	repoDir := filepath.Join(cacheDir, "up", "nested", "repo.git")
+	urlInfo, err := os.Stat(filepath.Join(repoDir, urlFile))
+	if err != nil {
+		t.Fatalf("stat %s: %v", urlFile, err)
+	}
+	if urlInfo.Mode().Perm()&0o040 != 0 {
+		t.Fatalf("default %s mode = %o, want no group read", urlFile, urlInfo.Mode().Perm())
+	}
+	if err := tc.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// Reopen with GroupReadable enabled and confirm existing entries + updates get group read.
+	tc = newTestCache(t, upstream.server.URL, func(o *Options) {
+		o.CacheDir = cacheDir
+		o.GroupReadable = true
+	})
+	assertGroupReadable := func(t *testing.T, root string) {
+		t.Helper()
+		if err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			perm := info.Mode().Perm()
+			if d.IsDir() {
+				if perm&0o050 != 0o050 {
+					t.Errorf("dir %s mode = %o, want group r-x (050)", path, perm)
+				}
+				return nil
+			}
+			if perm&0o040 != 0o040 {
+				t.Errorf("file %s mode = %o, want group r-- (040)", path, perm)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("walk %s: %v", root, err)
+		}
+	}
+	assertGroupReadable(t, filepath.Join(cacheDir, "up"))
+	if lockInfo, err := os.Stat(filepath.Join(cacheDir, lockFileName)); err != nil {
+		t.Fatalf("stat lock: %v", err)
+	} else if lockInfo.Mode().Perm() != lockFilePermissions {
+		t.Errorf("lock mode = %o, want %o", lockInfo.Mode().Perm(), lockFilePermissions)
+	}
+
+	// Push an update and clone a fresh nested repository with GroupReadable=true.
+	upstream.commit(work, "second")
+	runGit(t, work, "push", "--quiet", "origin", "main")
+	tc.clone(t, "nested/repo")
+	upstream.newRepo("fresh/sub/repo")
+	tc.clone(t, "fresh/sub/repo")
+	waitIdle(t, tc.Cache)
+
+	assertGroupReadable(t, filepath.Join(cacheDir, "up"))
 }
