@@ -453,7 +453,7 @@ func (s *hexSigned) serveRegistryFile(w http.ResponseWriter, r *http.Request, re
 		fileDigest = sha256Digest(doc.body)
 	}
 	seen := s.seenAt(resource, fileDigest)
-	name, digest, err := s.signedRewrite(r.Context(), path, doc.digest, doc.body)
+	name, digest, err := s.signedRewrite(r.Context(), path, fileDigest, nil)
 	if err != nil {
 		s.h.proxy.Logger.Error("hex: serving signed registry file", "resource", resource, "error", err)
 		http.Error(w, "failed to verify or sign registry file", http.StatusBadGateway)
@@ -561,12 +561,12 @@ type hexSeenFile struct {
 const hexRecentReuse = time.Minute
 
 // seenAt returns when the proxy first saw the upstream file of resource
-// with digest. A file without digest counts as seen now.
+// with digest.
 func (s *hexSigned) seenAt(resource hexmeta.Resource, digest string) time.Time {
 	s.recentMu.Lock()
 	defer s.recentMu.Unlock()
 	f, ok := s.seen[resource]
-	if !ok || digest == "" || f.digest != digest {
+	if !ok || f.digest != digest {
 		f = hexSeenFile{digest: digest, at: time.Now()}
 		if s.seen == nil {
 			s.seen = make(map[hexmeta.Resource]hexSeenFile)
