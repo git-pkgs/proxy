@@ -37,12 +37,26 @@ func (h *PyPIHandler) simpleRootResponse(client *http.Request, target, accept st
 	gates := &p.sharedProxy().simpleRootFills
 	value, _ := gates.LoadOrStore(key, make(chan struct{}, 1))
 	gate := value.(chan struct{})
+	wait, cancel := context.WithTimeout(ctx, simpleRootFillWait)
+	defer cancel()
 	select {
 	case gate <- struct{}{}:
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	case <-wait.Done():
+		return h.unsharedSimpleRoot(req)
 	}
-	return h.fillSimpleRoot(req, key, client.Method == http.MethodHead, func() { <-gate })
+	return h.fillSimpleRoot(wait, req, key, client.Method == http.MethodHead, func() { <-gate })
+}
+
+// A fill is stored at the pace of the client reading it, so a request waits
+// this long for one before it asks the registry itself.
+var simpleRootFillWait = 5 * time.Second
+
+func (h *PyPIHandler) unsharedSimpleRoot(req *http.Request) (*http.Response, error) {
+	if err := req.Context().Err(); err != nil {
+		return nil, err
+	}
+	h.proxy.recordMetadataCacheMiss("pypi")
+	return h.proxy.HTTPClient.Do(req)
 }
 
 func (h *PyPIHandler) freshSimpleRoot(ctx context.Context, key string) (*http.Response, *database.MetadataCacheEntry) {
@@ -58,7 +72,7 @@ func (h *PyPIHandler) freshSimpleRoot(ctx context.Context, key string) (*http.Re
 	return cached, entry
 }
 
-func (h *PyPIHandler) fillSimpleRoot(req *http.Request, key string, head bool, unlockLocal func()) (*http.Response, error) {
+func (h *PyPIHandler) fillSimpleRoot(wait context.Context, req *http.Request, key string, head bool, unlockLocal func()) (*http.Response, error) {
 	ctx := req.Context()
 	p := h.proxy
 	cached, entry := h.freshSimpleRoot(ctx, key)
@@ -71,10 +85,10 @@ func (h *PyPIHandler) fillSimpleRoot(req *http.Request, key string, head bool, u
 		cached, entry = h.freshSimpleRoot(ctx, key)
 		return cached != nil
 	}
-	unlockLease, outcome, err := p.awaitFetchLease(ctx, metrics.CacheKindMetadata, key, fresh)
+	unlockLease, outcome, err := p.awaitFetchLease(wait, metrics.CacheKindMetadata, key, fresh)
 	if err != nil {
 		unlockLocal()
-		return nil, err
+		return h.unsharedSimpleRoot(req)
 	}
 	release := func(failed bool) {
 		unlockLease(failed)

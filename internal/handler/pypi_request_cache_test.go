@@ -355,3 +355,86 @@ func TestSimpleRootUpdatesHeadersOnRevalidation(t *testing.T) {
 		t.Errorf("offline with must-revalidate = %d", w.Code)
 	}
 }
+
+type stalledRecorder struct {
+	*httptest.ResponseRecorder
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (s *stalledRecorder) Write(b []byte) (int, error) {
+	s.once.Do(func() { close(s.started) })
+	<-s.release
+	return s.ResponseRecorder.Write(b)
+}
+
+func TestSimpleRootDoesNotWaitOnSlowReader(t *testing.T) {
+	for _, across := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replicas=%t", across), func(t *testing.T) {
+			testSimpleRootDoesNotWaitOnSlowReader(t, across)
+		})
+	}
+}
+
+func testSimpleRootDoesNotWaitOnSlowReader(t *testing.T, across bool) {
+	t.Helper()
+	wait := simpleRootFillWait
+	simpleRootFillWait = 100 * time.Millisecond
+	t.Cleanup(func() { simpleRootFillWait = wait })
+
+	const listing = `{"projects":[{"name":"demo"}]}`
+	var calls atomic.Int32
+	var first, second *Proxy
+	if across {
+		first, second, _ = sharedInstances(t)
+	} else {
+		first, _, _, _ = setupTestProxy(t)
+		second = first
+	}
+	for _, p := range []*Proxy{first, second} {
+		p.CacheMetadata = true
+		p.MetadataTTL = time.Hour
+		p.HTTPClient = &http.Client{Transport: pypiRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			calls.Add(1)
+			return pypiHTTPResponse(r, pypiSimpleJSON, listing), nil
+		})}
+	}
+	get := func(p *Proxy, w http.ResponseWriter) {
+		req := httptest.NewRequest(http.MethodGet, "/simple/", nil)
+		req.Header.Set("Accept", pypiSimpleJSON)
+		NewPyPIHandlerWithUpstreams(p, "http://proxy.test", "https://pypi.test", "").Routes().ServeHTTP(w, req)
+	}
+
+	slow := &stalledRecorder{ResponseRecorder: httptest.NewRecorder(), started: make(chan struct{}), release: make(chan struct{})}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		get(first, slow)
+	}()
+	select {
+	case <-slow.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first reader did not start")
+	}
+
+	w := httptest.NewRecorder()
+	get(second, w)
+	if w.Code != http.StatusOK || w.Body.String() != listing {
+		t.Fatalf("listing behind a slow reader = %d %q", w.Code, w.Body.String())
+	}
+	if got := calls.Load(); got != 2 {
+		t.Errorf("registry GETs with a fill in progress = %d, want 2", got)
+	}
+
+	close(slow.release)
+	<-done
+	if slow.Code != http.StatusOK || slow.Body.String() != listing {
+		t.Fatalf("slow reader's listing = %d %q", slow.Code, slow.Body.String())
+	}
+	w = httptest.NewRecorder()
+	get(second, w)
+	if w.Code != http.StatusOK || w.Body.String() != listing || calls.Load() != 2 {
+		t.Fatalf("listing after the fill = %d %q, registry GETs = %d, want 2", w.Code, w.Body.String(), calls.Load())
+	}
+}
