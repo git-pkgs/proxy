@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -32,9 +33,12 @@ func TestCacheLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got := cacheLimits(cfg, reg, &rules, 1<<30)
-	if got.MaxSize != "10.0 GB" || got.Used != "10.0%" {
-		t.Errorf("max size = %q, used %q", got.MaxSize, got.Used)
+	got, err := cacheLimits(cfg, reg, &rules, sizeOf(1<<30))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.MaxSize != "10.0 GB" || got.Size != "1.0 GB" || got.Used != "10.0%" {
+		t.Errorf("max size = %q, size %q, used %q", got.MaxSize, got.Size, got.Used)
 	}
 	r := got.Retention
 	if !r.Enabled || r.Default != "30d" || r.SweepInterval != "1h" || r.KeepLatest != 3 || r.Metadata != "90d" || r.PackageOverrides != 1 {
@@ -52,6 +56,26 @@ func TestCacheLimits(t *testing.T) {
 	}
 }
 
+func sizeOf(n int64) func() (int64, error) {
+	return func() (int64, error) { return n, nil }
+}
+
+func unreadSize(t *testing.T) func() (int64, error) {
+	return func() (int64, error) {
+		t.Error("size read without storage.max_size")
+		return 0, nil
+	}
+}
+
+func TestCacheLimitsSizeError(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Storage.MaxSize = "1GB"
+	want := errors.New("database closed")
+	if _, err := cacheLimits(cfg, testRetentionRegistry(), &retention.Rules{}, func() (int64, error) { return 0, want }); !errors.Is(err, want) {
+		t.Errorf("err = %v, want %v", err, want)
+	}
+}
+
 func TestCacheLimitsUnset(t *testing.T) {
 	cfg := &config.Config{}
 	reg := testRetentionRegistry()
@@ -59,21 +83,25 @@ func TestCacheLimitsUnset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := cacheLimits(cfg, reg, &rules, 1<<30)
-	if got.MaxSize != "" || got.Used != "" || got.Retention.Enabled || got.Retention.Default != "" || got.Git != nil {
+	// Without storage.max_size the size isn't read.
+	got, err := cacheLimits(cfg, reg, &rules, unreadSize(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.MaxSize != "" || got.Size != "" || got.Used != "" || got.Retention.Enabled || got.Retention.Default != "" || got.Git != nil {
 		t.Errorf("limits without settings = %+v", got)
 	}
 
 	// Pruning the records of evicted versions evicts no file.
 	rules.Metadata = 24 * time.Hour
-	got = cacheLimits(cfg, reg, &rules, 0)
+	got, _ = cacheLimits(cfg, reg, &rules, unreadSize(t))
 	if got.Retention.Enabled || got.Retention.Metadata != "1d" {
 		t.Errorf("retention with only metadata = %+v", got.Retention)
 	}
 
 	// No ecosystem registered: the default reaches none.
 	rules = retention.Rules{Default: time.Hour}
-	if got := cacheLimits(cfg, retention.NewRegistry(), &rules, 0); got.Retention.Enabled {
+	if got, _ := cacheLimits(cfg, retention.NewRegistry(), &rules, unreadSize(t)); got.Retention.Enabled {
 		t.Errorf("retention without a registered ecosystem = %+v", got.Retention)
 	}
 }
@@ -88,7 +116,7 @@ func TestDashboardShowsCacheLimits(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("status %d", status)
 	}
-	for _, want := range []string{`id="cache-limits"`, "Max size:", "10.0 GB", "rpm:", ">1d<", "Package overrides:", "Retention covers", "rpm"} {
+	for _, want := range []string{`id="cache-limits"`, "Max size:", "10.0 GB", "of files and metadata", "rpm:", ">1d<", "Package overrides:", "Retention covers", "rpm"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("dashboard lacks %q", want)
 		}
@@ -102,7 +130,7 @@ func TestDashboardShowsCacheLimits(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("upstreams status %d", status)
 	}
-	for _, want := range []string{"Retention 1d (ecosystem override)", "Retention off (default)"} {
+	for _, want := range []string{"Retention 1d (storage.retention.ecosystems.rpm)", "Retention off (default)"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("upstreams page lacks %q", want)
 		}
@@ -112,7 +140,7 @@ func TestDashboardShowsCacheLimits(t *testing.T) {
 func TestDashboardSaysNothingIsEvicted(t *testing.T) {
 	cfg, _ := startGitTestServer(t, func(*config.Config) {})
 	_, body := request(t, http.MethodGet, cfg.BaseURL+"/ui/", "", nil)
-	if !strings.Contains(body, "Cached files are never evicted") {
+	if !strings.Contains(body, "Cached package files are never evicted") {
 		t.Error("dashboard doesn't say nothing is evicted")
 	}
 	_, body = request(t, http.MethodGet, cfg.BaseURL+"/ui/upstreams", "", nil)

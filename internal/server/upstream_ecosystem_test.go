@@ -119,16 +119,18 @@ func TestEcosystemPoliciesRetention(t *testing.T) {
 		Ecosystems: map[string]time.Duration{"rpm": 24 * time.Hour, "oci": 0},
 		KeepLatest: 2,
 	}
-	ecosystems := []UpstreamEcosystem{{Key: "npm"}, {Key: "rpm"}, {Key: "generic"}, {Key: "oci"}, {Key: "git"}}
+	ecosystems := []UpstreamEcosystem{{Key: "npm"}, {Key: "rpm"}, {Key: "generic"}, {Key: "oci"}, {Key: "git"}, {Key: "homebrew"}}
 	ecosystemPolicies(ecosystems, nil, nil, testRetentionRegistry(), &rules)
 
 	for i, want := range []EcosystemPolicy{
 		{Retention: "30d", RetentionRule: "default", RetentionKeepLatest: 2},
 		// rpm versions can't be ordered here, so keep_latest doesn't apply.
-		{Retention: "1d", RetentionRule: "ecosystem override"},
+		{Retention: "1d", RetentionRule: "storage.retention.ecosystems.rpm"},
 		{Retention: cooldownOff, RetentionRule: "the default doesn't apply"},
-		{Retention: cooldownOff, RetentionRule: "ecosystem override", RetentionKeepLatest: 2},
+		{Retention: cooldownOff, RetentionRule: "storage.retention.ecosystems.oci", RetentionKeepLatest: 2},
 		{RetentionUnsupported: true},
+		// Homebrew bottles are OCI blobs.
+		{Retention: cooldownOff, RetentionRule: "storage.retention.ecosystems.oci", RetentionKeepLatest: 2},
 	} {
 		if got := ecosystems[i].Policy; got != want {
 			t.Errorf("%s policy = %+v, want %+v", ecosystems[i].Key, got, want)

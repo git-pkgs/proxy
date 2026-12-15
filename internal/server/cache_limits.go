@@ -11,10 +11,11 @@ import (
 // CacheLimits describes on the dashboard when cached files are evicted. The
 // UI has no auth, so package rules are only counted, as for cooldown.
 type CacheLimits struct {
-	// MaxSize is storage.max_size and Used the share of it the cache
-	// takes, both "" without a limit.
-	MaxSize, Used string
-	Retention     RetentionSummary
+	// MaxSize is storage.max_size, Size what it counts (cached upstream
+	// files and metadata) and Used the share of it they take, all ""
+	// without a limit.
+	MaxSize, Size, Used string
+	Retention           RetentionSummary
 	// Git is nil without upstream.git.
 	Git *GitLimits
 }
@@ -48,14 +49,20 @@ type GitLimits struct {
 	MaxSize, MaxRepoSize string
 }
 
-// cacheLimits returns the dashboard's view of cfg's eviction settings, with
-// totalSize the size of the cached files. rules is nil when
-// storage.retention could not be resolved.
-func cacheLimits(cfg *config.Config, reg *retention.Registry, rules *retention.Rules, totalSize int64) CacheLimits {
+// cacheLimits returns the dashboard's view of cfg's eviction settings.
+// evictableSize returns what storage.max_size counts; it is only called
+// with a limit set. rules is nil when storage.retention could not be
+// resolved.
+func cacheLimits(cfg *config.Config, reg *retention.Registry, rules *retention.Rules, evictableSize func() (int64, error)) (CacheLimits, error) {
 	var l CacheLimits
 	if maxSize := cfg.ParseMaxSize(); maxSize > 0 {
 		l.MaxSize = formatSize(maxSize)
-		l.Used = formatPercent(totalSize, maxSize) + "%"
+		size, err := evictableSize()
+		if err != nil {
+			return CacheLimits{}, err
+		}
+		l.Size = formatSize(size)
+		l.Used = formatPercent(size, maxSize) + "%"
 	}
 	if rules != nil {
 		l.Retention = retentionSummary(cfg, reg, *rules)
@@ -63,7 +70,7 @@ func cacheLimits(cfg *config.Config, reg *retention.Registry, rules *retention.R
 	if len(cfg.Upstream.Git) > 0 {
 		l.Git = gitLimits(&cfg.Git)
 	}
-	return l
+	return l, nil
 }
 
 func retentionSummary(cfg *config.Config, reg *retention.Registry, rules retention.Rules) RetentionSummary {
@@ -99,10 +106,13 @@ func gitLimits(g *config.GitConfig) *GitLimits {
 	return l
 }
 
-// cacheLimits returns the dashboard's cache limits, with totalSize the size
-// of the cached files.
-func (s *Server) cacheLimits(totalSize int64) CacheLimits {
-	return cacheLimits(s.cfg, retention.Default, s.retentionRules(), totalSize)
+// cacheLimits returns the dashboard's cache limits.
+func (s *Server) cacheLimits() CacheLimits {
+	l, err := cacheLimits(s.cfg, retention.Default, s.retentionRules(), s.db.GetEvictableCacheSize)
+	if err != nil {
+		s.logger.Error("failed to get evictable cache size", "error", err)
+	}
+	return l
 }
 
 // retentionRules resolves storage.retention for the UI, nil when it can't.

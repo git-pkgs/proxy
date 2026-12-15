@@ -34,7 +34,8 @@ type EcosystemPolicy struct {
 	Schedules int
 	// Retention is how long the ecosystem's files stay unrequested before
 	// the retention sweep evicts them, "off" when they are not evicted by
-	// age, and RetentionRule where it comes from. Both are "" without
+	// age, and RetentionRule where it comes from: "default" or the
+	// setting that overrides it. Both are "" without
 	// retention. RetentionUnsupported marks an ecosystem retention doesn't
 	// cover. RetentionKeepLatest is storage.retention.keep_latest where it
 	// applies.
@@ -117,9 +118,17 @@ func ecosystemPolicies(ecosystems []UpstreamEcosystem, cooldown *cooldownView, m
 	}
 }
 
+// retentionKeys maps the upstreams page's ecosystems whose files another
+// ecosystem stores to that ecosystem's retention key: Homebrew bottles are
+// OCI blobs.
+var retentionKeys = map[string]string{"homebrew": "oci"}
+
 // ecosystemRetention fills in the retention that applies to the files of
 // the ecosystem key when no package rule names them.
 func ecosystemRetention(p *EcosystemPolicy, key string, reg *retention.Registry, rules retention.Rules) {
+	if k, ok := retentionKeys[key]; ok {
+		key = k
+	}
 	spec, ok := reg.Lookup(key)
 	if !ok {
 		p.RetentionUnsupported = true
@@ -128,7 +137,7 @@ func ecosystemRetention(p *EcosystemPolicy, key string, reg *retention.Registry,
 	p.Retention = formatCooldown(rules.For(key, ""))
 	switch _, own := rules.Ecosystems[key]; {
 	case own:
-		p.RetentionRule = "ecosystem override"
+		p.RetentionRule = "storage.retention.ecosystems." + key
 	case key == "generic":
 		p.RetentionRule = "the default doesn't apply"
 	default:
