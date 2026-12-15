@@ -77,9 +77,9 @@ func benchKey(i int) (pkgPURL, versionPURL, filename string) {
 
 func lookup(b *testing.B, db *DB, i int) {
 	pkgPURL, versionPURL, filename := benchKey(i % benchArtifacts)
-	art, err := db.GetCachedArtifact(pkgPURL, versionPURL, filename)
+	art, err := cachedArtifact(db, pkgPURL, versionPURL, filename)
 	if err != nil || art == nil {
-		b.Fatalf("GetCachedArtifact(%s, %s) = %v, %v", versionPURL, filename, art, err)
+		b.Fatalf("FindArtifact(%s, %s) = %v, %v", versionPURL, filename, art, err)
 	}
 }
 
@@ -91,7 +91,7 @@ var poolModes = []struct {
 	{"read-pool", false},
 }
 
-// BenchmarkSQLiteParallelLookups runs GetCachedArtifact from parallel
+// BenchmarkSQLiteParallelLookups runs FindArtifact from parallel
 // goroutines, as concurrent downloads do.
 func BenchmarkSQLiteParallelLookups(b *testing.B) {
 	path := filepath.Join(b.TempDir(), "bench.db")
@@ -110,7 +110,7 @@ func BenchmarkSQLiteParallelLookups(b *testing.B) {
 	}
 }
 
-// BenchmarkSQLiteLookupDuringStats runs GetCachedArtifact one at a time
+// BenchmarkSQLiteLookupDuringStats runs FindArtifact one at a time
 // while another goroutine keeps running GetEcosystemStats and GetCacheStats,
 // as the metrics updater and the dashboard do. It reports the slowest lookup.
 func BenchmarkSQLiteLookupDuringStats(b *testing.B) {

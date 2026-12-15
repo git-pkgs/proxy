@@ -123,16 +123,17 @@ func (h *PubHandler) handleDownload(w http.ResponseWriter, r *http.Request) {
 // without the archive suffix. Proxy versions before the suffix check cached
 // pub.dev's HTML version page under the archive's name that way.
 func (h *PubHandler) discardVersionPage(name, version, filename string) {
-	_, versionPURL, err := packagePURLStrings("pub", name, version)
+	pkgPURL, versionPURL, err := packagePURLStrings("pub", name, version)
 	if err != nil {
 		return
 	}
-	record, err := h.proxy.DB.GetArtifact(versionPURL, filename)
+	found, err := h.proxy.DB.FindArtifact(pkgPURL, versionPURL, filename)
 	if err != nil {
 		h.proxy.Logger.Warn("failed to read pub cache record",
 			"purl", versionPURL, "filename", filename, "error", err)
 		return
 	}
+	record := found.Record
 	if record == nil || !record.StoragePath.Valid || record.Source == database.SourceLocal ||
 		strings.HasSuffix(record.UpstreamURL, pubArchiveExt) {
 		return

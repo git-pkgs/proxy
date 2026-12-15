@@ -77,7 +77,7 @@ func TestNPMDownloadRecordsDeclaredIntegrity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	record, err := proxy.DB.GetCachedArtifact(pkgPURL, versionPURL, "leftpad-1.0.0.tgz")
+	record, err := cachedArtifact(proxy.DB, pkgPURL, versionPURL, "leftpad-1.0.0.tgz")
 	if err != nil || record == nil {
 		t.Fatalf("cache record = %v, %v", record, err)
 	}

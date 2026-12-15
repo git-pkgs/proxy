@@ -76,10 +76,10 @@ func TestStreamAcquire_ScanAllowed(t *testing.T) {
 		t.Errorf("body = %q, want %q", body, "clean content")
 	}
 
-	cached, err := db.GetCachedArtifact(
+	cached, err := cachedArtifact(db,
 		purl.MakePURLString("npm", "leftpad", ""), purl.MakePURLString("npm", "leftpad", "1.0.0"), "leftpad-1.0.0.tgz")
 	if err != nil {
-		t.Fatalf("GetCachedArtifact() error: %v", err)
+		t.Fatalf("FindArtifact() error: %v", err)
 	}
 	if cached == nil {
 		t.Error("expected allowed artifact to be committed to the cache database")
@@ -112,10 +112,10 @@ func TestStreamAcquire_ScanBlocked(t *testing.T) {
 		t.Errorf("error %q does not include scanner reason", err.Error())
 	}
 
-	cached, err := db.GetCachedArtifact(
+	cached, err := cachedArtifact(db,
 		purl.MakePURLString("npm", "evilpkg", ""), purl.MakePURLString("npm", "evilpkg", "1.0.0"), "evilpkg-1.0.0.tgz")
 	if err != nil {
-		t.Fatalf("GetCachedArtifact() error: %v", err)
+		t.Fatalf("FindArtifact() error: %v", err)
 	}
 	if cached != nil {
 		t.Error("blocked artifact must never be committed to the cache database")
@@ -158,7 +158,7 @@ func TestStreamAcquire_BlockedDeleteSurvivesClientDisconnect(t *testing.T) {
 		t.Errorf("error = %v, want wrapped ErrArtifactBlocked", err)
 	}
 
-	cached, _ := db.GetCachedArtifact(
+	cached, _ := cachedArtifact(db,
 		purl.MakePURLString("npm", "evilpkg", ""), purl.MakePURLString("npm", "evilpkg", "1.0.0"), "evilpkg-1.0.0.tgz")
 	if cached != nil {
 		t.Error("blocked artifact must never be committed to the cache database")
@@ -199,7 +199,7 @@ func TestStreamAcquire_ScanErrorFailClosed(t *testing.T) {
 		t.Errorf("error %q does not use the generic infra-failure message", err.Error())
 	}
 
-	cached, _ := db.GetCachedArtifact(
+	cached, _ := cachedArtifact(db,
 		purl.MakePURLString("npm", "flaky", ""), purl.MakePURLString("npm", "flaky", "1.0.0"), "flaky-1.0.0.tgz")
 	if cached != nil {
 		t.Error("artifact must not be committed when scanning fails fail-closed")
@@ -232,10 +232,10 @@ func TestStreamAcquire_ScanErrorFailOpen(t *testing.T) {
 	}
 	defer func() { _ = result.Reader.Close() }()
 
-	cached, err := db.GetCachedArtifact(
+	cached, err := cachedArtifact(db,
 		purl.MakePURLString("npm", "flaky", ""), purl.MakePURLString("npm", "flaky", "1.0.0"), "flaky-1.0.0.tgz")
 	if err != nil {
-		t.Fatalf("GetCachedArtifact() error: %v", err)
+		t.Fatalf("FindArtifact() error: %v", err)
 	}
 	if cached == nil {
 		t.Error("expected artifact to be committed to the cache when scanning fails fail-open")
@@ -283,10 +283,10 @@ func TestStreamAcquire_ScanSurvivesClientDisconnect(t *testing.T) {
 		t.Errorf("StreamAcquire returned after %v, want it to wait out the full scan (%v) despite client cancellation", elapsed, scanDelay)
 	}
 
-	cached, err := db.GetCachedArtifact(
+	cached, err := cachedArtifact(db,
 		purl.MakePURLString("npm", "leftpad", ""), purl.MakePURLString("npm", "leftpad", "1.0.0"), "leftpad-1.0.0.tgz")
 	if err != nil {
-		t.Fatalf("GetCachedArtifact() error: %v", err)
+		t.Fatalf("FindArtifact() error: %v", err)
 	}
 	if cached == nil {
 		t.Error("expected artifact to be committed to the cache; a client disconnect must not cause a false block")
@@ -313,10 +313,10 @@ func TestStreamAcquire_ScanDisabledIsNoOp(t *testing.T) {
 	}
 	defer func() { _ = result.Reader.Close() }()
 
-	cached, err := db.GetCachedArtifact(
+	cached, err := cachedArtifact(db,
 		purl.MakePURLString("npm", "plainpkg", ""), purl.MakePURLString("npm", "plainpkg", "1.0.0"), "plainpkg-1.0.0.tgz")
 	if err != nil {
-		t.Fatalf("GetCachedArtifact() error: %v", err)
+		t.Fatalf("FindArtifact() error: %v", err)
 	}
 	if cached == nil {
 		t.Error("expected artifact to be cached when scanning is disabled")

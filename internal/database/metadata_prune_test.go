@@ -280,9 +280,9 @@ func TestPruneVersionRacingWrites(t *testing.T) {
 func checkPushKept(packagePURL, filename string) func(t *testing.T, db *DB, versionPURL string) {
 	return func(t *testing.T, db *DB, versionPURL string) {
 		t.Helper()
-		cached, err := db.GetCachedArtifact(packagePURL, versionPURL, filename)
+		cached, err := cachedArtifact(db, packagePURL, versionPURL, filename)
 		if err != nil {
-			t.Fatalf("GetCachedArtifact: %v", err)
+			t.Fatalf("FindArtifact: %v", err)
 		}
 		if cached == nil {
 			t.Errorf("pushed file lost: artifact %d, version %d, package %d rows",

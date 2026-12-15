@@ -425,16 +425,17 @@ func (h *ComposerHandler) recordPublishTime(packageName, version string, publish
 // fix cached the branch head under whatever commit a lock file asked for. The
 // record is only cleared while it still points at the object checked here.
 func (h *ComposerHandler) discardOtherCommit(packageName, version, cacheFilename, commit string) {
-	_, versionPURL, err := packagePURLStrings("composer", packageName, version)
+	pkgPURL, versionPURL, err := packagePURLStrings("composer", packageName, version)
 	if err != nil {
 		return
 	}
-	record, err := h.proxy.DB.GetArtifact(versionPURL, cacheFilename)
+	found, err := h.proxy.DB.FindArtifact(pkgPURL, versionPURL, cacheFilename)
 	if err != nil {
 		h.proxy.Logger.Warn("failed to read composer cache record",
 			"purl", versionPURL, "filename", cacheFilename, "error", err)
 		return
 	}
+	record := found.Record
 	if record == nil || !record.StoragePath.Valid || strings.Contains(record.UpstreamURL, commit) {
 		return
 	}
