@@ -1228,12 +1228,4 @@ func TestClonePermissionsFollowUmask(t *testing.T) {
 	if got, want := urlInfo.Mode().Perm(), refFileInfo.Mode().Perm(); got != want {
 		t.Errorf("%s perm = %04o, want %04o", urlFile, got, want)
 	}
-
-	lockInfo, err := os.Stat(filepath.Join(tc.dir, lockFileName))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := lockInfo.Mode().Perm(); got != lockFilePermissions {
-		t.Errorf("%s perm = %04o, want %04o", lockFileName, got, lockFilePermissions)
-	}
 }

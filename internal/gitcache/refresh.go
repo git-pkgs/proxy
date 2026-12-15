@@ -233,9 +233,7 @@ func (c *Cache) clone(ctx context.Context, rp *repo, repoURL string, remote remo
 		return err
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
-	// Build inside a subdirectory created with dirPermissions rather than
-	// renaming the 0700 MkdirTemp root, so process umask, setgid and default
-	// ACLs apply just like any other directory the cache creates.
+	// MkdirTemp creates 0700; Mkdir applies umask and inherits setgid.
 	repoDir := filepath.Join(tmp, "repo")
 	if err := os.Mkdir(repoDir, dirPermissions); err != nil {
 		return err
