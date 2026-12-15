@@ -7,12 +7,14 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
 	"sync"
 
 	shared "github.com/git-pkgs/enrichment"
 	"github.com/git-pkgs/proxy/internal/packageurl"
 	"github.com/git-pkgs/registries"
 	"github.com/git-pkgs/spdx"
+	"github.com/git-pkgs/vulns/osv"
 )
 
 // Service looks up package, version and vulnerability data.
@@ -23,11 +25,36 @@ type Service struct {
 }
 
 // New creates a new enrichment service.
-func New(logger *slog.Logger) *Service {
+func New(logger *slog.Logger, opts ...Option) *Service {
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
 	return &Service{
 		logger:     logger,
 		registries: shared.NewRegistriesClient(),
-		vulns:      shared.NewVulnerabilityClient(),
+		vulns:      shared.NewVulnerabilityClient(o.vulns...),
+	}
+}
+
+// Option configures a Service.
+type Option func(*options)
+
+type options struct {
+	vulns []shared.VulnerabilityOption
+}
+
+// inProcessOSVURL is the base URL vulnerability lookups use with WithOSV.
+// Requests to it never leave the process, so the host is only a label.
+const inProcessOSVURL = "http://osv.in-process"
+
+// WithOSV sends vulnerability lookups to api, a handler serving the OSV API
+// at its root, in process, rather than to api.osv.dev.
+func WithOSV(api http.Handler) Option {
+	return func(o *options) {
+		client := &http.Client{Transport: handlerTransport{api}, Timeout: osv.DefaultTimeout}
+		source := osv.New(osv.WithBaseURL(inProcessOSVURL), osv.WithHTTPClient(client))
+		o.vulns = append(o.vulns, shared.WithVulnerabilitySource(source))
 	}
 }
 

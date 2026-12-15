@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -264,6 +265,48 @@ func TestDownloadCooldownErrorServesCachedFile(t *testing.T) {
 				t.Error("fetched a file whose publish time couldn't be checked")
 			}
 		})
+	}
+}
+
+// TestNPMMalformedMetadataWithholdsCachedTarball checks that a cached tarball
+// is not served when upstream answers with a packument that isn't well-formed:
+// that is not an outage, and the document can't say whether the version is
+// still in cooldown.
+func TestNPMMalformedMetadataWithholdsCachedTarball(t *testing.T) {
+	recent := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	// inMemory is the status without cache_metadata. The in-memory lookup
+	// stops at the end of the object, so it reads the publish time of a
+	// document with a second value after it and withholds the version.
+	for name, tt := range map[string]struct {
+		packument string
+		inMemory  int
+	}{
+		"malformed value":      {`{"name":"leftpad","bugs":tru,"versions":{"2.0.0":{}},"time":{"2.0.0":"` + recent + `"}}`, http.StatusBadGateway},
+		"reads as abbreviated": {`{"versions":{"2.0.0":{}},"modified":}`, http.StatusBadGateway},
+		"second value":         {`{"versions":{"2.0.0":{}},"time":{"2.0.0":"` + recent + `"}} {}`, http.StatusNotFound},
+	} {
+		for _, cacheMetadata := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/cache_metadata=%v", name, cacheMetadata), func(t *testing.T) {
+				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					_, _ = w.Write([]byte(tt.packument))
+				}))
+				defer upstream.Close()
+
+				proxy, db, store, _ := setupTestProxy(t)
+				proxy.Cooldown = &cooldown.Config{Default: "7d"}
+				want := tt.inMemory
+				if cacheMetadata {
+					want = http.StatusBadGateway
+					proxy.CacheMetadata = true
+					proxy.MetadataTTL = time.Hour
+				}
+				h := NewNPMHandler(proxy, "http://proxy.test", upstream.URL)
+				seedPackage(t, db, store, "npm", "leftpad", "2.0.0", "leftpad-2.0.0.tgz", "cached file")
+
+				w := serveGet(t, h.Routes(), "/leftpad/-/leftpad-2.0.0.tgz")
+				wantStatus(t, w, want, "cached file")
+			})
+		}
 	}
 }
 

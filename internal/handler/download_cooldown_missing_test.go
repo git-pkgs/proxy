@@ -307,9 +307,8 @@ func TestCondaConcurrentRefetchesShareOneIndex(t *testing.T) {
 			t.Errorf("release in cooldown: status %d, want 404", code)
 		}
 	}
-	// The refetch tries the metadata cache's fetch first, then streams.
-	if got := after.Load(); got != 2 {
-		t.Errorf("repodata fetched %d times for %d downloads, want 2", got, downloads)
+	if got := after.Load(); got != 1 {
+		t.Errorf("repodata fetched %d times for %d downloads, want 1", got, downloads)
 	}
 }
 

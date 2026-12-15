@@ -165,7 +165,7 @@ func BenchmarkPyPIRewriteSimpleHTML(b *testing.B) {
 	b.SetBytes(int64(len(body)))
 	b.ReportAllocs()
 	for b.Loop() {
-		_ = h.rewriteSimpleHTML(body, nil)
+		_ = h.rewriteSimpleHTML("demo", body, nil)
 	}
 }
 
@@ -179,6 +179,6 @@ func BenchmarkPyPIRewriteSimpleHTMLFiltered(b *testing.B) {
 	b.SetBytes(int64(len(body)))
 	b.ReportAllocs()
 	for b.Loop() {
-		_ = h.rewriteSimpleHTML(h.filterSimpleHTMLLinks(body, filtered), filtered)
+		_ = h.rewriteSimpleHTML("demo", h.filterSimpleHTMLLinks("demo", body, filtered), filtered)
 	}
 }

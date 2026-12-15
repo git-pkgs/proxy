@@ -1,6 +1,9 @@
 package denylist
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestPolicy(t *testing.T) {
 	p, err := New(purls("pkg:pypi/My_Package@1.0", "pkg:npm/@scope/name@2.0.0", "pkg:npm/%40scope/name@2.0.0"))
@@ -17,13 +20,11 @@ func TestPolicy(t *testing.T) {
 			t.Errorf("unexpected denial: %s", value)
 		}
 	}
-	versions := p.Versions("pkg:pypi/my-package")
-	delete(versions, "1.0")
-	if !p.Denied("pkg:pypi/my-package@1.0") {
-		t.Fatal("caller mutated policy")
+	if !p.Covers("pkg:pypi/My.Package") || p.Covers("pkg:pypi/other") {
+		t.Error("Covers does not match the entries' packages")
 	}
 	var empty *Policy
-	if empty.Denied("pkg:npm/example@1") || empty.Versions("pkg:npm/example") != nil {
+	if empty.Denied("pkg:npm/example@1") || empty.Covers("pkg:npm/example") {
 		t.Fatal("nil policy must allow everything")
 	}
 }
@@ -136,7 +137,7 @@ func TestEcosystemSpellings(t *testing.T) {
 		}
 	}
 	// PyPI versions are kept in packaging's canonical form.
-	if !p.Versions("pkg:pypi/zope_interface")["6"] {
+	if !p.Covers("pkg:pypi/zope_interface") || !p.Denied("pkg:pypi/zope_interface@6.0.0") {
 		t.Error("pypi versions not found under another spelling")
 	}
 }
@@ -207,8 +208,8 @@ func TestPolicyReplace(t *testing.T) {
 	if reason, _ := p.Reason("pkg:npm/demo@2.0.0"); reason != "GHSA-aaaa-bbbb-cccc" {
 		t.Fatalf("reason = %q after Replace", reason)
 	}
-	if got := p.Versions("pkg:npm/demo"); len(got) != 1 || !got["2.0.0"] {
-		t.Fatalf("versions = %v, want 2.0.0 only", got)
+	if !p.Covers("pkg:npm/demo") || p.Covers("pkg:npm/other") {
+		t.Fatal("Covers does not follow the policy replaced with")
 	}
 	if !first.Denied("pkg:npm/demo@1.0.0") {
 		t.Fatal("Replace changed the policy it copied from")
@@ -391,6 +392,68 @@ func TestReasonAcrossMatchingEntries(t *testing.T) {
 		reason, denied := p.Reason(tc.value)
 		if !denied || reason != tc.reason {
 			t.Errorf("Reason(%s) = %q, %t; want %q, true", tc.value, reason, denied, tc.reason)
+		}
+	}
+}
+
+func TestNewExemptions(t *testing.T) {
+	p, err := NewExemptions([]Entry{
+		{PURL: "pkg:nuget/Acme.Tool@2.0.0-RC", Reason: "CVE-2026-0001"},
+		{PURL: "pkg:pypi/Requests@2.32.4"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, versionPURL := range []string{"pkg:nuget/acme.tool@2.0.0-rc", "pkg:pypi/requests@2.32.4.0"} {
+		if !p.Denied(versionPURL) {
+			t.Errorf("%s not exempt", versionPURL)
+		}
+	}
+	if reason, ok := p.Reason("pkg:nuget/acme.tool@2.0.0-rc"); !ok || reason != "CVE-2026-0001" {
+		t.Errorf("Reason = %q, %v", reason, ok)
+	}
+
+	_, err = NewExemptions([]Entry{{PURL: "pkg:conda/numpy@1.26.0?channel=conda-forge"}})
+	if err == nil || !strings.Contains(err.Error(), "invalid cooldown exemption package") {
+		t.Errorf("conda channel: err = %v, want an exemption error", err)
+	}
+	if _, err := New([]Entry{{PURL: "pkg:conda/numpy@1.26.0?channel=conda-forge"}}); err != nil {
+		t.Errorf("denylist conda channel: %v", err)
+	}
+	if _, err := NewExemptions([]Entry{{PURL: "pkg:npm/lodash"}}); err == nil || !strings.Contains(err.Error(), "cooldown exemption") {
+		t.Errorf("unversioned: err = %v", err)
+	}
+	// The namespace names a channel as the qualifier does; the exemption
+	// would be kept under the channel and never match.
+	_, err = NewExemptions([]Entry{{PURL: "pkg:conda/conda-forge/numpy@1.26.0"}})
+	if err == nil || !strings.Contains(err.Error(), "invalid cooldown exemption package") {
+		t.Errorf("conda channel as namespace: err = %v, want an exemption error", err)
+	}
+	if _, err := NewExemptions([]Entry{{PURL: "pkg:conda/numpy@1.26.0"}}); err != nil {
+		t.Errorf("conda without a channel: %v", err)
+	}
+	// Exemptions are exact versions; ranges are the denylist's.
+	_, err = NewExemptions([]Entry{{PURL: "pkg:npm/lodash", Vers: "vers:npm/>=4.17.21|<4.18.0"}})
+	if err == nil || !strings.Contains(err.Error(), "vers ranges are not supported") {
+		t.Errorf("range: err = %v, want an exemption error", err)
+	}
+}
+
+// NuGet ignores build metadata, and downloads leave it out, so an entry
+// with it matches the version without it, and the other way round.
+func TestNuGetBuildMetadata(t *testing.T) {
+	for _, build := range []func([]Entry) (*Policy, error){New, NewExemptions} {
+		p, err := build([]Entry{{PURL: "pkg:nuget/Demo@1.0.0%2Bbuild.5"}, {PURL: "pkg:nuget/Demo@2.0.0"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, versionPURL := range []string{"pkg:nuget/demo@1.0.0", "pkg:nuget/demo@1.0.0%2Bother", "pkg:nuget/demo@2.0.0%2Bbuild"} {
+			if !p.Denied(versionPURL) {
+				t.Errorf("%s not matched", versionPURL)
+			}
+		}
+		if p.Denied("pkg:nuget/demo@1.0.1") {
+			t.Error("1.0.1 matched")
 		}
 	}
 }

@@ -21,6 +21,7 @@ func TestPortableImports(t *testing.T) {
 	}
 	allowed := []string{
 		"github.com/git-pkgs/cooldown",
+		"github.com/git-pkgs/proxy/internal/jsonscan",
 		"github.com/git-pkgs/proxy/internal/metadata/pypi",
 		"github.com/git-pkgs/proxy/internal/packageurl",
 		"github.com/git-pkgs/purl",

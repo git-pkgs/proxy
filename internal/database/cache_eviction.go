@@ -116,14 +116,10 @@ func (e CacheEntry) usedAfter(other CacheEntry) bool {
 // storagePath and has not been used since lastAccessed, queueing the path in
 // the same transaction so a crash before the blob is deleted cannot orphan it.
 func (db *DB) EvictMetadataCache(ecosystem, name, storagePath string, lastAccessed sql.NullTime) (bool, error) {
-	query := `
-		DELETE FROM metadata_cache
-		WHERE ecosystem = ? AND name = ? AND storage_path = ? AND last_accessed_at IS NULL`
+	unused := `ecosystem = ? AND name = ? AND storage_path = ? AND last_accessed_at IS NULL`
 	args := []any{ecosystem, name, storagePath}
 	if lastAccessed.Valid {
-		query = `
-		DELETE FROM metadata_cache
-		WHERE ecosystem = ? AND name = ? AND storage_path = ?
+		unused = `ecosystem = ? AND name = ? AND storage_path = ?
 		  AND (last_accessed_at IS NULL OR last_accessed_at <= ?)`
 		args = append(args, lastAccessed.Time)
 	}
@@ -132,19 +128,27 @@ func (db *DB) EvictMetadataCache(ecosystem, name, storagePath string, lastAccess
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	res, err := tx.Exec(db.Rebind(query), args...)
-	if err != nil {
-		return false, err
-	}
-	if n, err := res.RowsAffected(); err != nil || n == 0 {
+	if held, err := db.holdMetadataRow(tx, ecosystem, name); err != nil || !held {
 		return false, err
 	}
 	if storagePath != "" {
-		if _, err := tx.Exec(db.Rebind(queuePendingDeleteQuery), storagePath, time.Now().UTC()); err != nil {
+		if _, err := tx.Exec(db.Rebind(`
+			INSERT INTO pending_deletes (path, queued_at)
+			SELECT storage_path, ? FROM metadata_cache WHERE `+unused+`
+			ON CONFLICT(path) DO UPDATE SET queued_at = excluded.queued_at`),
+			append([]any{time.Now().UTC()}, args...)...); err != nil {
 			return false, err
 		}
 	}
-	return true, tx.Commit()
+	res, err := tx.Exec(db.Rebind(`DELETE FROM metadata_cache WHERE `+unused), args...)
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // DiscardMetadataCache deletes a metadata cache row whose stored document
@@ -157,20 +161,39 @@ func (db *DB) DiscardMetadataCache(ecosystem, name, storagePath, digest string) 
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	res, err := tx.Exec(db.Rebind(`
-		DELETE FROM metadata_cache
-		WHERE ecosystem = ? AND name = ? AND storage_path = ? AND content_digest = ?`),
-		ecosystem, name, storagePath, digest)
-	if err != nil {
+	if held, err := db.holdMetadataRow(tx, ecosystem, name); err != nil || !held {
 		return err
 	}
-	if n, err := res.RowsAffected(); err != nil || n == 0 {
+	const failed = `ecosystem = ? AND name = ? AND storage_path = ? AND content_digest = ?`
+	if _, err := tx.Exec(db.Rebind(`
+		INSERT INTO pending_deletes (path, queued_at)
+		SELECT storage_path, ? FROM metadata_cache WHERE `+failed+`
+		ON CONFLICT(path) DO UPDATE SET queued_at = excluded.queued_at`),
+		time.Now().UTC(), ecosystem, name, storagePath, digest); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(db.Rebind(queuePendingDeleteQuery), storagePath, time.Now().UTC()); err != nil {
+	if _, err := tx.Exec(db.Rebind(`DELETE FROM metadata_cache WHERE `+failed),
+		ecosystem, name, storagePath, digest); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// holdMetadataRow takes the row of a metadata document for the rest of the
+// transaction, so a hit or a newer fetch waits. The path is then queued and
+// the row deleted under one condition on one state of the row, so a path is
+// queued exactly when its row is deleted. It reports false on Postgres when
+// there is no row to take, since one could then appear between the two
+// statements.
+func (db *DB) holdMetadataRow(tx execer, ecosystem, name string) (bool, error) {
+	res, err := tx.Exec(db.Rebind(`
+		UPDATE metadata_cache SET updated_at = updated_at WHERE ecosystem = ? AND name = ?
+	`), ecosystem, name)
+	if err != nil || db.dialect != DialectPostgres {
+		return err == nil, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // RecordMetadataHit marks a cached metadata document as served now. Like

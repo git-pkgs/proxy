@@ -18,6 +18,7 @@ func TestNewestVersions(t *testing.T) {
 		{"a prerelease counts as a version", "npm", []string{"2.0.0-beta.1", "1.0.0"}, 1, []string{"2.0.0-beta.1"}},
 		{"go pseudo-version is below a tag", "golang", []string{"v0.0.0-20200101000000-abcdefabcdef", "v1.10.0", "v1.9.0"}, 1, []string{"v1.10.0"}},
 		{"pypi post release", "pypi", []string{"1.0", "1.0.post1", "0.9"}, 1, []string{"1.0.post1"}},
+		{"a tie at the cutoff is kept whole", "pypi", []string{"3.0", "2.0", "2.0.0", "1.0"}, 2, []string{"3.0", "2.0.0", "2.0"}},
 		{"fewer versions than n", "cargo", []string{"0.1.0", "0.2.0"}, 5, []string{"0.2.0", "0.1.0"}},
 		{"zero keeps none", "npm", []string{"1.0.0"}, 0, nil},
 		{"no versions", "npm", nil, 2, nil},

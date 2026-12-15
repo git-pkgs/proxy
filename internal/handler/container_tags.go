@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/git-pkgs/proxy/internal/metadata/oci"
@@ -38,76 +37,24 @@ func (h *ContainerHandler) serveTagsList(w http.ResponseWriter, r *http.Request,
 	query := r.URL.Query()
 	query.Del(namespaceQueryParam)
 	cacheKey := h.containerTagsCacheKey(registryURL, name, query)
-	cached, err := h.loadContainerTags(r.Context(), cacheKey)
-	if err != nil {
-		h.proxy.Logger.Warn("failed to read cached container tag list", "error", err)
-		cached = nil
-	}
-	if cached != nil && h.containerTagsFresh(cached) {
-		h.writeContainerTags(w, r, registryURL, cached, false)
-		return
-	}
-
 	upstreamURL := fmt.Sprintf("%s/v2/%s/tags/list", registryURL, name)
 	if encoded := query.Encode(); encoded != "" {
 		upstreamURL += "?" + encoded
 	}
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, upstreamURL, nil)
-	if err != nil {
-		h.containerError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to create request")
-		return
+	listing := containerListing{
+		ecosystem: containerTagsCacheEcosystem, key: cacheKey, url: upstreamURL, accept: contentTypeJSON,
+		load: h.loadContainerTags, store: h.storeContainerTags,
 	}
-	req.Header.Set("Accept", "application/json")
-	if cached != nil && cached.etag != "" {
-		req.Header.Set("If-None-Match", cached.etag)
+	res := h.getListing(r.Context(), listing)
+	switch {
+	case res.relay != nil:
+		defer func() { _ = res.relay.Body.Close() }()
+		h.proxy.relayResponse(w, r, res.relay, copyContainerTagsHeaders)
+	case res.err != nil:
+		h.serveStaleTagsOrError(w, r, registryURL, res.doc, res.err)
+	default:
+		h.writeContainerTags(w, r, registryURL, res.doc, false)
 	}
-
-	resp, err := h.proxy.HTTPClient.Do(req)
-	if err != nil {
-		h.serveStaleTagsOrError(w, r, registryURL, cached, err)
-		return
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode == http.StatusNotModified && cached != nil {
-		cached.fetchedAt = time.Now()
-		if err := h.storeContainerTags(r.Context(), cacheKey, cached); err != nil {
-			h.proxy.Logger.Warn("failed to refresh cached container tag list", "error", err)
-		}
-		h.writeContainerTags(w, r, registryURL, cached, false)
-		return
-	}
-	if resp.StatusCode != http.StatusOK {
-		if cached != nil && shouldServeStaleManifest(resp.StatusCode) {
-			h.writeContainerTags(w, r, registryURL, cached, true)
-			return
-		}
-		h.proxy.relayResponse(w, r, resp, copyContainerTagsHeaders)
-		return
-	}
-
-	body, err := h.proxy.ReadMetadata(resp.Body)
-	if err != nil {
-		h.serveStaleTagsOrError(w, r, registryURL, cached, fmt.Errorf("reading tag list: %w", err))
-		return
-	}
-	// The upstream Link is stored verbatim and rewritten per request because
-	// clients on different routes share this cache entry.
-	tags := &cachedContainerTags{
-		body:        body,
-		contentType: resp.Header.Get(headerContentType),
-		etag:        resp.Header.Get(headerETag),
-		link:        strings.Join(resp.Header.Values("Link"), ", "),
-		size:        int64(len(body)),
-		fetchedAt:   time.Now(),
-	}
-	if tags.contentType == "" {
-		tags.contentType = contentTypeJSON
-	}
-	if err := h.storeContainerTags(r.Context(), cacheKey, tags); err != nil {
-		h.proxy.Logger.Warn("failed to cache container tag list", "error", err)
-	}
-	h.writeContainerTags(w, r, registryURL, tags, false)
 }
 
 func (h *ContainerHandler) serveStaleTagsOrError(w http.ResponseWriter, r *http.Request, registryURL string, cached *cachedContainerTags, err error) {

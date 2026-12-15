@@ -97,7 +97,7 @@ func (p *Proxy) runSharedFetchStreaming(ctx context.Context, key string, f *infl
 		err error
 	}
 	done := make(chan outcome, 1)
-	go func() {
+	p.goDetached(func() {
 		fetchCtx := context.WithValue(ctx, missHandoffKey{}, h)
 		var res *CacheResult
 		a, err := p.runSharedFetch(fetchCtx, key, f, recheck, commit)
@@ -114,7 +114,7 @@ func (p *Proxy) runSharedFetchStreaming(ctx context.Context, key string, f *infl
 			return
 		}
 		done <- outcome{res, err}
-	}()
+	})
 
 	select {
 	case <-h.ready:

@@ -114,6 +114,9 @@ func TestEvictMetadataCacheKeepsRowUsedSinceRead(t *testing.T) {
 		if err != nil || evicted {
 			t.Fatalf("EvictMetadataCache = %v, %v, want the row kept", evicted, err)
 		}
+		if got := queuedPaths(t, db); len(got) != 0 {
+			t.Errorf("queued %v, want nothing for a row that is kept", got)
+		}
 
 		current, _ := db.GetMetadataCache(testEcosystemNPM, "lodash")
 		evicted, err = db.EvictMetadataCache(testEcosystemNPM, "lodash", current.StoragePath, current.LastAccessedAt)

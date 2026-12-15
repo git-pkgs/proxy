@@ -33,6 +33,9 @@ type CooldownOptions struct {
 	// An error ends the filter, and ctx is cancelled for the calls still
 	// running.
 	PublishTime func(ctx context.Context, version string) (time.Time, error)
+	// Exempt reports the versions cooldown lets through whatever their age
+	// (cooldown.exempt). Their times are not read. Nil exempts none.
+	Exempt func(version string) bool
 	// OnWithheld is called for each version cooldown holds back, with its
 	// publish time, in list order after every time has been read.
 	OnWithheld func(version string, publishedAt time.Time)
@@ -70,6 +73,9 @@ func FilterList(ctx context.Context, packagePURL string, list []byte, o Cooldown
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(InfoFetchLimit)
 	for i, v := range versions {
+		if o.Exempt != nil && o.Exempt(v) {
+			continue // a version without a time is allowed
+		}
 		g.Go(func() error {
 			published, err := o.PublishTime(gctx, v)
 			if err != nil {

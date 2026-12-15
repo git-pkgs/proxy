@@ -8,7 +8,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -91,6 +93,9 @@ func fetchWithRequestTimeouts(t *testing.T, writeTimeout, artifactTimeout string
 		if err := <-done; !errors.Is(err, http.ErrServerClosed) {
 			t.Errorf("Start() = %v", err)
 		}
+		// The artifact is stored after the client has its last byte. Windows
+		// cannot remove dir while that write still holds the database open.
+		wantNoFilesOpenUnder(t, dir)
 	}()
 	client := &http.Client{Timeout: 10 * time.Second}
 	defer client.CloseIdleConnections()
@@ -131,5 +136,21 @@ func TestMirrorIgnoresServeArtifactTimeout(t *testing.T) {
 	body, err := io.ReadAll(result.Reader)
 	if err != nil || string(body) != "mirrored artifact" {
 		t.Fatalf("mirror result = %q, %v", body, err)
+	}
+}
+
+// wantNoFilesOpenUnder fails if this process still has a file under dir
+// open. It checks only where /proc/self/fd lists the open files.
+func wantNoFilesOpenUnder(t *testing.T, dir string) {
+	t.Helper()
+	fds, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		return
+	}
+	for _, fd := range fds {
+		target, err := os.Readlink(filepath.Join("/proc/self/fd", fd.Name()))
+		if err == nil && strings.HasPrefix(target, dir+string(filepath.Separator)) {
+			t.Errorf("%s still open after shutdown", target)
+		}
 	}
 }

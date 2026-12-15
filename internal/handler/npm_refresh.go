@@ -131,5 +131,5 @@ func (h *NPMHandler) readNPMVersionResult(ctx context.Context, res metadataResul
 	} else {
 		err = read(bytes.NewReader(res.body))
 	}
-	return npmVersionData{entry: found.Entry, published: found.Published}, err
+	return npmVersionData{entry: found.Entry, published: found.Published}, malformedPackument(err)
 }

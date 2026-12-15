@@ -206,3 +206,25 @@ func TestDownloadTemplate(t *testing.T) {
 		t.Errorf("DownloadTemplate = %q", got)
 	}
 }
+
+func TestFilterKeepsExemptVersions(t *testing.T) {
+	recent := evaluatedAt.Add(-time.Hour).Format(time.RFC3339)
+	body := line("serde", "1.0.1", recent) + "\n" + line("serde", "1.0.2", recent) + "\n"
+	var withheld []string
+	out, err := Filter([]byte(body), Options{
+		Cooldown: &policy{}, EvaluatedAt: evaluatedAt,
+		Exempt: func(name, version string) bool { return name == "serde" && version == "1.0.2" },
+		OnWithheld: func(name, version string, _ time.Time) {
+			withheld = append(withheld, name+"@"+version)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(out) != line("serde", "1.0.2", recent)+"\n" {
+		t.Errorf("Filter = %q", out)
+	}
+	if !reflect.DeepEqual(withheld, []string{"serde@1.0.1"}) {
+		t.Errorf("withheld = %v", withheld)
+	}
+}

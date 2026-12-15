@@ -3,11 +3,13 @@ package server
 import (
 	"fmt"
 	"sort"
+	"sync/atomic"
 	"time"
 
 	"github.com/git-pkgs/cooldown"
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/database"
+	"github.com/git-pkgs/proxy/internal/denylist"
 	"github.com/git-pkgs/proxy/internal/handler"
 )
 
@@ -47,13 +49,21 @@ type PackageCooldown struct {
 
 // cooldownView answers the UI's cooldown questions from the configuration.
 type cooldownView struct {
-	cfg      config.CooldownConfig
-	policy   *cooldown.Policy
-	packages map[string]string
+	latest     atomic.Pointer[cooldownView]
+	generation uint64
+	profiles   map[string]*cooldownView
+	anyEnabled bool
+	shortest   time.Duration
+	cfg        config.CooldownConfig
+	policy     *cooldown.Policy
+	packages   map[string]string
 	// patterns sets every package pattern to the same non-zero duration over
 	// a zero default, so a non-zero result means a pattern matched, with the
 	// policy's own matching.
 	patterns *cooldown.Policy
+	// exempt is the proxy's cooldown.exempt, shared with it so a reload
+	// shows here too. Nil exempts none.
+	exempt *denylist.Policy
 }
 
 func newCooldownView(cfg config.CooldownConfig, policy *cooldown.Policy) (*cooldownView, error) {
@@ -112,14 +122,14 @@ func (v *cooldownView) forPackage(ecosystem, name string) *PackageCooldown {
 	return &PackageCooldown{Duration: formatCooldown(v.policy.For(ecosystem, purl)), Rule: rule}
 }
 
-// availableAt returns when a version published at publishedAt leaves
-// cooldown, or zero when it is not held back at now.
-func (v *cooldownView) availableAt(ecosystem, name string, publishedAt, now time.Time) time.Time {
+// availableAt returns when the version versionPURL names, published at
+// publishedAt, leaves cooldown, or zero when it is not held back at now.
+func (v *cooldownView) availableAt(ecosystem, name, versionPURL string, publishedAt, now time.Time) time.Time {
 	if !v.enabled() || !handler.CooldownSupported(ecosystem) || publishedAt.IsZero() {
 		return time.Time{}
 	}
 	d := v.policy.Evaluate(ecosystem, handler.CooldownPackagePURL(ecosystem, name), publishedAt, now)
-	if d.Allowed {
+	if d.Allowed || !v.exempt.Empty() && v.exempt.Denied(versionPURL) {
 		return time.Time{}
 	}
 	return d.AvailableAt
@@ -133,7 +143,7 @@ func (v *cooldownView) packageVersions(pkg *database.Package, versions []databas
 	for _, ver := range versions {
 		var at time.Time
 		if ver.PublishedAt.Valid {
-			at = v.availableAt(pkg.Ecosystem, pkg.Name, ver.PublishedAt.Time, now)
+			at = v.availableAt(pkg.Ecosystem, pkg.Name, ver.PURL, ver.PublishedAt.Time, now)
 		}
 		if at.IsZero() && !fetched[ver.PURL] {
 			continue

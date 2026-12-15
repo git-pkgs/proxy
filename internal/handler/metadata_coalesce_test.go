@@ -283,3 +283,43 @@ func TestFetchOrCacheMetadata_DetachCapFallsBackToClientContext(t *testing.T) {
 		t.Error("slots not available again after release")
 	}
 }
+
+func TestSourceResolutionRetainsCancellation(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		close(started)
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer up.Close()
+	defer close(release)
+	resolver := testProxy().ForSourceResolution(up.Client())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, _, err := resolver.FetchOrCacheMetadata(ctx, "swift", "identifiers", up.URL)
+		result <- err
+	}()
+	select {
+	case <-started:
+	case err := <-result:
+		t.Fatalf("no request: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no upstream request")
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if err == nil {
+			t.Fatal("expected cancelled fetch")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("resolver still reading stalled body")
+	}
+}

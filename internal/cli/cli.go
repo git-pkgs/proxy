@@ -59,6 +59,11 @@ func Root(build Build) *cobra.Command {
 		return &flagError{err: err}
 	})
 	root.AddCommand(
+		newConfigCmd(),
+		newControlCmd("status", "Show the running proxy and active configuration"),
+		newControlCmd("quit", "Drain requests and shut down the proxy"),
+		newControlCmd("reopen", "Reopen the access log after rotation"),
+		newControlCmd("reload", "Reload the denylist, cooldown rules and upstream credentials"),
 		newServeCmd(build),
 		newStatsCmd(),
 		newMirrorCmd(),
@@ -82,6 +87,14 @@ func prepareArgs(root *cobra.Command, args []string) []string {
 			return append(out, args[i:]...)
 		}
 		name := longFlagName(arg)
+		if configShortFlag(cmd, arg, name) {
+			if strings.TrimLeft(arg[1:], "tTq") == "c" && i+1 < len(args) {
+				i++
+				arg += "=" + args[i]
+			}
+			out = append(out, arg)
+			continue
+		}
 		if name == "" {
 			out = append(out, arg)
 			if descend && !strings.HasPrefix(arg, "-") {
@@ -106,15 +119,14 @@ func prepareArgs(root *cobra.Command, args []string) []string {
 
 func subcommand(cmd *cobra.Command, name string) *cobra.Command {
 	for _, sub := range cmd.Commands() {
-		if sub.Name() == name {
+		if sub.Name() == name || sub.HasAlias(name) {
 			return sub
 		}
 	}
 	return nil
 }
 
-// longFlagName returns the flag name in -name, --name, -name=v or --name=v.
-// It returns "" for anything else, including single-letter shorthands.
+// Keep short flags and groups such as -tq for Cobra.
 func longFlagName(arg string) string {
 	rest, ok := strings.CutPrefix(arg, "-")
 	if !ok {
@@ -122,8 +134,17 @@ func longFlagName(arg string) string {
 	}
 	rest, doubleDash := strings.CutPrefix(rest, "-")
 	name, _, _ := strings.Cut(rest, "=")
-	if !doubleDash && len(name) == 1 {
+	if !doubleDash && (len(name) == 1 || strings.Trim(name, "tTq") == "") {
 		return ""
 	}
 	return name
+}
+
+// Legacy long flags like -config take precedence over attached -c values.
+func configShortFlag(cmd *cobra.Command, arg, name string) bool {
+	if !strings.HasPrefix(arg, "-") || strings.HasPrefix(arg, "--") || cmd.Flags().Lookup(name) != nil {
+		return false
+	}
+	group := strings.TrimLeft(arg[1:], "tTq")
+	return strings.HasPrefix(group, "c") && cmd.Flags().ShorthandLookup("c") != nil
 }

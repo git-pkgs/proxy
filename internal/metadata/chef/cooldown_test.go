@@ -269,3 +269,25 @@ func TestCompareVersions(t *testing.T) {
 		}
 	}
 }
+
+func TestWithheldKeepsExemptVersions(t *testing.T) {
+	day := 24 * time.Hour
+	ages := map[string]time.Duration{"12.0.0": 30 * day, "12.1.0": day, "12.2.0": time.Hour}
+	var asked []string
+	doc := cookbookDoc(evaluatedAt.Add(-time.Hour), "12.2.0", "12.1.0", "12.0.0")
+	withheld, err := withheldIn(doc, CooldownOptions{
+		Cooldown:    testCooldown(),
+		EvaluatedAt: evaluatedAt,
+		PublishTime: timesFrom(ages, &asked),
+		Exempt:      func(v string) bool { return v == "12.2.0" },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"12.1.0", "12.0.0"}; !slices.Equal(asked, want) {
+		t.Errorf("asked = %v, want %v: the exempt version's time isn't read and the walk goes on", asked, want)
+	}
+	if len(withheld) != 1 || !withheld["12.1.0"] {
+		t.Errorf("withheld = %v", withheld)
+	}
+}

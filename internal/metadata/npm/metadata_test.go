@@ -64,7 +64,16 @@ func TestNPMRewriteMetadataUnusualEntries(t *testing.T) {
 
 func TestNPMRewriteMetadataInvalidJSON(t *testing.T) {
 	options := Options{ProxyURL: "http://proxy"}
-	for _, input := range []string{`{"versions": {}`, `[1]`, `{"versions": {}} trailing`} {
+	for _, input := range []string{
+		`{"versions": {}`, `[1]`, `{"versions": {}} trailing`,
+		`{"versions":{"1.0.0":{"dist":[}}}`,
+		`{"versions":{"1.0.0":{"engines":tru}}}`,
+		`{"versions":{"1.0.0":{"size":01}}}`,
+		`{"versions":{"1.0.0":{"a":1 "b":2}}}`,
+		`{"name":"a\qb","versions":{}}`,
+		"{\"readme\":\"a\nb\",\"versions\":{}}",
+		`{"versions":{},"maintainers":[{"name":"a"},]}`,
+	} {
 		if _, _, err := Rewrite("demo", []byte(input), options); err == nil {
 			t.Errorf("%s: expected an error", input)
 		}
@@ -79,7 +88,7 @@ func TestNPMRewriteMetadataNoVersions(t *testing.T) {
 		t.Errorf("rewrite = %s, %v; want input unchanged", out, err)
 	}
 
-	options.DeniedVersions = map[string]bool{"1.0.0": true}
+	options.Denied = deny("1.0.0")
 	if _, _, err := Rewrite("demo", []byte(input), options); err == nil {
 		t.Error("expected an error when a denylisted package has no versions object")
 	}
@@ -94,7 +103,7 @@ func TestNPMRewriteMetadataCooldownAndDenylist(t *testing.T) {
 
 	options := Options{ProxyURL: "http://proxy", EvaluatedAt: time.Date(2026, 10, 18, 12, 0, 0, 0, time.UTC)}
 	options.Cooldown = &cooldown.Config{Default: "3d"}
-	options.DeniedVersions = map[string]bool{"2.0.0": true}
+	options.Denied = deny("2.0.0")
 
 	version := func(v string) string {
 		return fmt.Sprintf(`%q:{"version":%q,"dist":{"tarball":"https://registry.npmjs.org/demo/-/demo-%s.tgz"}}`, v, v, v)
@@ -141,7 +150,7 @@ func TestNPMRewriteMetadataCooldownAndDenylist(t *testing.T) {
 // cannot smuggle an unfiltered copy of the versions past the filters.
 func TestNPMRewriteMetadataDuplicateKeys(t *testing.T) {
 	options := Options{ProxyURL: "http://proxy", EvaluatedAt: time.Date(2026, 10, 18, 12, 0, 0, 0, time.UTC)}
-	options.DeniedVersions = map[string]bool{"2.0.0": true}
+	options.Denied = deny("2.0.0")
 	input := `{"versions":{"2.0.0":{"dist":{"tarball":"https://registry.npmjs.org/demo/-/demo-2.0.0.tgz"}}},` +
 		`"versions":{"1.0.0":{"dist":{"tarball":"https://registry.npmjs.org/demo/-/demo-1.0.0.tgz"}},"2.0.0":{"dist":{"tarball":"https://registry.npmjs.org/demo/-/demo-2.0.0.tgz"}}}}`
 	out, _, err := Rewrite("demo", []byte(input), options)
@@ -176,6 +185,9 @@ func TestAbbreviated(t *testing.T) {
 		`{"name":"demo","versions":{}}`:                                             false,
 		`["modified"]`:                                                              false,
 		`{"modified":`:                                                              false,
+		// A malformed value doesn't hide which format the document is in.
+		`{"name":"demo","versions":{"1.0.0":{"deprecated":tru}},"modified":"2024-01-01T00:00:00Z"}`:           true,
+		`{"name":"demo","versions":{"1.0.0":{"deprecated":tru}},"time":{},"modified":"2024-01-01T00:00:00Z"}`: false,
 	} {
 		if got := Abbreviated([]byte(body)); got != want {
 			t.Errorf("Abbreviated(%s) = %v, want %v", body, got, want)
@@ -347,10 +359,7 @@ func TestNPMRewriteCooldownRetargetsLatest(t *testing.T) {
 			`"time":{` + strings.Join(times, ",") + `}}`
 		opts := options
 		if len(c.denied) > 0 {
-			opts.DeniedVersions = map[string]bool{}
-			for _, version := range c.denied {
-				opts.DeniedVersions[version] = true
-			}
+			opts.Denied = deny(c.denied...)
 		}
 		rewrite := map[string]func() ([]byte, []string, error){
 			"memory": func() ([]byte, []string, error) { return Rewrite("demo", []byte(input), opts) },
@@ -373,5 +382,44 @@ func TestNPMRewriteCooldownRetargetsLatest(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// deny returns a Denied callback naming versions.
+func deny(versions ...string) func(string) bool {
+	return func(version string) bool { return slices.Contains(versions, version) }
+}
+
+// An exempt version stays, with latest still naming it; the denylist still
+// wins over an exemption.
+func TestNPMRewriteKeepsExemptVersions(t *testing.T) {
+	now := time.Date(2026, 10, 18, 12, 0, 0, 0, time.UTC)
+	ts := func(age time.Duration) string { return now.Add(-age).UTC().Format(time.RFC3339) }
+	options := Options{ProxyURL: "http://proxy", EvaluatedAt: now, Cooldown: &cooldown.Config{Default: "3d"}}
+	options.Denied = deny("2.0.0")
+	options.Exempt = func(v string) bool { return v == "2.0.0" || v == "3.0.0" }
+
+	version := func(v string) string {
+		return fmt.Sprintf(`%q:{"version":%q,"dist":{"tarball":"https://registry.npmjs.org/demo/-/demo-%s.tgz"}}`, v, v, v)
+	}
+	input := `{"name":"demo","dist-tags":{"latest":"3.0.0"},` +
+		`"versions":{` + version("1.0.0") + `,` + version("2.0.0") + `,` + version("3.0.0") + `,` + version("3.0.1") + `},` +
+		`"time":{"1.0.0":"` + ts(900*time.Hour) + `","2.0.0":"` + ts(2*time.Hour) + `","3.0.0":"` + ts(time.Hour) + `","3.0.1":"` + ts(time.Minute) + `"}}`
+	out, kept, err := Rewrite("demo", []byte(input), options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(kept)
+	if want := []string{"1.0.0", "3.0.0"}; !slices.Equal(kept, want) {
+		t.Errorf("kept = %v, want %v", kept, want)
+	}
+	var doc struct {
+		DistTags map[string]string `json:"dist-tags"`
+	}
+	if err := json.Unmarshal(out, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.DistTags["latest"] != "3.0.0" {
+		t.Errorf("latest = %q, want the exempt 3.0.0", doc.DistTags["latest"])
 	}
 }

@@ -36,6 +36,7 @@ func (h *ChefHandler) cooldownOptions(ctx context.Context, name string) chef.Coo
 	return chef.CooldownOptions{
 		Cooldown:    h.proxy.cooldown(),
 		EvaluatedAt: time.Now(),
+		Exempt:      h.proxy.packageExemption(chefEcosystem, name),
 		PublishTime: func(version string) (time.Time, error) {
 			return h.publishTime(ctx, name, version)
 		},
@@ -103,7 +104,7 @@ func (h *ChefHandler) recordWithheld(name, version string, published time.Time) 
 
 // inCooldown reports whether a cookbook version is in cooldown.
 func (h *ChefHandler) inCooldown(ctx context.Context, name, version string) (bool, error) {
-	if !h.cooldownApplies(name) {
+	if !h.cooldownApplies(name) || h.proxy.cooldownExempt(chefEcosystem, name, version) {
 		return false, nil
 	}
 	published, err := h.publishTime(ctx, name, version)

@@ -93,10 +93,20 @@ func (p *Proxy) awaitRefresh(ctx context.Context, b *backgroundRefresh) (metadat
 	}
 }
 
-// WaitForMetadataRefreshes returns once the background refreshes that are
-// running have finished, so the database and storage can be closed.
-func (p *Proxy) WaitForMetadataRefreshes() {
-	p.sharedProxy().refreshes.Wait()
+// goDetached runs fn on a goroutine that may outlive the request that
+// started it, such as storing an artifact after its client has the last
+// byte. WaitForDetached waits for it.
+func (p *Proxy) goDetached(fn func()) {
+	p.sharedProxy().detached.Go(fn)
+}
+
+// WaitForDetached returns once the background refreshes and the other work
+// that outlived its request have finished, so the database and storage can
+// be closed.
+func (p *Proxy) WaitForDetached() {
+	shared := p.sharedProxy()
+	shared.refreshes.Wait()
+	shared.detached.Wait()
 }
 
 // lookupWhileRefreshing answers a lookup of the document entry describes,

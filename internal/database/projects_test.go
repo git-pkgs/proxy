@@ -257,3 +257,28 @@ func TestSaveProjectConcurrentUploads(t *testing.T) {
 		}
 	})
 }
+
+// TestDeleteProjectKeepsComponentsOfASparedProject deletes by an id whose
+// project no longer matches, as when the project read was deleted and SQLite
+// gave its id to a new one.
+func TestDeleteProjectKeepsComponentsOfASparedProject(t *testing.T) {
+	runWithBothDatabases(t, func(t *testing.T, db *DB) {
+		saveProject(t, db, "acme/web", time.Now(), lodash20, console)
+		var id int64
+		if err := db.Get(&id, `SELECT id FROM projects`); err != nil {
+			t.Fatal(err)
+		}
+
+		deleted, err := db.deleteProject(id, `id = ? AND name = ?`, id, "acme/gone")
+		if err != nil || deleted {
+			t.Errorf("deleteProject = %v, %v, want false, nil", deleted, err)
+		}
+		var rows int
+		if err := db.Get(&rows, `SELECT COUNT(*) FROM project_components`); err != nil {
+			t.Fatal(err)
+		}
+		if rows != 2 { //nolint:mnd // the two components saved above
+			t.Errorf("%d component rows, want the 2 of the project that was kept", rows)
+		}
+	})
+}

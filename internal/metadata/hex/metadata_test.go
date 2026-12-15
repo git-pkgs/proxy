@@ -451,3 +451,24 @@ func TestTarballIdentity(t *testing.T) {
 		}
 	}
 }
+
+// An exempt release is kept, so with nothing else held back upstream's
+// signed bytes are served as they are.
+func TestFilterPackageKeepsExemptReleases(t *testing.T) {
+	out, kept, err := FilterPackage("phoenix", signed(pkg("1.0.0", "2.0.0", "3.0.0"), []byte("sig")), Options{
+		Cooldown:    &windowPolicy{window: 72 * time.Hour},
+		EvaluatedAt: now,
+		Published:   published(),
+		Exempt:      func(name, version string) bool { return name == "phoenix" && version == "2.0.0" },
+		OnWithheld:  func(_, version string, _ time.Time) { t.Errorf("withheld %s", version) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != nil {
+		t.Errorf("FilterPackage = %x, want no output", out)
+	}
+	if want := []string{"1.0.0", "2.0.0", "3.0.0"}; !slices.Equal(kept, want) {
+		t.Errorf("kept = %q, want %q", kept, want)
+	}
+}

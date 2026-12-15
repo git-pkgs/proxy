@@ -25,6 +25,10 @@ const (
 	testSumDBTree = "go.sum database tree\n1\nhash\n\n— sum.example signature\n"
 	// testSumDBRecord looks like a lookup answer as far as the proxy checks.
 	testSumDBRecord = "1\ngolang.org/x/text v0.14.0 h1:hash=\ngolang.org/x/text v0.14.0/go.mod h1:hash=\n\n" + testSumDBTree
+	// sumDBAnswerWait is how long a test waits for the proxy to answer while
+	// the database stays silent. The probe gives up after 50ms; this only
+	// leaves a slow runner room, and the silent database never answers.
+	sumDBAnswerWait = 10 * time.Second
 )
 
 // hashTile returns a hash tile body of the given width.
@@ -250,8 +254,8 @@ func TestGoSumDB_SupportedGivesUpOnSilentDatabase(t *testing.T) {
 		if w.Code != http.StatusNotFound {
 			t.Fatalf("status = %d, want 404", w.Code)
 		}
-	case <-time.After(time.Second):
-		t.Fatal("supported still waiting for the database after a second")
+	case <-time.After(sumDBAnswerWait):
+		t.Fatalf("supported still waiting for the database after %s", sumDBAnswerWait)
 	}
 }
 
@@ -282,8 +286,8 @@ func TestGoSumDB_SupportedWithStaleTreeWhileSilent(t *testing.T) {
 			if w.Code != http.StatusOK {
 				t.Fatalf("probe %d: status = %d, want 200 from the cached tree", i, w.Code)
 			}
-		case <-time.After(time.Second):
-			t.Fatalf("probe %d: supported still waiting after a second", i)
+		case <-time.After(sumDBAnswerWait):
+			t.Fatalf("probe %d: supported still waiting after %s", i, sumDBAnswerWait)
 		}
 	}
 }
@@ -402,8 +406,8 @@ func TestGoSumDB_OfflineServesCacheWithoutWaiting(t *testing.T) {
 			if w.Code != http.StatusOK {
 				t.Errorf("%s: status = %d, want 200 from the cache", path, w.Code)
 			}
-		case <-time.After(time.Second):
-			t.Fatalf("%s: still waiting for the database after a second", path)
+		case <-time.After(sumDBAnswerWait):
+			t.Fatalf("%s: still waiting for the database after %s", path, sumDBAnswerWait)
 		}
 	}
 }

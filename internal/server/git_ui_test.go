@@ -38,13 +38,32 @@ func TestGitRepositoriesPage(t *testing.T) {
 	if _, body := request(t, http.MethodGet, cfg.BaseURL+"/ui/", "", nil); !strings.Contains(body, `href="/ui/git"`) {
 		t.Error("navigation doesn't link the git page")
 	}
-	status, body := request(t, http.MethodGet, cfg.BaseURL+"/ui/git", "", nil)
+	var status int
+	body := viewUntilRead(t, func() string {
+		var body string
+		status, body = request(t, http.MethodGet, cfg.BaseURL+"/ui/git", "", nil)
+		return body
+	})
 	if status != http.StatusOK {
 		t.Fatalf("status %d", status)
 	}
 	for _, want := range []string{"1 repository in the git cache", ">up<", "team/repo", cfg.BaseURL + "/git/up/team/repo.git", "1 request", "main", "1 branch, 0 tags"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("page lacks %q:\n%s", want, body)
+		}
+	}
+}
+
+// viewUntilRead returns the git page view returns once it shows every
+// repository read. A view runs out of gitStateBudget on a slow runner, and
+// the next one goes on where it stopped.
+func viewUntilRead(t *testing.T, view func() string) string {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		body := view()
+		if !strings.Contains(body, "not read yet") || time.Now().After(deadline) {
+			return body
 		}
 	}
 }
@@ -116,9 +135,12 @@ func TestGitRepositoriesPageLogsAStateItCannotRead(t *testing.T) {
 	s := &Server{cfg: &config.Config{BaseURL: "http://proxy.example"}, git: cache, logger: logger, templates: &Templates{}}
 	s.cfg.Upstream.Git = map[string]config.GitUpstream{"up": {URL: "https://example.com"}}
 
-	w := httptest.NewRecorder()
-	s.handleGitRepositories(w, httptest.NewRequest(http.MethodGet, "/ui/git", nil))
-	if body := w.Body.String(); !strings.Contains(body, "team/broken") || strings.Contains(body, "not read yet") {
+	body := viewUntilRead(t, func() string {
+		w := httptest.NewRecorder()
+		s.handleGitRepositories(w, httptest.NewRequest(http.MethodGet, "/ui/git", nil))
+		return w.Body.String()
+	})
+	if !strings.Contains(body, "team/broken") || strings.Contains(body, "not read yet") {
 		t.Errorf("page doesn't list the repository, or says it has yet to read it:\n%s", body)
 	}
 	for _, want := range []string{"level=WARN", "repository=" + upstreamDir + "/team/broken.git", "error="} {

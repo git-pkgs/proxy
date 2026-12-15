@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/git-pkgs/cooldown"
+	"github.com/git-pkgs/proxy/internal/denylist"
 	"github.com/git-pkgs/registries/fetch"
 )
 
@@ -1328,8 +1329,53 @@ func TestNPMVersionMetadataDenied(t *testing.T) {
 
 	w := httptest.NewRecorder()
 	h.handlePackageMetadata(w, httptest.NewRequest(http.MethodGet, "/lodash/4.17.21", nil))
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("status = %d, want 403; body: %s", w.Code, w.Body.String())
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "package version blocked by denylist: pkg:npm/lodash@4.17.21") {
+		t.Fatalf("status = %d, want 403 with PURL; body: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestNPMVersionMetadataDeniedReason(t *testing.T) {
+	const reason = "GHSA-xxxx-xxxx-xxxx"
+	packument := `{
+		"name": "example",
+		"dist-tags": {"latest": "1.4.0"},
+		"versions": {
+			"1.3.0": {"name": "example", "version": "1.3.0", "dist": {"tarball": "https://registry.npmjs.org/example/-/example-1.3.0.tgz"}},
+			"1.4.0": {"name": "example", "version": "1.4.0", "dist": {"tarball": "https://registry.npmjs.org/example/-/example-1.4.0.tgz"}}
+		}
+	}`
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", contentTypeJSON)
+		_, _ = io.WriteString(w, packument)
+	}))
+	defer upstream.Close()
+
+	for _, tc := range []struct {
+		name       string
+		entry      denylist.Entry
+		withReason bool
+	}{
+		{"exact with reason", denylist.Entry{PURL: "pkg:npm/example@1.3.0", Reason: reason}, true},
+		{"exact without reason", denylist.Entry{PURL: "pkg:npm/example@1.3.0"}, false},
+		{"range with reason", denylist.Entry{PURL: "pkg:npm/example", Vers: "vers:npm/>=1.2.0|<1.4.0", Reason: reason}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			proxy := testProxy()
+			proxy.HTTPClient = upstream.Client()
+			setTestDenylistEntries(t, proxy, tc.entry)
+			h := NewNPMHandler(proxy, "http://proxy.local", upstream.URL).Routes()
+
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/example/1.3.0", nil))
+			body := w.Body.String()
+			wantPrefix := ErrVersionDenied.Error() + ": pkg:npm/example@1.3.0"
+			if w.Code != http.StatusForbidden || !strings.Contains(body, wantPrefix) {
+				t.Fatalf("status = %d, want 403 containing %q; body: %s", w.Code, wantPrefix, body)
+			}
+			if got := strings.Contains(body, "(reason: "+reason+")"); got != tc.withReason {
+				t.Errorf("body shows reason = %t, want %t: %s", got, tc.withReason, body)
+			}
+		})
 	}
 }
 

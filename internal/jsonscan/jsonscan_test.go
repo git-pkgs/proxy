@@ -90,6 +90,61 @@ func TestForEachJSONMemberOffsets(t *testing.T) {
 	}
 }
 
+func TestEachKeyLoose(t *testing.T) {
+	keys := func(doc string) ([]string, error) {
+		var got []string
+		err := EachKeyLoose([]byte(doc), func(key []byte) { got = append(got, string(key)) })
+		return got, err
+	}
+	for doc, want := range map[string][]string{
+		`{}`: nil,
+		`{ "a" : 1 , "b":{"c":[true,{"x":"}"}]} ,"d":"x\"y" }`:                       {`"a"`, `"b"`, `"d"`},
+		`{"a":tru,"b":[1,],"c":{"x":01,"y":"\q"},"d":{"k" 1},"e":"ctl` + "\n" + `"}`: {`"a"`, `"b"`, `"c"`, `"d"`, `"e"`},
+		`{"a":[}}`: {`"a"`},
+	} {
+		if got, err := keys(doc); err != nil || !slices.Equal(got, want) {
+			t.Errorf("%s: keys = %v, %v; want %v", doc, got, err, want)
+		}
+	}
+	if _, err := keys(`[1]`); !errors.Is(err, ErrNotObject) {
+		t.Errorf("array: err = %v, want ErrNotObject", err)
+	}
+	for _, doc := range []string{`{"a":1`, `{"a":[}`, `{"a":"unterminated}`, `{"a":{"b":1}`, `{"a" 1}`, `{a:1}`, `{"a":1 "b":2}`, `{"a":`, `{"a`} {
+		if _, err := keys(doc); !errors.Is(err, ErrMalformed) {
+			t.Errorf("%s: err = %v, want ErrMalformed", doc, err)
+		}
+	}
+}
+
+func TestWalkArrayNested(t *testing.T) {
+	doc := []byte(` [ 1 , [ "a]" , [ ] ] , {"k":[2]} , "x" ] tail`)
+	var got []string
+	var visit func(start int) (int, error)
+	visit = func(start int) (int, error) {
+		if doc[start] == '[' {
+			return WalkArray(doc, start, visit)
+		}
+		end, err := SkipValue(doc, start)
+		if err == nil {
+			got = append(got, string(doc[start:end]))
+		}
+		return end, err
+	}
+	end, err := WalkArray(doc, 0, visit)
+	if err != nil || string(doc[end:]) != " tail" {
+		t.Fatalf("end = %d, %v", end, err)
+	}
+	if want := []string{`1`, `"a]"`, `{"k":[2]}`, `"x"`}; !slices.Equal(got, want) {
+		t.Errorf("elements = %v, want %v", got, want)
+	}
+	for _, bad := range []string{`{}`, `[1`, `[1,`, `[1,]`, `[,1]`, `[1 2]`, `[`} {
+		doc = []byte(bad)
+		if _, err := WalkArray(doc, 0, visit); !errors.Is(err, ErrMalformed) {
+			t.Errorf("%s: err = %v, want ErrMalformed", bad, err)
+		}
+	}
+}
+
 func TestWalkObjectNested(t *testing.T) {
 	doc := []byte(` { "a" : 1 , "b":{"c":[true,{"x":"}"}], "d" : {} } ,"e":"x\"y" } tail`)
 	var got []string

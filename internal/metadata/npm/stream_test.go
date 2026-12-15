@@ -56,9 +56,9 @@ func streamCases() (map[string]string, map[string]Options) {
 	options := map[string]Options{
 		"plain":    {ProxyURL: "http://proxy"},
 		"cooldown": {ProxyURL: "http://proxy", Cooldown: &cooldown.Config{Default: "3d"}, EvaluatedAt: now},
-		"denylist": {ProxyURL: "http://proxy", DeniedVersions: map[string]bool{"2.0.0": true}},
+		"denylist": {ProxyURL: "http://proxy", Denied: deny("2.0.0")},
 		"both": {ProxyURL: "http://proxy", Cooldown: &cooldown.Config{Default: "3d"}, EvaluatedAt: now,
-			DeniedVersions: map[string]bool{"1.0.0": true}},
+			Denied: deny("1.0.0")},
 	}
 	return docs, options
 }
@@ -219,6 +219,10 @@ func TestLookupVersion(t *testing.T) {
 	got, err := LookupVersion(strings.NewReader(`{"modified":"x","versions":{}}`), "1.0.0")
 	if err != nil || !got.Abbreviated {
 		t.Errorf("abbreviated packument: %+v, %v", got, err)
+	}
+	got, err = LookupVersion(strings.NewReader(`{"versions":{"1.0.0":{"a":1},"1\u002e0.0":{"a":2}}}`), "1.0.0")
+	if err != nil || string(got.Entry) != `{"a":2}` {
+		t.Errorf("escaped duplicate key: %+v, %v", got, err)
 	}
 	if _, err := LookupVersion(strings.NewReader(`{"versions":{}`), "1.0.0"); err == nil {
 		t.Error("expected an error for truncated JSON")

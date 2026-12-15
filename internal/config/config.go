@@ -248,6 +248,9 @@ type Config struct {
 	// Gradle configures Gradle HttpBuildCache behavior.
 	Gradle GradleConfig `json:"gradle" yaml:"gradle"`
 
+	// Hex configures Hex-specific features.
+	Hex HexConfig `json:"hex" yaml:"hex"`
+
 	// Health configures the /health endpoint behavior.
 	Health HealthConfig `json:"health" yaml:"health"`
 
@@ -255,7 +258,8 @@ type Config struct {
 	Git GitConfig `json:"git" yaml:"git"`
 
 	// envWarnings collects environment values LoadFromEnv ignored.
-	envWarnings []string
+	envWarnings    []string
+	storagePathSet bool
 }
 
 // CooldownConfig configures version cooldown periods.
@@ -277,6 +281,20 @@ type CooldownConfig struct {
 	// PackagePatterns overrides the cooldown for packages whose PURLs match a glob.
 	// Exact package overrides take precedence over matching patterns.
 	PackagePatterns map[string]string `json:"package_patterns" yaml:"package_patterns"`
+
+	// Exempt lists exact versions, as versioned PURLs, that cooldown lets
+	// through whatever their age, such as a release that fixes a
+	// vulnerability. It is set at the top level only and applies to every
+	// profile too.
+	Exempt []DenylistEntry `json:"exempt,omitempty" yaml:"exempt,omitempty"`
+}
+
+// ExemptEntries returns cooldown.exempt in the denylist package's form.
+func (c *CooldownConfig) ExemptEntries() []denylist.Entry {
+	if c == nil {
+		return nil
+	}
+	return DenylistConfig{Packages: c.Exempt}.Entries()
 }
 
 // NormalizedPackages returns a copy of the package overrides with valid PURL
@@ -810,6 +828,11 @@ type UpstreamConfig struct {
 	// Default: https://vuln.go.dev
 	GoVulnDB string `json:"go_vulndb" yaml:"go_vulndb"`
 
+	// OSV is the OSV vulnerability API served at /osv/v1, for OSV clients
+	// and the enrichment API's vulnerability lookups.
+	// Default: https://api.osv.dev/v1
+	OSV string `json:"osv" yaml:"osv"`
+
 	// Hex is the upstream Hex repository URL.
 	// Default: https://repo.hex.pm
 	Hex string `json:"hex" yaml:"hex"`
@@ -915,6 +938,11 @@ type UpstreamConfig struct {
 	// base URLs, served at /debian/{name}/.
 	// Example: {"security": "https://security.debian.org/debian-security"}.
 	DebianRepositories map[string]string `json:"debian_repositories" yaml:"debian_repositories"`
+
+	// Repositories are named repositories, each served at /repo/{name}/ next
+	// to the default upstreams. An entry takes the keys of upstream itself
+	// for the ecosystems it serves; see RepositoryUpstreams.
+	Repositories map[string]RepositoryUpstreams `json:"repositories" yaml:"repositories"`
 
 	// RPM is the upstream RPM repository base URL.
 	// Default: https://dl.fedoraproject.org/pub/fedora/linux
@@ -1126,6 +1154,9 @@ func (u *UpstreamConfig) Validate() error {
 			)
 		}
 	}
+	if err := u.validateRepositories(); err != nil {
+		return err
+	}
 	return validateRPMRepositoryPaths(u.RPMRepositoryPaths)
 }
 
@@ -1222,7 +1253,7 @@ func (u *UpstreamConfig) validateGenericPaths() error {
 	for name, upstreamURL := range u.Generic {
 		if len(u.GenericPaths[name]) == 0 && u.HasAuthWithin(upstreamURL) {
 			return fmt.Errorf("upstream.generic.%s needs upstream.generic_paths.%s: upstream.auth has credentials for %s, "+
-				"and everyone who can reach the proxy could send any request with them", name, name, upstreamURL)
+				"and everyone who can reach the proxy could send any request with them", name, name, authScopeName(upstreamURL))
 		}
 	}
 	return nil
@@ -1557,6 +1588,7 @@ func Default() *Config {
 			Gem:                "https://rubygems.org",
 			Go:                 "https://proxy.golang.org",
 			GoVulnDB:           "https://vuln.go.dev",
+			OSV:                "https://api.osv.dev/v1",
 			Hex:                "https://repo.hex.pm",
 			HexAPI:             "https://hex.pm",
 			Pub:                "https://pub.dev",
@@ -1599,28 +1631,30 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("reading config file: %w", err)
 	}
 
+	cfg, _, err := decodeConfig(path, data)
+	return cfg, err
+}
+
+func decodeConfig(path string, data []byte) (*Config, string, error) {
 	cfg := Default()
-
 	ext := strings.ToLower(filepath.Ext(path))
-	switch ext {
-	case ".yaml", ".yml":
-		if err := yaml.Unmarshal(data, cfg); err != nil {
-			return nil, fmt.Errorf("parsing YAML config: %w", err)
+	if ext != ".json" {
+		err := yaml.Unmarshal(data, cfg)
+		if err == nil {
+			return cfg, "yaml", nil
 		}
-	case ".json":
-		if err := json.Unmarshal(data, cfg); err != nil {
-			return nil, fmt.Errorf("parsing JSON config: %w", err)
+		if ext == ".yaml" || ext == ".yml" {
+			return nil, "", fmt.Errorf("parsing YAML config: %w", safeYAMLError(err))
 		}
-	default:
-		// Try YAML first, then JSON
-		if err := yaml.Unmarshal(data, cfg); err != nil {
-			if err := json.Unmarshal(data, cfg); err != nil {
-				return nil, fmt.Errorf("parsing config (tried YAML and JSON): %w", err)
-			}
-		}
+		cfg = Default()
 	}
-
-	return cfg, nil
+	if err := json.Unmarshal(data, cfg); err != nil {
+		if ext != ".json" {
+			return nil, "", fmt.Errorf("parsing config (tried YAML and JSON): %w", err)
+		}
+		return nil, "", fmt.Errorf("parsing JSON config: %w", err)
+	}
+	return cfg, "json", nil
 }
 
 // setEnvString sets *dst from the named environment variable, leaving it
@@ -1750,6 +1784,7 @@ func (c *Config) LoadFromEnv() {
 	setEnvString(&c.Upstream.Gem, "PROXY_UPSTREAM_GEM")
 	setEnvString(&c.Upstream.Go, "PROXY_UPSTREAM_GO")
 	setEnvString(&c.Upstream.GoVulnDB, "PROXY_UPSTREAM_GO_VULNDB")
+	setEnvString(&c.Upstream.OSV, "PROXY_UPSTREAM_OSV")
 	setEnvString(&c.Upstream.Hex, "PROXY_UPSTREAM_HEX")
 	setEnvString(&c.Upstream.HexAPI, "PROXY_UPSTREAM_HEX_API")
 	setEnvString(&c.Upstream.Pub, "PROXY_UPSTREAM_PUB")
@@ -1821,7 +1856,7 @@ func (c *Config) LoadFromEnv() {
 func validateAbsoluteURL(fieldName, value string) error {
 	u, err := url.Parse(value)
 	if err != nil || u.Scheme == "" || u.Host == "" {
-		return fmt.Errorf("invalid %s %q: must be an absolute URL", fieldName, value)
+		return fmt.Errorf("invalid %s: must be an absolute URL", fieldName)
 	}
 	return nil
 }
@@ -1955,6 +1990,9 @@ func (c *Config) validateComponents() error {
 	if _, err := denylist.New(c.Denylist.Entries()); err != nil {
 		return err
 	}
+	if _, err := denylist.NewExemptions(c.Cooldown.ExemptEntries()); err != nil {
+		return fmt.Errorf("cooldown.exempt: %w", err)
+	}
 
 	if err := c.validateUpstream(); err != nil {
 		return err
@@ -1998,6 +2036,9 @@ func (c *Config) validateComponents() error {
 		}
 	}
 
+	if err := c.Hex.Signing.Validate(); err != nil {
+		return err
+	}
 	return c.Gradle.BuildCache.Validate()
 }
 
@@ -2032,8 +2073,8 @@ func (g *GradleBuildCacheConfig) Validate() error {
 	}
 
 	if g.MaxAge != "" && g.MaxAge != "0" {
-		if _, err := parseDayDuration(g.MaxAge); err != nil {
-			return fmt.Errorf("invalid gradle.build_cache.max_age %q: %w", g.MaxAge, err)
+		if _, err := parseRetentionDuration("gradle.build_cache.max_age", g.MaxAge); err != nil {
+			return err
 		}
 	}
 

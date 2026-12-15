@@ -111,7 +111,7 @@ func TestRewriteSimpleHTMLAndJSON(t *testing.T) {
 	o := testOptions()
 	html := `<a href="https://files.example/packages/aa/demo-1.0.0.tar.gz#sha256=1">demo-1.0.0.tar.gz</a>
 <a href="https://files.example/packages/bb/demo-2.0.0.tar.gz#sha256=2">demo-2.0.0.tar.gz</a>`
-	got := string(RewriteSimpleHTML(FilterSimpleHTMLLinks([]byte(html), map[string]bool{"1.0.0": true}), map[string]bool{"1.0.0": true}, o))
+	got := string(RewriteSimpleHTML(FilterSimpleHTMLLinks([]byte(html), map[string]bool{"1.0.0": true}, o), map[string]bool{"1.0.0": true}, o))
 	if strings.Contains(got, "1.0.0") || !strings.Contains(got, `href="https://proxy.example/pypi/packages/packages/bb/demo-2.0.0.tar.gz#sha256=2"`) {
 		t.Errorf("simple HTML = %q", got)
 	}
@@ -178,5 +178,22 @@ func TestRewriteJSONWithDisabledCooldown(t *testing.T) {
 	_, kept, err := RewriteJSON([]byte(jsonDocument), o)
 	if err != nil || len(kept) != 4 {
 		t.Errorf("kept = %q, %v; want every release and the urls", kept, err)
+	}
+}
+
+// An exempt release is kept, in releases and as the current version's urls.
+func TestRewriteJSONKeepsExemptReleases(t *testing.T) {
+	o := testOptions()
+	o.Exempt = func(name, version string) bool { return name == "Demo" && version == "3.0.0" }
+	o.OnWithheld = func(name, version string, _ time.Time) { t.Errorf("withheld %s@%s", name, version) }
+	out, kept, err := RewriteJSON([]byte(jsonDocument), o)
+	if err != nil {
+		t.Fatalf("RewriteJSON: %v", err)
+	}
+	if len(kept) != 4 {
+		t.Errorf("kept = %q, want every release and the urls", kept)
+	}
+	if !strings.Contains(string(out), "https://proxy.example/pypi/packages/packages/dd/demo-3.0.0-py3-none-any.whl") {
+		t.Errorf("urls of the exempt current version left out: %s", out)
 	}
 }

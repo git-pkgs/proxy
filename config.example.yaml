@@ -96,7 +96,7 @@ storage:
 
   # Local filesystem path (used when url is empty)
   # Deprecated: Use url with file:// scheme instead
-  path: "./cache/artifacts"
+  # path: "./cache/artifacts"
 
   # Maximum cache size (e.g., "10GB", "500MB")
   # When exceeded, least recently used artifacts are evicted
@@ -303,6 +303,17 @@ upstream:
   debian_repositories:
     security: "https://security.debian.org/debian-security"
 
+  # Named repositories, each served at /repo/{name}/ next to the defaults
+  # (e.g. /repo/corp/cargo/, /repo/corp/pypi/simple/). An entry takes the
+  # keys of upstream itself; so far cargo with cargo_download, and pypi with
+  # pypi_download.
+  # repositories:
+  #   corp:
+  #     cargo: "https://cargo.corp.example/index"
+  #     cargo_download: "https://cargo.corp.example/crates"
+  #     pypi: "https://pypi.corp.example"
+  #     pypi_download: "https://files.corp.example"
+
   # RPM repository URL (used by /rpm endpoint)
   rpm: "https://dl.fedoraproject.org/pub/fedora/linux"
 
@@ -472,6 +483,19 @@ gradle:
     # How often eviction runs when max_age or max_size is set
     sweep_interval: "10m"
 
+# Sign the Hex registry with keys of your own, so Hex clients keep verifying
+# it while cooldown filters it (see docs/configuration.md#hex-registry-signing).
+# Clients: mix hex.repo set hexpm --url <base_url>/hex --root-key root.pub.pem
+# hex:
+#   signing:
+#     root_keys:
+#       - private_key_file: /secrets/hex-root.pem   # ECDSA P-256 or P-384
+#     # intermediate_keys, signing_keys and freshness_keys default to the tier above
+#     # generation: 0                  # raise with every change of keys
+#     # disable_freshness: false
+#     # upstream_root_keys: []         # default: the hex.pm root keys
+#     # upstream_root_threshold: 2
+
 # Pushing package archives to /api/hosted (disabled by default).
 # A pushed version replaces the upstream one for every client, so a token is
 # required to push and delete.
@@ -550,17 +574,29 @@ cooldown:
   # package_patterns:
   #   "pkg:npm/@example/*": "0"
 
-# Exact versions to deny, independently of cooldown and scanning.
+  # Exact versions cooldown lets through whatever their age, such as a
+  # release that fixes a vulnerability. Same entries as the denylist, without
+  # `vers` ranges; applies to every profile. Send SIGHUP to reload.
+  # exempt:
+  #   - "pkg:npm/lodash@4.17.22"
+  #   - purl: "pkg:pypi/requests@2.32.4"
+  #     reason: "CVE-2026-xxxx"
+
+# Versions to deny, exact or by VERS range, independently of cooldown and scanning.
 # Metadata filtering: npm, PyPI and Cargo. Shared artifact downloads, including
 # cache hits, are blocked with 403; signed APT metadata is left unchanged.
 # Use versioned PURLs without qualifiers/subpaths. Send SIGHUP to reload.
-# An entry may give a reason, shown to clients in the 403.
+# An entry may give a reason, shown to clients in the 403. A package PURL with
+# a vers range denies every version in the range, later releases included.
 # denylist:
 #   packages:
 #     - "pkg:pypi/requests@2.31.0"
 #     - "pkg:cargo/some-crate@1.2.3"
 #     - purl: "pkg:npm/%40scope/example@4.5.6"
 #       reason: "GHSA-xxxx-xxxx-xxxx"
+#     - purl: "pkg:npm/compromised"
+#       vers: "vers:npm/>=1.2.0|<1.4.0"
+#       reason: "maintainer account compromised"
 
 # Pre-cache artifact scanning. When enabled, every artifact is staged into
 # storage and scanned by the configured scanners before it is committed to

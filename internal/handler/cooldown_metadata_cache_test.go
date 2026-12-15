@@ -372,8 +372,10 @@ func TestHexCooldownServesFromMetadataCache(t *testing.T) {
 		if got := hexVersions(t, w.Body.Bytes()); len(got) != 1 || got[0] != testVersion100 {
 			t.Fatalf("request %d: versions %v, want [%s]", i, got, testVersion100)
 		}
-		if ce := w.Header().Get("Content-Encoding"); ce != "gzip" {
-			t.Errorf("Content-Encoding = %q, want gzip", ce)
+		// Hex decodes a body labelled gzip-encoded, and then finds no
+		// gzip data in it.
+		if ce := w.Header().Get("Content-Encoding"); ce != "" {
+			t.Errorf("Content-Encoding = %q, want none", ce)
 		}
 	}
 	for _, path := range []string{hexPackagePath, hexAPIPath} {
@@ -528,7 +530,7 @@ func TestCondaCooldownConcurrentRequestsShareFetch(t *testing.T) {
 	for i := range clients {
 		wg.Go(func() { recorders[i] = getWith(t, routes, condaRepodataPath, nil) })
 	}
-	key := metadataCoalesceKey("conda", h.metadataCacheKey(condaRepodataPath), u.URL+condaRepodataPath, "*/*", "gzip", false)
+	key := metadataCoalesceKey("conda", h.metadataCacheKey(condaRepodataPath), u.URL+condaRepodataPath, "*/*", "gzip", false) + "\x00stored"
 	waitForMetadataWaiters(t, proxy, key, clients-1)
 	release.Do(func() { close(u.gate) })
 	wg.Wait()
@@ -566,7 +568,7 @@ func TestCondaCooldownClientRevalidates(t *testing.T) {
 	}
 	req := httptest.NewRequest(http.MethodGet, condaRepodataPath, nil)
 	req.Header.Set("If-None-Match", etag)
-	if h.repodataNotModified(httptest.NewRecorder(), req, key, state.digest, state.until) {
+	if h.repodataNotModified(httptest.NewRecorder(), req, key, state.digest, state.until, state.policies) {
 		t.Error("ETag still matched after the withheld entry left cooldown")
 	}
 }

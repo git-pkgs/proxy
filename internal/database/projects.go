@@ -67,17 +67,15 @@ func (db *DB) SaveProject(name, ref, branch string, uploadedAt time.Time, compon
 	`), name, nullString(ref), nullString(branch), uploadedAt.UTC()); err != nil {
 		return fmt.Errorf("recording project: %w", err)
 	}
-	var id int64
-	if err := tx.Get(&id, db.Rebind(`SELECT id FROM projects WHERE name = ?`), name); err != nil {
-		return fmt.Errorf("reading project id: %w", err)
-	}
-	if _, err := tx.Exec(db.Rebind(`DELETE FROM project_components WHERE project_id = ?`), id); err != nil {
+	if _, err := tx.Exec(db.Rebind(`
+		DELETE FROM project_components WHERE project_id = (SELECT id FROM projects WHERE name = ?)
+	`), name); err != nil {
 		return fmt.Errorf("removing old components: %w", err)
 	}
 
 	insert, err := tx.Preparex(db.Rebind(`
 		INSERT INTO project_components (project_id, package_purl, ecosystem, name, version)
-		VALUES (?, ?, ?, ?, ?)
+		SELECT id, ?, ?, ?, ? FROM projects WHERE name = ?
 		ON CONFLICT(project_id, package_purl, version) DO NOTHING
 	`))
 	if err != nil {
@@ -85,7 +83,7 @@ func (db *DB) SaveProject(name, ref, branch string, uploadedAt time.Time, compon
 	}
 	defer func() { _ = insert.Close() }()
 	for _, c := range components {
-		if _, err := insert.Exec(id, c.PackagePURL, c.Ecosystem, c.Name, c.Version); err != nil {
+		if _, err := insert.Exec(c.PackagePURL, c.Ecosystem, c.Name, c.Version, name); err != nil {
 			return fmt.Errorf("recording component %s@%s: %w", c.PackagePURL, c.Version, err)
 		}
 	}
@@ -95,24 +93,45 @@ func (db *DB) SaveProject(name, ref, branch string, uploadedAt time.Time, compon
 // DeleteProject removes a project and its components. It reports whether the
 // project existed.
 func (db *DB) DeleteProject(name string) (bool, error) {
+	var id int64
+	err := db.Get(&id, db.Rebind(`SELECT id FROM projects WHERE name = ?`), name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading project id: %w", err)
+	}
+	// The name is checked again, as SQLite can give the id of a project
+	// deleted since the read to a new one.
+	return db.deleteProject(id, `id = ? AND name = ?`, id, name)
+}
+
+// deleteProject deletes the project with the given id if where, a condition
+// on it, still holds, then its components, and reports whether it did. The
+// components go only once the project is gone, so those of a project the
+// condition spared are kept.
+func (db *DB) deleteProject(id int64, where string, args ...any) (bool, error) {
 	tx, err := db.Beginx()
 	if err != nil {
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var id int64
-	err = tx.Get(&id, db.Rebind(`DELETE FROM projects WHERE name = ? RETURNING id`), name)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
+	res, err := tx.Exec(db.Rebind(`DELETE FROM projects WHERE `+where), args...)
 	if err != nil {
 		return false, fmt.Errorf("deleting project: %w", err)
 	}
-	if _, err := tx.Exec(db.Rebind(`DELETE FROM project_components WHERE project_id = ?`), id); err != nil {
+	if _, err := tx.Exec(db.Rebind(`
+		DELETE FROM project_components WHERE project_id = ?
+			AND NOT EXISTS (SELECT 1 FROM projects WHERE id = ?)
+	`), id, id); err != nil {
 		return false, fmt.Errorf("deleting project components: %w", err)
 	}
-	return true, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // PruneProjects removes the projects last uploaded before cutoff, with their
@@ -125,7 +144,7 @@ func (db *DB) PruneProjects(cutoff time.Time) (int, error) {
 	}
 	pruned := 0
 	for _, id := range ids {
-		ok, err := db.pruneProject(id, cutoff)
+		ok, err := db.deleteProject(id, `id = ? AND uploaded_at < ?`, id, cutoff.UTC())
 		if err != nil {
 			return pruned, err
 		}
@@ -134,26 +153,6 @@ func (db *DB) PruneProjects(cutoff time.Time) (int, error) {
 		}
 	}
 	return pruned, nil
-}
-
-func (db *DB) pruneProject(id int64, cutoff time.Time) (bool, error) {
-	tx, err := db.Beginx()
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	res, err := tx.Exec(db.Rebind(`DELETE FROM projects WHERE id = ? AND uploaded_at < ?`), id, cutoff.UTC())
-	if err != nil {
-		return false, fmt.Errorf("pruning project: %w", err)
-	}
-	if n, err := res.RowsAffected(); err != nil || n == 0 {
-		return false, err
-	}
-	if _, err := tx.Exec(db.Rebind(`DELETE FROM project_components WHERE project_id = ?`), id); err != nil {
-		return false, fmt.Errorf("pruning project components: %w", err)
-	}
-	return true, tx.Commit()
 }
 
 // ListProjects returns all projects ordered by name.

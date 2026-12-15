@@ -79,7 +79,7 @@ func refreshWaitProxy(t *testing.T, ecosystem string, wait time.Duration) (*Prox
 	proxy.MetadataRefreshWait, proxy.MetadataStaleMaxAge = wait, 24*time.Hour
 	t.Cleanup(func() {
 		u.release()
-		proxy.WaitForMetadataRefreshes()
+		proxy.WaitForDetached()
 	})
 	if got := lookupDoc(t, proxy, ecosystem, u); got != "old" {
 		t.Fatalf("first lookup = %q", got)
@@ -137,7 +137,7 @@ func TestRefreshWaitServesTheCachedCopyAndRefreshesInTheBackground(t *testing.T)
 	}
 
 	u.release()
-	proxy.WaitForMetadataRefreshes()
+	proxy.WaitForDetached()
 	u.hold()
 	if got := lookupDoc(t, proxy, "npm", u); got != "new" {
 		t.Errorf("lookup after the refresh = %q, want the document the refresh stored", got)
@@ -217,7 +217,7 @@ func TestRefreshWaitSharesOneRefresh(t *testing.T) {
 	}
 	wg.Wait()
 	u.release()
-	proxy.WaitForMetadataRefreshes()
+	proxy.WaitForDetached()
 	if got := u.requests.Load(); got != 2 {
 		t.Errorf("upstream requests = %d, want 2: the first fetch and one shared refresh", got)
 	}
@@ -231,7 +231,7 @@ func TestRefreshWaitKeepsTheCachedCopyWhenTheRefreshFails(t *testing.T) {
 		t.Fatalf("lookup = %q", got)
 	}
 	u.release()
-	proxy.WaitForMetadataRefreshes()
+	proxy.WaitForDetached()
 	if got := lookupDoc(t, proxy, "npm", u); got != "old" {
 		t.Errorf("lookup after the failed refresh = %q, want the cached copy", got)
 	}
@@ -253,7 +253,7 @@ func TestRefreshWaitOutlivesItsRequest(t *testing.T) {
 		t.Fatalf("cancelled lookup = %q, %v", res.body, res.err)
 	}
 	u.release()
-	proxy.WaitForMetadataRefreshes()
+	proxy.WaitForDetached()
 	u.hold()
 	if got := lookupDoc(t, proxy, "npm", u); got != "new" {
 		t.Errorf("lookup after the refresh = %q, want the document it stored", got)
@@ -287,7 +287,7 @@ func TestRefreshWaitServesAStoredDocument(t *testing.T) {
 	oldDigest := old.entry.ContentDigest.String
 
 	u.release()
-	proxy.WaitForMetadataRefreshes()
+	proxy.WaitForDetached()
 	u.hold()
 	if res := storedDoc(t, proxy, u, ""); res.entry.ContentDigest.String == oldDigest {
 		t.Error("stored lookup after the refresh still has the old document")
@@ -347,7 +347,7 @@ func TestRefreshWaitServesAnNPMPackument(t *testing.T) {
 	proxy.MetadataRefreshWait, proxy.MetadataStaleMaxAge = 0, 24*time.Hour
 	t.Cleanup(func() {
 		u.release()
-		proxy.WaitForMetadataRefreshes()
+		proxy.WaitForDetached()
 	})
 	h := NewNPMHandler(proxy, "http://proxy.test", u.URL)
 
@@ -382,7 +382,7 @@ func TestRefreshWaitServesAnNPMPackument(t *testing.T) {
 		t.Errorf("packument past the TTL = %s, want the cached one", body)
 	}
 	u.release()
-	proxy.WaitForMetadataRefreshes()
+	proxy.WaitForDetached()
 	u.hold()
 	if body := get(); !has(body, "2.0.0") {
 		t.Errorf("packument after the refresh = %s, want the new release", body)
@@ -410,7 +410,7 @@ func TestRefreshInBackgroundRunsOncePerKey(t *testing.T) {
 		t.Fatalf("refreshes = %p, %p, %p; want one for each key", first, second, other)
 	}
 	close(release)
-	proxy.WaitForMetadataRefreshes()
+	proxy.WaitForDetached()
 	if got := runs.Load(); got != 2 {
 		t.Errorf("fetch ran %d times, want once for each key", got)
 	}
@@ -420,5 +420,5 @@ func TestRefreshInBackgroundRunsOncePerKey(t *testing.T) {
 	if again := proxy.refreshInBackground(context.Background(), "key", func(context.Context) metadataResult { return metadataResult{} }); again == first {
 		t.Error("a finished refresh was handed out again")
 	}
-	proxy.WaitForMetadataRefreshes()
+	proxy.WaitForDetached()
 }

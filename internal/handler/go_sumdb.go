@@ -179,9 +179,9 @@ func (h *GoHandler) sumDBReachable(r *http.Request, name, sumDBURL string) bool 
 	// records its own outcome and fills the cache for the next probe.
 	start := time.Now()
 	done := make(chan error, 1)
-	go func() {
+	h.proxy.goDetached(func() {
 		done <- h.probeSumDB(context.WithoutCancel(r.Context()), name, cacheKey, sumDBURL, treeCheck)
-	}()
+	})
 	var err error
 	select {
 	case err = <-done:

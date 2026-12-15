@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/git-pkgs/archives"
 	"github.com/git-pkgs/proxy/internal/database"
 )
 
@@ -630,6 +631,21 @@ func TestCompareDiffReleasesItsSlot(t *testing.T) {
 		if w := compareTestVersions(ts); w.Code != http.StatusOK {
 			t.Fatalf("comparison %d: status = %d, want %d: %s", i, w.Code, http.StatusOK, w.Body.String())
 		}
+	}
+}
+
+func TestCompareDiffReportsBrowseLimit(t *testing.T) {
+	ts := newTestServer(t)
+	defer ts.close()
+	seedCompareVersions(t, ts)
+	ts.server.browseLimits = archives.StreamOptions{MaxEntryBytes: 4}
+
+	w := compareTestVersions(ts)
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500 (body %s)", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "archive exceeds browse limits") {
+		t.Errorf("body = %s, want limit error", w.Body.String())
 	}
 }
 

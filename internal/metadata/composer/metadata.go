@@ -56,6 +56,9 @@ type Options struct {
 	// the default repository; its versions don't report installs to the
 	// default repository.
 	Routed func(packageName string) bool
+	// Exempt reports whether cooldown lets a version of a package through
+	// whatever its age (cooldown.exempt). Nil exempts none.
+	Exempt func(name, version string) bool
 	// OnCooldownFilter is called synchronously for each version cooldown
 	// holds back, with its publish time.
 	OnCooldownFilter func(packageName, version string, publishedAt time.Time)
@@ -76,14 +79,23 @@ type Dist struct {
 // o.LocalPackage at all is replaced by one holding only the pushed versions.
 func Rewrite(body []byte, o Options) ([]byte, []string, error) {
 	localPackage, local := o.LocalPackage, o.LocalVersions
-	if !json.Valid(body) {
-		return nil, nil, errors.New("composer metadata is not valid JSON")
-	}
-	format, _, err := jsonscan.LookupString(body, "minified")
+	// Finding "minified" reads every member, which checks the whole document
+	// is well-formed before any of it is copied.
+	var format []byte
+	end, err := jsonscan.WalkObject(body, 0, func(keyStart, keyEnd, valStart int) (int, error) {
+		valEnd, err := jsonscan.SkipValue(body, valStart)
+		if err == nil && jsonscan.KeyIs(body[keyStart:keyEnd], "minified") {
+			format = body[valStart:valEnd]
+		}
+		return valEnd, err
+	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("composer metadata: %w", err)
 	}
-	minified := format == Minified
+	if !jsonscan.OnlySpace(body[end:]) {
+		return nil, nil, errors.New("composer metadata has content after the document")
+	}
+	minified := jsonscan.StringIs(format, Minified)
 
 	var out bytes.Buffer
 	var kept []string
@@ -248,7 +260,8 @@ func (o Options) heldBack(packagePURL, packageName, version string, published []
 		return false
 	}
 	publishedAt, ok := PublishTime(published)
-	if !ok || o.Cooldown.Evaluate("composer", packagePURL, publishedAt, o.EvaluatedAt).Allowed {
+	if !ok || o.Cooldown.Evaluate("composer", packagePURL, publishedAt, o.EvaluatedAt).Allowed ||
+		o.Exempt != nil && o.Exempt(packageName, version) {
 		return false
 	}
 	if o.OnCooldownFilter != nil {

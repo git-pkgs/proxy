@@ -71,7 +71,7 @@ func (s *Server) handleUpstreams(w http.ResponseWriter, r *http.Request) {
 		s.logger.Error("failed to gather runtime metrics", "error", err)
 	}
 	ecosystemCaches(data.Ecosystems, stats, snap)
-	ecosystemPolicies(data.Ecosystems, s.cooldown, &s.cfg.Mirror)
+	ecosystemPolicies(data.Ecosystems, s.cooldown.current(), &s.cfg.Mirror)
 	if err := s.templates.Render(w, "upstreams", data); err != nil {
 		s.logger.Error("failed to render upstreams", "error", err)
 	}
@@ -161,6 +161,7 @@ func upstreamEcosystems(baseURL string, u *config.UpstreamConfig) []UpstreamEcos
 		{"RPM", "rpm", []upstreamSetting{single("upstream.rpm", "/rpm/", u.RPM)}},
 		{"Generic", "generic", []upstreamSetting{named("upstream.generic", "/generic/{name}/", u.Generic)}},
 		{"Git", "git", []upstreamSetting{named("upstream.git", "/git/{name}/", git)}},
+		{"OSV", "osv", []upstreamSetting{single("upstream.osv", "/osv/v1/", u.OSV)}},
 	}
 	base := strings.TrimSuffix(baseURL, "/")
 	ecosystems := make([]UpstreamEcosystem, 0, len(groups))

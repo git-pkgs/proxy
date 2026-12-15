@@ -230,3 +230,35 @@ func TestFilenameIdentityLengthBound(t *testing.T) {
 		t.Errorf("FilenameIdentity past the bound = (%q, %q), want empty", n, v)
 	}
 }
+
+func TestFilterIndexKeepsExemptVersions(t *testing.T) {
+	var reported []string
+	_, kept := FilterIndex("demo", []byte(index), Options{
+		Cooldown:    &windowPolicy{window: 72 * time.Hour},
+		EvaluatedAt: now,
+		Published:   published(),
+		Exempt:      func(name, version string) bool { return name == "demo" && version == "1.1.0" },
+		OnWithheld: func(_, version string, _ time.Time) {
+			reported = append(reported, version)
+		},
+	})
+	if want := []string{"1", "1.0.0", "1.1.0", "2.0.0"}; !slices.Equal(kept, want) {
+		t.Errorf("kept = %q, want %q", kept, want)
+	}
+	if want := []string{"2.0.0-x86_64-linux"}; !slices.Equal(reported, want) {
+		t.Errorf("withheld %q, want %q", reported, want)
+	}
+}
+
+func TestFilterIndexKeepsExemptVersionsWithoutTime(t *testing.T) {
+	_, kept := FilterIndex("demo", []byte(index), Options{
+		Cooldown:        &windowPolicy{window: 72 * time.Hour},
+		EvaluatedAt:     now,
+		Published:       map[string]time.Time{},
+		WithholdUnknown: true,
+		Exempt:          func(_, version string) bool { return version == "1.0.0" },
+	})
+	if want := []string{"1.0.0"}; !slices.Equal(kept, want) {
+		t.Errorf("kept = %q, want %q", kept, want)
+	}
+}

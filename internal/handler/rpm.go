@@ -159,7 +159,7 @@ func (h *RPMHandler) handleMetadata(w http.ResponseWriter, r *http.Request, path
 	repomd := h.proxy.readCachedRelease(r.Context(), "rpm", h.metadataCacheKey(repomdPath))
 	var want string
 	if repomd != nil {
-		want = repomdSHA256(repomd.body, path[i+1:])
+		want = RepomdSHA256(repomd.body, path[i+1:])
 	}
 	h.proxy.proxyListedIndex(w, r, upstreamURL, "rpm", h.metadataCacheKey(path), repomd, want)
 }

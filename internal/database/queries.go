@@ -61,52 +61,49 @@ type execer interface {
 }
 
 func (db *DB) UpsertPackage(pkg *Package) error {
-	return db.upsertPackage(db, pkg)
+	return db.upsertPackage(db, pkg, nil)
 }
 
-func (db *DB) upsertPackage(exec execer, pkg *Package) error {
-	now := time.Now()
-	var query string
+// writeGuard is a condition, with its arguments, that every write of a
+// transaction carries, so a write the condition refuses changes nothing.
+type writeGuard struct {
+	cond string
+	args []any
+}
 
-	if db.dialect == DialectPostgres {
-		query = `
-			INSERT INTO packages (purl, ecosystem, name, latest_version, license,
-			                      description, homepage, repository_url, registry_url,
-			                      enriched_at, created_at, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-			ON CONFLICT(purl) DO UPDATE SET
-				latest_version = EXCLUDED.latest_version,
-				license = EXCLUDED.license,
-				description = EXCLUDED.description,
-				homepage = EXCLUDED.homepage,
-				repository_url = EXCLUDED.repository_url,
-				registry_url = EXCLUDED.registry_url,
-				enriched_at = EXCLUDED.enriched_at,
-				updated_at = EXCLUDED.updated_at
-		`
-	} else {
-		query = `
-			INSERT INTO packages (purl, ecosystem, name, latest_version, license,
-			                      description, homepage, repository_url, registry_url,
-			                      enriched_at, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT(purl) DO UPDATE SET
-				latest_version = excluded.latest_version,
-				license = excluded.license,
-				description = excluded.description,
-				homepage = excluded.homepage,
-				repository_url = excluded.repository_url,
-				registry_url = excluded.registry_url,
-				enriched_at = excluded.enriched_at,
-				updated_at = excluded.updated_at
-		`
+// rows returns the source of an INSERT of the values args: a plain VALUES
+// list, or under a guard a SELECT that yields the row only while the guard
+// holds.
+func (g *writeGuard) rows(args []any) (string, []any) {
+	marks := strings.TrimSuffix(strings.Repeat("?, ", len(args)), ", ")
+	if g == nil {
+		return "VALUES (" + marks + ")", args
 	}
+	return "SELECT " + marks + " WHERE " + g.cond, append(args, g.args...)
+}
 
-	_, err := exec.Exec(query,
+func (db *DB) upsertPackage(exec execer, pkg *Package, guard *writeGuard) error {
+	now := time.Now()
+	rows, args := guard.rows([]any{
 		pkg.PURL, pkg.Ecosystem, pkg.Name, pkg.LatestVersion,
 		pkg.License, pkg.Description, pkg.Homepage, pkg.RepositoryURL,
 		pkg.RegistryURL, pkg.EnrichedAt, now, now,
-	)
+	})
+	_, err := exec.Exec(db.Rebind(`
+		INSERT INTO packages (purl, ecosystem, name, latest_version, license,
+		                      description, homepage, repository_url, registry_url,
+		                      enriched_at, created_at, updated_at)
+		`+rows+`
+		ON CONFLICT(purl) DO UPDATE SET
+			latest_version = excluded.latest_version,
+			license = excluded.license,
+			description = excluded.description,
+			homepage = excluded.homepage,
+			repository_url = excluded.repository_url,
+			registry_url = excluded.registry_url,
+			enriched_at = excluded.enriched_at,
+			updated_at = excluded.updated_at
+	`), args...)
 	if err != nil {
 		return fmt.Errorf("upserting package: %w", err)
 	}
@@ -148,45 +145,27 @@ func (db *DB) GetVersionsByPackagePURL(packagePURL string) ([]Version, error) {
 }
 
 func (db *DB) UpsertVersion(v *Version) error {
-	return db.upsertVersion(db, v)
+	return db.upsertVersion(db, v, nil)
 }
 
-func (db *DB) upsertVersion(exec execer, v *Version) error {
+func (db *DB) upsertVersion(exec execer, v *Version, guard *writeGuard) error {
 	now := time.Now()
-	var query string
-
-	if db.dialect == DialectPostgres {
-		query = `
-			INSERT INTO versions (purl, package_purl, license, integrity, published_at,
-			                      yanked, enriched_at, created_at, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-			ON CONFLICT(purl) DO UPDATE SET
-				license = EXCLUDED.license,
-				integrity = EXCLUDED.integrity,
-				published_at = COALESCE(EXCLUDED.published_at, versions.published_at),
-				yanked = EXCLUDED.yanked,
-				enriched_at = EXCLUDED.enriched_at,
-				updated_at = EXCLUDED.updated_at
-		`
-	} else {
-		query = `
-			INSERT INTO versions (purl, package_purl, license, integrity, published_at,
-			                      yanked, enriched_at, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT(purl) DO UPDATE SET
-				license = excluded.license,
-				integrity = excluded.integrity,
-				published_at = COALESCE(excluded.published_at, published_at),
-				yanked = excluded.yanked,
-				enriched_at = excluded.enriched_at,
-				updated_at = excluded.updated_at
-		`
-	}
-
-	_, err := exec.Exec(query,
+	rows, args := guard.rows([]any{
 		v.PURL, v.PackagePURL, v.License, v.Integrity,
 		inUTC(v.PublishedAt), v.Yanked, v.EnrichedAt, now, now,
-	)
+	})
+	_, err := exec.Exec(db.Rebind(`
+		INSERT INTO versions (purl, package_purl, license, integrity, published_at,
+		                      yanked, enriched_at, created_at, updated_at)
+		`+rows+`
+		ON CONFLICT(purl) DO UPDATE SET
+			license = excluded.license,
+			integrity = excluded.integrity,
+			published_at = COALESCE(excluded.published_at, versions.published_at),
+			yanked = excluded.yanked,
+			enriched_at = excluded.enriched_at,
+			updated_at = excluded.updated_at
+	`), args...)
 	if err != nil {
 		return fmt.Errorf("upserting version: %w", err)
 	}
@@ -475,15 +454,6 @@ func (db *DB) GetArtifactsByVersionPURL(versionPURL string) ([]Artifact, error) 
 	return artifacts, nil
 }
 
-// upsertArtifactAttempts bounds how often UpsertArtifact retries a record that
-// concurrent commits keep moving.
-const upsertArtifactAttempts = 5
-
-// UpsertArtifact records a. A storage path the record stops pointing at is
-// queued for deletion, since each fetch stores its own object and nothing else
-// would remove it. The write applies only if the record still holds the path
-// read before it, so commits racing on one artifact each queue the path they
-// replaced.
 // inUTC returns t in UTC. Artifacts store fetched_at and last_accessed_at in
 // UTC: lib/pq sends a time with its offset, a Postgres TIMESTAMP column keeps
 // only the wall clock, and lib/pq reads that back as UTC, so anything else
@@ -495,8 +465,20 @@ func inUTC(t sql.NullTime) sql.NullTime {
 	return t
 }
 
+// UpsertArtifact records a. A storage path the record stops pointing at is
+// queued for deletion, since each fetch stores its own object and nothing else
+// would remove it.
 func (db *DB) UpsertArtifact(a *Artifact) error {
-	return db.recordArtifact(a, nil, ErrLocalArtifactExists)
+	return db.recordArtifact(a, notPushed(a), nil, ErrLocalArtifactExists)
+}
+
+// notPushed holds while no artifact was pushed under a's version and
+// filename.
+func notPushed(a *Artifact) *writeGuard {
+	return &writeGuard{
+		cond: `NOT EXISTS (SELECT 1 FROM artifacts WHERE version_purl = ? AND filename = ? AND source = 'local')`,
+		args: []any{a.VersionPURL, a.Filename},
+	}
 }
 
 // ErrLocalArtifactExists is returned when an artifact would replace one that
@@ -508,131 +490,93 @@ var ErrLocalArtifactExists = errors.New("a pushed artifact already exists")
 // pushed in the meantime, nothing is written and ErrLocalArtifactExists is
 // returned, so the push's version integrity is kept as well.
 func (db *DB) RecordCachedArtifact(pkg *Package, v *Version, a *Artifact) error {
-	return db.recordArtifact(a, func(tx execer) error {
-		if err := db.upsertPackage(tx, pkg); err != nil {
+	return db.recordArtifact(a, notPushed(a), func(tx execer, guard *writeGuard) error {
+		if err := db.upsertPackage(tx, pkg, guard); err != nil {
 			return err
 		}
-		return db.upsertVersion(tx, v)
+		return db.upsertVersion(tx, v, guard)
 	}, ErrLocalArtifactExists)
 }
 
-// artifactSlot is what an artifact record holds before it is replaced.
-type artifactSlot struct {
-	StoragePath sql.NullString `db:"storage_path"`
-	Source      sql.NullString `db:"source"`
-}
-
-// recordArtifact writes before's records and a in one transaction. A pushed
-// artifact is never replaced: the transaction is rolled back and localErr
-// returned. A storage path the record stops pointing at is queued for
-// deletion in the same transaction, since each fetch or push stores its own
-// object and nothing else would remove it. The write applies only if the
-// record still holds the path read before it, so commits racing on one
-// artifact each queue the path they replaced.
-func (db *DB) recordArtifact(a *Artifact, before func(tx execer) error, localErr error) error {
-	for range upsertArtifactAttempts {
-		done, err := db.tryRecordArtifact(a, before, localErr)
-		if err != nil || done {
-			return err
-		}
-	}
-	return errors.New("recording artifact: record kept changing")
-}
-
-func (db *DB) tryRecordArtifact(a *Artifact, before func(tx execer) error, localErr error) (bool, error) {
+// recordArtifact writes before's records and a in one transaction. Every
+// statement is a write that carries guard, and results are read after the
+// commit, so the transaction reads nothing between its writes. When guard
+// refuses, as it does for an artifact that was pushed, the writes change
+// nothing and localErr is returned. A storage path the record stops pointing
+// at is queued for deletion in the same transaction, since each fetch or
+// push stores its own object and nothing else would remove it.
+func (db *DB) recordArtifact(a *Artifact, guard *writeGuard, before func(tx execer, guard *writeGuard) error, localErr error) error {
 	tx, err := db.Beginx()
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	if err := db.lockVersionArtifacts(tx, a.VersionPURL); err != nil {
+		return err
+	}
 	if before != nil {
-		if err := before(tx); err != nil {
-			return false, err
+		if err := before(tx, guard); err != nil {
+			return err
 		}
 	}
 
-	var current artifactSlot
-	query := db.Rebind(`SELECT storage_path, source FROM artifacts WHERE version_purl = ? AND filename = ?`)
-	if err := tx.Get(&current, query, a.VersionPURL, a.Filename); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return false, fmt.Errorf("reading artifact: %w", err)
-	}
-	if current.Source.String == SourceLocal {
-		return false, localErr
-	}
-
-	applied, err := db.upsertArtifactFrom(tx, a, current.StoragePath)
-	if err != nil || !applied {
-		return false, err
-	}
-	previous := current.StoragePath
-	if previous.Valid && previous.String != a.StoragePath.String {
-		if _, err := tx.Exec(db.Rebind(queuePendingDeleteQuery), previous.String, time.Now().UTC()); err != nil {
-			return false, fmt.Errorf("queueing replaced artifact: %w", err)
-		}
-	}
-	return true, tx.Commit()
-}
-
-// upsertArtifactFrom writes a if the record is absent, or still holds
-// previous and wasn't pushed, and reports whether it did.
-func (db *DB) upsertArtifactFrom(exec execer, a *Artifact, previous sql.NullString) (bool, error) {
 	now := time.Now()
-	var query string
-
-	if db.dialect == DialectPostgres {
-		query = `
-			INSERT INTO artifacts (version_purl, filename, upstream_url, storage_path, content_hash,
-			                       size, content_type, fetched_at, hit_count, last_accessed_at,
-			                       created_at, updated_at, source, manifest)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-			ON CONFLICT(version_purl, filename) DO UPDATE SET
-				upstream_url = EXCLUDED.upstream_url,
-				storage_path = EXCLUDED.storage_path,
-				content_hash = EXCLUDED.content_hash,
-				size = EXCLUDED.size,
-				content_type = EXCLUDED.content_type,
-				fetched_at = EXCLUDED.fetched_at,
-				updated_at = EXCLUDED.updated_at,
-				source = EXCLUDED.source,
-				manifest = EXCLUDED.manifest
-			WHERE artifacts.storage_path IS NOT DISTINCT FROM $15
-				AND (artifacts.source IS NULL OR artifacts.source <> 'local')
-		`
-	} else {
-		query = `
-			INSERT INTO artifacts (version_purl, filename, upstream_url, storage_path, content_hash,
-			                       size, content_type, fetched_at, hit_count, last_accessed_at,
-			                       created_at, updated_at, source, manifest)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT(version_purl, filename) DO UPDATE SET
-				upstream_url = excluded.upstream_url,
-				storage_path = excluded.storage_path,
-				content_hash = excluded.content_hash,
-				size = excluded.size,
-				content_type = excluded.content_type,
-				fetched_at = excluded.fetched_at,
-				updated_at = excluded.updated_at,
-				source = excluded.source,
-				manifest = excluded.manifest
-			WHERE artifacts.storage_path IS ?
-				AND (artifacts.source IS NULL OR artifacts.source <> 'local')
-		`
+	queueArgs := append([]any{now.UTC(), a.VersionPURL, a.Filename, a.StoragePath}, guard.args...)
+	if _, err := tx.Exec(db.Rebind(`
+		INSERT INTO pending_deletes (path, queued_at)
+		SELECT storage_path, ? FROM artifacts
+		WHERE version_purl = ? AND filename = ? AND storage_path IS NOT NULL
+			AND storage_path IS DISTINCT FROM ? AND `+guard.cond+`
+		ON CONFLICT(path) DO UPDATE SET queued_at = excluded.queued_at`), queueArgs...); err != nil {
+		return fmt.Errorf("queueing replaced artifact: %w", err)
 	}
 
-	res, err := exec.Exec(query,
+	rows, upsertArgs := guard.rows([]any{
 		a.VersionPURL, a.Filename, a.UpstreamURL, a.StoragePath, a.ContentHash,
 		a.Size, a.ContentType, inUTC(a.FetchedAt), a.HitCount, inUTC(a.LastAccessedAt), now, now,
-		a.sourceOrUpstream(), a.Manifest, previous,
-	)
+		a.sourceOrUpstream(), a.Manifest,
+	})
+	res, err := tx.Exec(db.Rebind(`
+		INSERT INTO artifacts (version_purl, filename, upstream_url, storage_path, content_hash,
+		                       size, content_type, fetched_at, hit_count, last_accessed_at,
+		                       created_at, updated_at, source, manifest)
+		`+rows+`
+		ON CONFLICT(version_purl, filename) DO UPDATE SET
+			upstream_url = excluded.upstream_url,
+			storage_path = excluded.storage_path,
+			content_hash = excluded.content_hash,
+			size = excluded.size,
+			content_type = excluded.content_type,
+			fetched_at = excluded.fetched_at,
+			updated_at = excluded.updated_at,
+			source = excluded.source,
+			manifest = excluded.manifest
+		WHERE artifacts.source <> 'local'`), upsertArgs...)
 	if err != nil {
-		return false, fmt.Errorf("upserting artifact: %w", err)
+		return fmt.Errorf("upserting artifact: %w", err)
+	}
+	// A Postgres writer that skipped the version lock can commit a push
+	// while these statements wait on its rows, after guard passed. The
+	// refused write is then rolled back so its version is not kept.
+	if db.dialect == DialectPostgres {
+		if n, err := res.RowsAffected(); err != nil {
+			return fmt.Errorf("upserting artifact: %w", err)
+		} else if n == 0 {
+			return localErr
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return false, fmt.Errorf("upserting artifact: %w", err)
+		return fmt.Errorf("upserting artifact: %w", err)
 	}
-	return n > 0, nil
+	if n == 0 {
+		return localErr
+	}
+	return nil
 }
 
 func (db *DB) RecordArtifactHit(versionPURL, filename string) error {
@@ -712,24 +656,56 @@ func (db *DB) ClearArtifactCache(versionPURL, filename, storagePath string) (boo
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	query := db.Rebind(`
+	if err := db.lockVersionArtifacts(tx, versionPURL); err != nil {
+		return false, err
+	}
+	// The path is queued by the condition the clear applies under, so it is
+	// queued exactly when the record gives it up.
+	const held = `version_purl = ? AND filename = ? AND storage_path = ?`
+	now := time.Now()
+	if _, err := tx.Exec(db.Rebind(`
+		INSERT INTO pending_deletes (path, queued_at)
+		SELECT storage_path, ? FROM artifacts WHERE `+held+`
+		ON CONFLICT(path) DO UPDATE SET queued_at = excluded.queued_at`),
+		now.UTC(), versionPURL, filename, storagePath); err != nil {
+		return false, fmt.Errorf("queueing %s for deletion: %w", storagePath, err)
+	}
+	res, err := tx.Exec(db.Rebind(`
 		UPDATE artifacts
 		SET storage_path = NULL, content_hash = NULL, size = NULL,
 		    content_type = NULL, fetched_at = NULL, updated_at = ?
-		WHERE version_purl = ? AND filename = ? AND storage_path = ?
-	`)
-	res, err := tx.Exec(query, time.Now(), versionPURL, filename, storagePath)
+		WHERE `+held), now, versionPURL, filename, storagePath)
 	if err != nil {
 		return false, err
 	}
-	n, err := res.RowsAffected()
-	if err != nil || n == 0 {
+	if err := tx.Commit(); err != nil {
 		return false, err
 	}
-	if _, err := tx.Exec(db.Rebind(queuePendingDeleteQuery), storagePath, time.Now().UTC()); err != nil {
-		return false, fmt.Errorf("queueing %s for deletion: %w", storagePath, err)
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// lockVersionArtifacts makes the transactions that change the artifact
+// records of the given versions take turns on Postgres, where the statements
+// of concurrent transactions interleave. Each statement after it sees what
+// the transactions before it committed. Locks are taken in one order, so two
+// transactions locking the same pair cannot wait on each other. SQLite has
+// one writer at a time.
+func (db *DB) lockVersionArtifacts(tx execer, versionPURLs ...string) error {
+	if db.dialect != DialectPostgres {
+		return nil
 	}
-	return true, tx.Commit()
+	keys := make([]int64, len(versionPURLs))
+	for i, purl := range versionPURLs {
+		keys[i] = lockKey("artifacts:" + purl)
+	}
+	slices.Sort(keys)
+	for _, key := range slices.Compact(keys) {
+		if _, err := tx.Exec("SELECT pg_advisory_xact_lock($1)", key); err != nil {
+			return fmt.Errorf("locking artifacts: %w", err)
+		}
+	}
+	return nil
 }
 
 // DiscardArtifact clears the record and queues storagePath as

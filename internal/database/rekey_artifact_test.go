@@ -2,6 +2,9 @@ package database
 
 import (
 	"database/sql"
+	"fmt"
+	"slices"
+	"sync"
 	"testing"
 )
 
@@ -66,4 +69,75 @@ func prepareRekeyConflict(t *testing.T, db *DB, scenario string, old *Artifact, 
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+// TestRekeyRacingARecordKeepsEveryPath moves artifacts to a version while
+// fetches record the same files there. Whichever commits first, both stored
+// paths must end up recorded or queued.
+func TestRekeyRacingARecordKeepsEveryPath(t *testing.T) {
+	runWithBothDatabases(t, func(t *testing.T, db *DB) {
+		const files = 30
+		oldPackage := &Package{PURL: "pkg:golang/example.com/race", Ecosystem: "golang", Name: "example.com/Race"}
+		oldVersion := &Version{PURL: oldPackage.PURL + "@v1.0.0", PackagePURL: oldPackage.PURL}
+		pkg := &Package{PURL: "pkg:golang/example.com/Race", Ecosystem: "golang", Name: "example.com/Race"}
+		version := &Version{PURL: pkg.PURL + "@v1.0.0", PackagePURL: pkg.PURL}
+		if err := db.UpsertPackage(pkg); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.UpsertVersion(version); err != nil {
+			t.Fatal(err)
+		}
+
+		sources := seedRekeySources(t, db, oldPackage, oldVersion, files)
+
+		errs := make(chan error, 2*files)
+		var wg sync.WaitGroup
+		for _, source := range sources {
+			wg.Go(func() {
+				if _, err := db.RekeyCachedArtifact(source, pkg, version); err != nil {
+					errs <- fmt.Errorf("RekeyCachedArtifact: %w", err)
+				}
+			})
+			wg.Go(func() {
+				err := db.RecordCachedArtifact(pkg, version, &Artifact{VersionPURL: version.PURL, Filename: source.Filename,
+					UpstreamURL: source.UpstreamURL,
+					StoragePath: sql.NullString{String: "new/" + source.Filename, Valid: true}})
+				if err != nil {
+					errs <- fmt.Errorf("RecordCachedArtifact: %w", err)
+				}
+			})
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			t.Error(err)
+		}
+
+		kept := append(queuedPaths(t, db), referencedPaths(t, db)...)
+		for _, source := range sources {
+			if !slices.Contains(kept, "old/"+source.Filename) || !slices.Contains(kept, "new/"+source.Filename) {
+				t.Errorf("a path of %s is neither recorded nor queued", source.Filename)
+			}
+		}
+	})
+}
+
+// seedRekeySources records n cached artifacts of a version, stored under
+// "old/", and returns them as read back.
+func seedRekeySources(t *testing.T, db *DB, pkg *Package, version *Version, n int) []*Artifact {
+	t.Helper()
+	sources := make([]*Artifact, n)
+	for i := range sources {
+		filename := fmt.Sprintf("race-%d.zip", i)
+		err := db.RecordCachedArtifact(pkg, version, &Artifact{VersionPURL: version.PURL, Filename: filename,
+			UpstreamURL: "https://proxy.example/" + filename,
+			StoragePath: sql.NullString{String: "old/" + filename, Valid: true}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sources[i], err = db.GetArtifact(version.PURL, filename); err != nil || sources[i] == nil {
+			t.Fatalf("source artifact = %+v, %v", sources[i], err)
+		}
+	}
+	return sources
 }
