@@ -215,14 +215,14 @@ func TestImageTag(t *testing.T) {
 	runWithBothDatabases(t, func(t *testing.T, db *DB) {
 		now := time.Now().Truncate(time.Millisecond)
 		recordTag(t, db, testTagRepo, "latest", "sha256:a", now)
-		tag, ok, err := db.ImageTag(testTagRepo, "latest")
+		tag, ok, err := db.imageTag(testTagRepo, "latest")
 		if err != nil || !ok || tag.Digest != "sha256:a" || !tag.SeenAt.Equal(now) {
 			t.Errorf("ImageTag(latest) = %+v, %v, %v; want sha256:a at %v", tag, ok, err, now)
 		}
-		if _, ok, err := db.ImageTag(testTagRepo, "missing"); err != nil || ok {
+		if _, ok, err := db.imageTag(testTagRepo, "missing"); err != nil || ok {
 			t.Errorf("ImageTag(missing) ok = %v, %v; want false", ok, err)
 		}
-		if _, ok, err := db.ImageTag("pkg:oci/library/alpine", "latest"); err != nil || ok {
+		if _, ok, err := db.imageTag("pkg:oci/library/alpine", "latest"); err != nil || ok {
 			t.Errorf("ImageTag in another repository ok = %v, %v; want false", ok, err)
 		}
 	})
@@ -233,13 +233,13 @@ func TestTouchImageTag(t *testing.T) {
 	runWithBothDatabases(t, func(t *testing.T, db *DB) {
 		now := time.Now().Truncate(time.Millisecond)
 		recordTag(t, db, testTagRepo, "latest", "sha256:a", now.Add(-time.Hour))
-		if err := db.TouchImageTag(testTagRepo, "latest", now); err != nil {
+		if err := db.touchImageTag(testTagRepo, "latest", now); err != nil {
 			t.Fatal(err)
 		}
-		if err := db.TouchImageTag(testTagRepo, "latest", now.Add(-2*time.Hour)); err != nil {
+		if err := db.touchImageTag(testTagRepo, "latest", now.Add(-2*time.Hour)); err != nil {
 			t.Fatal(err)
 		}
-		tag, _, err := db.ImageTag(testTagRepo, "latest")
+		tag, _, err := db.imageTag(testTagRepo, "latest")
 		if err != nil || tag.Digest != "sha256:a" || !tag.SeenAt.Equal(now) {
 			t.Errorf("tag = %+v, %v; want sha256:a at %v", tag, err, now)
 		}
@@ -250,13 +250,13 @@ func TestTouchImageTag(t *testing.T) {
 func TestImageManifestRefs(t *testing.T) {
 	runWithBothDatabases(t, func(t *testing.T, db *DB) {
 		recordReferences(t, db, testTagRepo, "sha256:index", "sha256:amd64", "sha256:arm64")
-		if refs, err := db.ImageManifestRefs(testTagRepo, "sha256:index"); err != nil || !slices.Equal(refs, []string{"sha256:amd64", "sha256:arm64"}) {
+		if refs, err := db.imageManifestRefs(testTagRepo, "sha256:index"); err != nil || !slices.Equal(refs, []string{"sha256:amd64", "sha256:arm64"}) {
 			t.Errorf("refs = %v, %v", refs, err)
 		}
-		if refs, err := db.ImageManifestRefs(testTagRepo, "sha256:unknown"); err != nil || refs != nil {
+		if refs, err := db.imageManifestRefs(testTagRepo, "sha256:unknown"); err != nil || refs != nil {
 			t.Errorf("unknown refs = %v, %v; want none", refs, err)
 		}
-		if refs, err := db.ImageManifestRefs("pkg:oci/library/alpine", "sha256:index"); err != nil || refs != nil {
+		if refs, err := db.imageManifestRefs("pkg:oci/library/alpine", "sha256:index"); err != nil || refs != nil {
 			t.Errorf("refs in another repository = %v, %v; want none", refs, err)
 		}
 	})
@@ -285,5 +285,46 @@ func TestPruneImageManifestsInBatches(t *testing.T) {
 				}
 			}
 		}
+	})
+}
+
+// NoteImageTag moves a tag to a new digest, keeps an index the new digest is
+// a platform manifest of, and ignores a sighting no later than the stored
+// one.
+func TestNoteImageTag(t *testing.T) {
+	runWithBothDatabases(t, func(t *testing.T, db *DB) {
+		now := time.Now().Truncate(time.Millisecond)
+		note := func(digest string, seen time.Time) {
+			t.Helper()
+			if err := db.NoteImageTag(testTagRepo, "latest", digest, seen); err != nil {
+				t.Fatalf("NoteImageTag(%s): %v", digest, err)
+			}
+		}
+		want := func(digest string, seen time.Time) {
+			t.Helper()
+			tag, ok, err := db.imageTag(testTagRepo, "latest")
+			if err != nil || !ok || tag.Digest != digest || !tag.SeenAt.Equal(seen) {
+				t.Errorf("tag = %+v, %v, %v; want %s at %v", tag, ok, err, digest, seen)
+			}
+		}
+		if err := db.RecordImageManifest(ImageManifest{PackagePURL: testTagRepo, Digest: "sha256:index",
+			Refs: []string{"sha256:amd64", "sha256:arm64"}}); err != nil {
+			t.Fatal(err)
+		}
+
+		note("sha256:index", now.Add(-time.Hour))
+		want("sha256:index", now.Add(-time.Hour))
+
+		// A platform manifest of the index the tag points at.
+		note("sha256:amd64", now.Add(-time.Minute))
+		want("sha256:index", now.Add(-time.Minute))
+
+		// An older or equal sighting changes nothing.
+		note("sha256:other", now.Add(-time.Minute))
+		want("sha256:index", now.Add(-time.Minute))
+
+		// Another image moves the tag.
+		note("sha256:other", now)
+		want("sha256:other", now)
 	})
 }

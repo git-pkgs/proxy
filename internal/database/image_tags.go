@@ -3,6 +3,8 @@ package database
 import (
 	"database/sql"
 	"errors"
+	"fmt"
+	"slices"
 	"time"
 )
 
@@ -21,6 +23,31 @@ type imageTagRow struct {
 	SeenAt int64  `db:"seen_at"`
 }
 
+// NoteImageTag records that the upstream confirmed at seenAt that a tag of a
+// repository points at digest. It writes only when seenAt is later than the
+// stored sighting, so a fresh cache hit repeating it doesn't take the one
+// writer SQLite has. A tag pointing at an index whose recorded references
+// include digest keeps the index and only moves its time on: that is one
+// platform's manifest of the index, served to a client that accepts no
+// index, so the same image seen another way. Times are stored in
+// milliseconds.
+func (db *DB) NoteImageTag(packagePURL, tag, digest string, seenAt time.Time) error {
+	stored, known, err := db.imageTag(packagePURL, tag)
+	if err != nil {
+		return fmt.Errorf("reading image tag: %w", err)
+	}
+	if known && seenAt.UnixMilli() <= stored.SeenAt.UnixMilli() {
+		return nil
+	}
+	if known && stored.Digest != digest {
+		// A failed read counts as not referenced, and the tag moves.
+		if refs, err := db.imageManifestRefs(packagePURL, stored.Digest); err == nil && slices.Contains(refs, digest) {
+			return db.touchImageTag(packagePURL, tag, seenAt)
+		}
+	}
+	return db.RecordImageTag(packagePURL, tag, digest, seenAt)
+}
+
 // RecordImageTag stores that a tag of a repository pointed at digest at the
 // given time. An older sighting than the stored one changes nothing.
 func (db *DB) RecordImageTag(packagePURL, tag, digest string, seenAt time.Time) error {
@@ -32,8 +59,8 @@ func (db *DB) RecordImageTag(packagePURL, tag, digest string, seenAt time.Time) 
 	return err
 }
 
-// ImageTag returns a tag of a repository as stored, and whether there is one.
-func (db *DB) ImageTag(packagePURL, tag string) (ImageTag, bool, error) {
+// imageTag returns a tag of a repository as stored, and whether there is one.
+func (db *DB) imageTag(packagePURL, tag string) (ImageTag, bool, error) {
 	var row imageTagRow
 	err := db.Get(&row, db.Rebind(`
 		SELECT tag, digest, seen_at FROM image_tags WHERE package_purl = ? AND tag = ?
@@ -47,9 +74,9 @@ func (db *DB) ImageTag(packagePURL, tag string) (ImageTag, bool, error) {
 	return ImageTag{Tag: row.Tag, Digest: row.Digest, SeenAt: time.UnixMilli(row.SeenAt)}, true, nil
 }
 
-// TouchImageTag moves the time a tag was last seen forward and leaves its
+// touchImageTag moves the time a tag was last seen forward and leaves its
 // digest.
-func (db *DB) TouchImageTag(packagePURL, tag string, seenAt time.Time) error {
+func (db *DB) touchImageTag(packagePURL, tag string, seenAt time.Time) error {
 	_, err := db.Exec(db.Rebind(`
 		UPDATE image_tags SET seen_at = ? WHERE package_purl = ? AND tag = ? AND seen_at < ?
 	`), seenAt.UnixMilli(), packagePURL, tag, seenAt.UnixMilli())

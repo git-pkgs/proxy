@@ -250,3 +250,44 @@ func TestImageManifestRepositories(t *testing.T) {
 		}
 	})
 }
+
+// NoteImageManifest fills in references that were not known, moves the tag
+// time forward, and keeps references already recorded.
+func TestNoteImageManifest(t *testing.T) {
+	runWithBothDatabases(t, func(t *testing.T, db *DB) {
+		const repo, digest = "pkg:oci/library/alpine", "sha256:manifest"
+		now := time.Now().Truncate(time.Millisecond)
+		note := func(m ImageManifest) {
+			t.Helper()
+			m.PackagePURL, m.Digest = repo, digest
+			if err := db.NoteImageManifest(m); err != nil {
+				t.Fatalf("NoteImageManifest(%+v): %v", m, err)
+			}
+		}
+		want := func(refs []string, tagged time.Time) {
+			t.Helper()
+			gotTagged, recorded, hasRefs, err := db.ImageManifestState(repo, digest)
+			gotRefs, refsErr := db.imageManifestRefs(repo, digest)
+			if err != nil || refsErr != nil || !recorded || hasRefs != (len(refs) > 0) ||
+				!gotTagged.Equal(tagged) || !slices.Equal(gotRefs, refs) {
+				t.Errorf("record = %v, %v, %v, %v, %v; want %v tagged at %v", gotRefs, gotTagged, recorded, err, refsErr, refs, tagged)
+			}
+		}
+
+		// A tag seen through a HEAD, without a body to read references from.
+		note(ImageManifest{TaggedAt: now.Add(-time.Hour)})
+		want(nil, now.Add(-time.Hour))
+
+		// The pull by digest fills them in and leaves the tag time.
+		note(ImageManifest{Refs: []string{"sha256:config", "sha256:layer"}})
+		want([]string{"sha256:config", "sha256:layer"}, now.Add(-time.Hour))
+
+		// A later tag moves the time; recorded references stay.
+		note(ImageManifest{Refs: []string{"sha256:else"}, TaggedAt: now})
+		want([]string{"sha256:config", "sha256:layer"}, now)
+
+		// An older tag changes nothing.
+		note(ImageManifest{TaggedAt: now.Add(-time.Minute)})
+		want([]string{"sha256:config", "sha256:layer"}, now)
+	})
+}
