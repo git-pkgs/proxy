@@ -1174,14 +1174,10 @@ func TestClonePermissionsFollowUmask(t *testing.T) {
 	upstream.newRepo("repo")
 	tc := newTestCache(t, upstream.server.URL, nil)
 
-	// Enable setgid on tmpDir when supported so we also verify setgid survives cloning.
-	setgidSet := false
+	// Enable setgid on tmpDir when supported so platforms that propagate setgid
+	// to subdirectories (e.g. Linux) also verify setgid survives cloning.
 	if info, err := os.Stat(tc.tmpDir()); err == nil {
-		if err := os.Chmod(tc.tmpDir(), info.Mode().Perm()|fs.ModeSetgid); err == nil {
-			if after, err := os.Stat(tc.tmpDir()); err == nil && after.Mode()&fs.ModeSetgid != 0 {
-				setgidSet = true
-			}
-		}
+		_ = os.Chmod(tc.tmpDir(), info.Mode().Perm()|fs.ModeSetgid)
 	}
 
 	refDir := filepath.Join(tc.tmpDir(), "ref-dir")
@@ -1221,7 +1217,7 @@ func TestClonePermissionsFollowUmask(t *testing.T) {
 	if got, want := dirInfo.Mode().Perm(), refDirInfo.Mode().Perm(); got != want {
 		t.Errorf("repo dir perm = %04o, want %04o", got, want)
 	}
-	if setgidSet && dirInfo.Mode()&fs.ModeSetgid == 0 {
+	if refDirInfo.Mode()&fs.ModeSetgid != 0 && dirInfo.Mode()&fs.ModeSetgid == 0 {
 		t.Errorf("repo dir mode %v lost setgid bit", dirInfo.Mode())
 	}
 
