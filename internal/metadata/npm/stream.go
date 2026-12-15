@@ -10,6 +10,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"unicode/utf8"
 
 	"github.com/git-pkgs/proxy/internal/jsonstream"
 )
@@ -405,9 +406,17 @@ func objectMember(dec *jsontext.Decoder, key string) (json.RawMessage, error) {
 	for next := dec.PeekKind(); next != '}' && next != ']'; next = dec.PeekKind() {
 		k := ""
 		if kind == '{' {
-			var err error
-			if k, err = objectKey(dec); err != nil {
+			raw, err := dec.ReadValue()
+			if err != nil {
 				return nil, err
+			}
+			k = string(raw[1 : len(raw)-1])
+			if bytes.IndexByte(raw, '\\') >= 0 || !utf8.Valid(raw) {
+				var s string
+				if err := json.Unmarshal(raw, &s); err != nil {
+					return nil, err
+				}
+				k = s
 			}
 		}
 		if kind == '{' && k == key {

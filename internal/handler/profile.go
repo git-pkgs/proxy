@@ -11,12 +11,14 @@ func (p *Proxy) WithCooldown(policy CooldownPolicy, shortest time.Duration, long
 		RouteFor: p.RouteFor, Logger: p.Logger,
 		Cooldown: policy, ShortestCooldown: shortest, LongestCooldown: longest,
 		Denylist: p.Denylist, CooldownExempt: p.CooldownExempt,
-		CacheMetadata: p.CacheMetadata, MetadataTTL: p.MetadataTTL,
+		retainMetadataDeadline: p.retainMetadataDeadline,
+		CacheMetadata:          p.CacheMetadata, MetadataTTL: p.MetadataTTL,
 		MetadataRefreshWait: p.MetadataRefreshWait, MetadataStaleMaxAge: p.MetadataStaleMaxAge,
 		MetadataMaxSize: p.MetadataMaxSize, MetadataStreamMaxSize: p.MetadataStreamMaxSize,
 		GradleReadOnly: p.GradleReadOnly, HostedEnabled: p.HostedEnabled,
 		GradleMaxUploadSize: p.GradleMaxUploadSize, NPMFullMetadata: p.NPMFullMetadata,
-		DirectServe: p.DirectServe, DirectServeTTL: p.DirectServeTTL,
+		ProbeArtifactHeaders: p.ProbeArtifactHeaders,
+		DirectServe:          p.DirectServe, DirectServeTTL: p.DirectServeTTL,
 		HTTPClient: p.HTTPClient,
 		RateLimits: p.RateLimits, HexSigning: p.HexSigning, HostedNPMScopes: p.HostedNPMScopes,
 		HostedComposerVendors: p.HostedComposerVendors, StreamArtifacts: p.StreamArtifacts,
@@ -40,6 +42,9 @@ func (p *Proxy) sharedProxy() *Proxy {
 // it is a view of, or another view of that one. What they keep in one cache
 // row has to suit all of them.
 func (p *Proxy) anyCooldownEnabled() bool {
+	if live, ok := p.Cooldown.(interface{ AnyEnabled() bool }); ok {
+		return live.AnyEnabled()
+	}
 	shared := p.sharedProxy()
 	return p.cooldownEnabled() || shared.cooldownEnabled() || shared.viewCooldown.Load()
 }

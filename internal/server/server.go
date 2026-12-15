@@ -143,8 +143,10 @@ type Server struct {
 	cooldown    *cooldownView
 	hexSigning  *handler.HexSigning
 
-	// proxy is the proxy serve configured, once it has, for ReloadDenylist.
-	proxy atomic.Pointer[handler.Proxy]
+	// proxy is the proxy serve configured, once it has, for Reload.
+	proxy         atomic.Pointer[handler.Proxy]
+	authTransport rotatingTransport
+	activeAuth    config.UpstreamConfig
 	// reloadMu keeps denylist reloads in order, so the last one requested
 	// is the one that stays in place.
 	reloadMu sync.Mutex
@@ -161,6 +163,15 @@ type Server struct {
 	// the fetches that outlived their requests, which use the database and
 	// storage Shutdown closes.
 	waitDetached func()
+}
+
+func (s *Server) Ready() bool { return s.proxy.Load() != nil }
+
+func (s *Server) ReopenAccessLog() error {
+	if s.accessLog == nil {
+		return errors.New("access log is disabled")
+	}
+	return s.accessLog.Reopen()
 }
 
 // New creates a new Server with the given configuration.
@@ -327,16 +338,14 @@ func (s *Server) serve(listener net.Listener) error {
 	configureMirrorResolvers(proxy, s.cfg.Upstream)
 	proxy.HTTPClient = metadataClient
 	proxy.RateLimits = s.rateLimits
-	cooldownPolicy, err := s.cfg.Cooldown.Policy()
+	view, err := buildCooldown(s.cfg.Cooldown)
 	if err != nil {
-		return fmt.Errorf("configuring cooldown policy: %w", err)
+		return fmt.Errorf("configuring cooldown: %w", err)
 	}
-	proxy.Cooldown = cooldownPolicy
-	proxy.ShortestCooldown = s.cfg.Cooldown.Shortest()
-	proxy.LongestCooldown = s.cfg.Cooldown.Longest
-	if s.cooldown, err = newCooldownView(s.cfg.Cooldown, cooldownPolicy); err != nil {
-		return err
-	}
+	s.cooldown = view
+	policy := liveCooldown{root: view}
+	proxy.Cooldown = policy
+	proxy.LongestCooldown = policy.Longest
 	scanGroup, err := configureScanning(proxy, s.cfg.Scanning, s.cfg.BaseURL, s.logger)
 	if err != nil {
 		return fmt.Errorf("configuring scanners: %w", err)
@@ -344,13 +353,10 @@ func (s *Server) serve(listener net.Listener) error {
 	configureMetadata(proxy, s.cfg)
 	s.waitDetached = proxy.WaitForDetached
 	configureEcosystems(proxy, s.cfg, s.hexSigning)
-	proxy.DirectServe = s.cfg.Storage.DirectServe
-	proxy.DirectServeTTL = s.cfg.ParseDirectServeTTL()
-	proxy.StreamArtifacts = !s.cfg.Storage.CacheArtifacts
+	configureArtifacts(proxy, s.cfg)
 	if err := s.configureDenylist(proxy); err != nil {
 		return err
 	}
-	s.proxy.Store(proxy)
 
 	if err := s.configureGitCache(artifactClient); err != nil {
 		return err
@@ -504,6 +510,7 @@ func (s *Server) serve(listener net.Listener) error {
 		s.git.Warm(gitHandler.WarmsRepository)
 	}
 
+	s.proxy.Store(proxy)
 	if listener != nil {
 		return s.http.Serve(listener)
 	}
@@ -571,10 +578,10 @@ func (s *Server) newUpstreamClients(artifactTimeout time.Duration) (metadataClie
 		holdStore = s.db
 	}
 	s.rateLimits = upstreamhttp.NewSharedRateLimitGate(gate, holdStore, s.logger)
-	authTransport := upstreamhttp.NewTransport(s.rateLimits, upstreamhttp.AuthFunc(s.authForURL))
+	s.setCredentials(s.cfg.Upstream.Auth)
 	metadata := *safeClient
 	metadata.Timeout = s.cfg.ParseHTTPTimeout()
-	metadata.Transport = authTransport
+	metadata.Transport = &s.authTransport
 	artifact := metadata
 	artifact.Timeout = artifactTimeout
 	return &metadata, &artifact
@@ -636,6 +643,14 @@ func configureEcosystems(proxy *handler.Proxy, cfg *config.Config, hexSigning *h
 	proxy.HostedNPMScopes = cfg.Hosted.NPMScopes
 	proxy.HostedComposerVendors = cfg.Hosted.ComposerVendors
 	proxy.NPMFullMetadata = cfg.Upstream.NPMFullMetadata
+}
+
+// configureArtifacts applies the artifact serving settings to proxy.
+func configureArtifacts(proxy *handler.Proxy, cfg *config.Config) {
+	proxy.ProbeArtifactHeaders = cfg.ParseArtifactMaxSize() == 0
+	proxy.DirectServe = cfg.Storage.DirectServe
+	proxy.DirectServeTTL = cfg.ParseDirectServeTTL()
+	proxy.StreamArtifacts = !cfg.Storage.CacheArtifacts
 }
 
 func configureScanning(proxy *handler.Proxy, cfg config.ScanningConfig, baseURL string, logger *slog.Logger) (*scanner.Group, error) {
@@ -817,23 +832,40 @@ func (s *Server) waitForBackground(ctx context.Context) {
 	}
 }
 
-// authForURL returns the authentication header for a given URL based on config.
-func (s *Server) authForURL(url string) (headerName, headerValue string) {
-	auth := s.cfg.Upstream.AuthForURL(url)
-	if auth == nil {
-		return "", ""
-	}
-	if strings.EqualFold(auth.Type, "ecr") {
-		if ecrPublic(url) {
-			return s.ecr.publicHeader(url)
+// Each request keeps its transport so late OCI token responses can only
+// populate the cache belonging to the credentials used to fetch them.
+type rotatingTransport struct {
+	current atomic.Pointer[upstreamhttp.Transport]
+}
+
+func (t *rotatingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return t.current.Load().RoundTrip(req)
+}
+
+func (s *Server) setCredentials(auth map[string]config.AuthConfig) {
+	s.activeAuth.Auth = auth
+	s.authTransport.current.Store(upstreamhttp.NewTransport(s.rateLimits, s.authFunc(auth)))
+}
+
+func (s *Server) authFunc(scopes map[string]config.AuthConfig) upstreamhttp.AuthFunc {
+	upstream := config.UpstreamConfig{Auth: scopes}
+	return func(url string) (string, string) {
+		auth := upstream.AuthForURL(url)
+		if auth == nil {
+			return "", ""
 		}
-		region := auth.Region
-		if region == "" {
-			region = ecrRegion(url)
+		if strings.EqualFold(auth.Type, "ecr") {
+			if ecrPublic(url) {
+				return s.ecr.publicHeader(url)
+			}
+			region := auth.Region
+			if region == "" {
+				region = ecrRegion(url)
+			}
+			return s.ecr.header(region)
 		}
-		return s.ecr.header(region)
+		return auth.Header()
 	}
-	return auth.Header()
 }
 
 func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
@@ -873,7 +905,7 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 			TotalVersions:   stats.TotalVersions,
 		},
 		EnrichmentStats: enrichmentStatsView(enrichStats),
-		Cooldown:        s.cooldown.summary(),
+		Cooldown:        s.cooldown.current().summary(),
 		Limits:          s.cacheLimits(stats.TotalSize),
 		GitCache:        s.gitCacheStats(),
 	}
@@ -1222,13 +1254,14 @@ func (s *Server) showPackage(w http.ResponseWriter, r *http.Request, ecosystem, 
 		vulns = []database.Vulnerability{}
 	}
 
+	view := s.cooldown.current()
 	data := PackageShowData{
 		Layout:          s.layoutFor(r),
 		Package:         pkg,
-		Versions:        s.cooldown.packageVersions(pkg, versions, fetched, time.Now()),
+		Versions:        view.packageVersions(pkg, versions, fetched, time.Now()),
 		Vulnerabilities: vulns,
 		LicenseCategory: categorizeLicense(pkg.License),
-		Cooldown:        s.cooldown.forPackage(pkg.Ecosystem, pkg.Name),
+		Cooldown:        view.forPackage(pkg.Ecosystem, pkg.Name),
 	}
 	data.UsedBy = s.packageUsedBy(pkg, versions)
 	if pkg.Ecosystem == "oci" {

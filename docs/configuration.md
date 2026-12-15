@@ -12,7 +12,65 @@ Create a YAML or JSON file and pass it with `-config`:
 proxy serve -config config.yaml
 ```
 
-See `config.example.yaml` in the repository root for a complete example.
+Try the commands below with `config.example.yaml` in the repository root.
+Both accept the same configuration flags as `serve` and apply the same environment overrides.
+
+```bash
+proxy config test -c config.example.yaml
+proxy config dump -c config.example.yaml --listen :9000
+```
+
+`proxy config test` (also `proxy config validate` or `proxy -t`) runs startup validation
+and rejects unknown keys. For example, `cooldwon` produces a suggestion to use
+`cooldown`. Use `-q` to print only errors in CI. A failed check exits with a nonzero
+status. The check runs offline without opening the database or creating cache files.
+
+`proxy config dump` (or `proxy -T`) runs the same checks and writes the resulting
+settings as JSON to stdout. Warnings go to stderr. The output masks credentials,
+scanner headers and the database connection string, and strips URL user information,
+queries and fragments. Check paths and internal hostnames before sharing a dump.
+Without `-c` or `--config`, both commands use defaults plus environment variables and flags.
+
+## Comparing and reloading configuration
+
+On Unix, start the proxy with a control socket in a private directory owned by
+the account running the proxy. The socket is disabled by default. Anyone who
+can connect to it can reload the configuration or shut down the server.
+
+```bash
+mkdir -m 700 "$HOME/.proxy-run"
+proxy serve -c config.yaml --control-socket "$HOME/.proxy-run/control.sock"
+```
+
+After editing `config.yaml`, run these commands in another terminal under the
+same account. You can also pass `--control-socket` to each command.
+
+```bash
+export PROXY_CONTROL_SOCKET="$HOME/.proxy-run/control.sock"
+proxy status
+proxy config diff
+proxy reload
+```
+
+`proxy config diff` compares the file on disk with the running settings without
+applying changes. The server reads its own file with its original environment
+and flags. Both commands reject unknown keys.
+
+`proxy reload` applies the denylist, cooldown rules and changes to
+[upstream credentials](#authentication). You can change durations and package
+overrides in the default policy and in existing profiles. Adding or removing
+a profile requires a restart. Until then, a profile removed from the file
+keeps its previous rules. If the server rejects the configuration, the current
+settings stay in effect and the command exits with a nonzero status.
+
+`proxy status` reports the running process ID, listen address, uptime and
+entry counts for the denylist and cooldown exemptions. It works even if
+the file on disk contains errors.
+
+After rotating the JSONL access log, run `proxy reopen` to write to the
+original path again. If opening the new file fails, the proxy continues
+writing to the old file. To stop accepting requests and let active downloads
+finish before shutdown, run `proxy quit`.
 
 ## Server Settings
 
@@ -1374,6 +1432,16 @@ This field has no environment variable, as with the other named upstream maps.
 
 Configure authentication for private upstream registries. The same authentication-aware client is used for metadata and artifact downloads, and credentials can reference environment variables using `${VAR_NAME}` syntax.
 
+To rotate credentials for an existing `upstream.auth` URL, edit the bearer
+token, basic username or password, or custom header value in the file. Run
+`proxy reload` or send `SIGHUP` to each replica. New requests use the updated
+credentials and a fresh OCI token cache. Changing an environment variable in
+your shell leaves the running server's environment unchanged.
+
+Adding or removing a URL scope requires a restart. The same applies to changing
+the authentication type, custom header name or ECR region. Until then the
+previous settings for those scopes remain active.
+
 The `type` is `bearer`, `basic`, `header` or `ecr`; any other value fails the configuration check. An entry that ends up with nothing to send, such as a token whose `${VAR_NAME}` is unset, is still the match for its scope, so requests under it go out without credentials. The proxy logs a warning naming each such entry at startup, except an `ecr` entry: it gets its token from AWS when a request needs one, and a failed fetch is logged as an error then.
 
 A redirect only gets an entry's credentials when the request it started from was given the same ones. A redirect from another upstream into a scope, or from one scope into another with different ones, goes out without them, so it can't reach past the routes `generic_paths` and a git upstream's `repos` allow. A redirect to a URL no entry covers is followed as before.
@@ -1696,8 +1764,8 @@ An empty list disables the policy.
 To apply a changed list without a restart, send `serve` a `SIGHUP`
 (`kill -HUP <pid>`, or `docker kill --signal=HUP <container>`). The proxy loads
 its configuration again, from the file, environment variables and flags as at
-startup, validates all of it as at startup, and applies the new denylist and
-[`cooldown.exempt`](#cooldown); any other change still takes a restart. If the configuration is invalid, or a Swift
+startup, validates it and applies the new denylist, [cooldown rules](#cooldown)
+and [upstream credentials](#authentication). If the configuration is invalid, or a Swift
 source repository can't be resolved, the reload is rejected with an error in the
 log and the current denylist and exemptions stay in place. A download already being sent is
 not cut off. Cached metadata is not fetched again: the next request for it is

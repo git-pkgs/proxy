@@ -258,7 +258,8 @@ type Config struct {
 	Git GitConfig `json:"git" yaml:"git"`
 
 	// envWarnings collects environment values LoadFromEnv ignored.
-	envWarnings []string
+	envWarnings    []string
+	storagePathSet bool
 }
 
 // CooldownConfig configures version cooldown periods.
@@ -1252,7 +1253,7 @@ func (u *UpstreamConfig) validateGenericPaths() error {
 	for name, upstreamURL := range u.Generic {
 		if len(u.GenericPaths[name]) == 0 && u.HasAuthWithin(upstreamURL) {
 			return fmt.Errorf("upstream.generic.%s needs upstream.generic_paths.%s: upstream.auth has credentials for %s, "+
-				"and everyone who can reach the proxy could send any request with them", name, name, upstreamURL)
+				"and everyone who can reach the proxy could send any request with them", name, name, authScopeName(upstreamURL))
 		}
 	}
 	return nil
@@ -1630,28 +1631,30 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("reading config file: %w", err)
 	}
 
+	cfg, _, err := decodeConfig(path, data)
+	return cfg, err
+}
+
+func decodeConfig(path string, data []byte) (*Config, string, error) {
 	cfg := Default()
-
 	ext := strings.ToLower(filepath.Ext(path))
-	switch ext {
-	case ".yaml", ".yml":
-		if err := yaml.Unmarshal(data, cfg); err != nil {
-			return nil, fmt.Errorf("parsing YAML config: %w", err)
+	if ext != ".json" {
+		err := yaml.Unmarshal(data, cfg)
+		if err == nil {
+			return cfg, "yaml", nil
 		}
-	case ".json":
-		if err := json.Unmarshal(data, cfg); err != nil {
-			return nil, fmt.Errorf("parsing JSON config: %w", err)
+		if ext == ".yaml" || ext == ".yml" {
+			return nil, "", fmt.Errorf("parsing YAML config: %w", safeYAMLError(err))
 		}
-	default:
-		// Try YAML first, then JSON
-		if err := yaml.Unmarshal(data, cfg); err != nil {
-			if err := json.Unmarshal(data, cfg); err != nil {
-				return nil, fmt.Errorf("parsing config (tried YAML and JSON): %w", err)
-			}
-		}
+		cfg = Default()
 	}
-
-	return cfg, nil
+	if err := json.Unmarshal(data, cfg); err != nil {
+		if ext != ".json" {
+			return nil, "", fmt.Errorf("parsing config (tried YAML and JSON): %w", err)
+		}
+		return nil, "", fmt.Errorf("parsing JSON config: %w", err)
+	}
+	return cfg, "json", nil
 }
 
 // setEnvString sets *dst from the named environment variable, leaving it
@@ -1853,7 +1856,7 @@ func (c *Config) LoadFromEnv() {
 func validateAbsoluteURL(fieldName, value string) error {
 	u, err := url.Parse(value)
 	if err != nil || u.Scheme == "" || u.Host == "" {
-		return fmt.Errorf("invalid %s %q: must be an absolute URL", fieldName, value)
+		return fmt.Errorf("invalid %s: must be an absolute URL", fieldName)
 	}
 	return nil
 }
@@ -2070,8 +2073,8 @@ func (g *GradleBuildCacheConfig) Validate() error {
 	}
 
 	if g.MaxAge != "" && g.MaxAge != "0" {
-		if _, err := parseDayDuration(g.MaxAge); err != nil {
-			return fmt.Errorf("invalid gradle.build_cache.max_age %q: %w", g.MaxAge, err)
+		if _, err := parseRetentionDuration("gradle.build_cache.max_age", g.MaxAge); err != nil {
+			return err
 		}
 	}
 

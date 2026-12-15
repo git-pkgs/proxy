@@ -33,6 +33,9 @@ const minCooldownRewriteTTL = time.Minute
 // whose availability is unknown.
 func (p *Proxy) cooldownRewriteTTL() time.Duration {
 	ttl := p.ShortestCooldown
+	if live, ok := p.Cooldown.(interface{ Shortest() time.Duration }); ok {
+		ttl = live.Shortest()
+	}
 	switch {
 	case ttl <= 0 || ttl > maxCooldownRewriteTTL:
 		return maxCooldownRewriteTTL

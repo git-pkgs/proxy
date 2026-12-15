@@ -255,9 +255,11 @@ type Proxy struct {
 	// NPMFullMetadata requests full npm packuments from upstream even when
 	// cooldown is disabled, so served metadata carries publish times.
 	NPMFullMetadata bool
-	DirectServe     bool
-	DirectServeTTL  time.Duration
-	HTTPClient      *http.Client
+	// ProbeArtifactHeaders enables upstream HEAD when the fetcher has no body size limit.
+	ProbeArtifactHeaders bool
+	DirectServe          bool
+	DirectServeTTL       time.Duration
+	HTTPClient           *http.Client
 
 	// RateLimits is the gate under the upstream clients. Artifact fetches
 	// check it before calling Fetcher, so held hosts never reach its breaker.
@@ -308,7 +310,8 @@ type Proxy struct {
 	// metaDetachSlots caps the metadata fetches that keep running after
 	// their caller went away (see coalesceMetadata). Guarded by metaMu
 	// while it is created.
-	metaDetachSlots chan struct{}
+	metaDetachSlots        chan struct{}
+	retainMetadataDeadline bool
 
 	// refreshing holds the metadata refreshes running in the background
 	// (see refreshInBackground), guarded by metaMu, and refreshes counts
@@ -1631,6 +1634,18 @@ func (p *Proxy) serveArtifactError(w http.ResponseWriter, err error, clientMsg s
 // errStale304 is returned when upstream sends 304 but the cached file is missing.
 var errStale304 = fmt.Errorf("upstream returned 304 but cached file is missing")
 
+// ForSourceResolution isolates candidate credentials from in-flight requests
+// and keeps the resolver deadline on cache misses.
+func (p *Proxy) ForSourceResolution(client *http.Client) *Proxy {
+	resolver := NewProxy(p.DB, p.Storage, nil, nil, p.Logger)
+	resolver.HTTPClient = client
+	resolver.CacheMetadata = p.CacheMetadata
+	resolver.MetadataTTL = p.MetadataTTL
+	resolver.MetadataMaxSize = p.MetadataMaxSize
+	resolver.retainMetadataDeadline = true
+	return resolver
+}
+
 // FetchOrCacheMetadata fetches metadata from upstream with caching.
 // On success it returns the raw response bytes and content type.
 // If upstream fails and a cached copy exists, the cached version is returned.
@@ -2001,7 +2016,7 @@ func (p *Proxy) coalesceMetadata(ctx context.Context, key string, fetch func(con
 		close(f.done)
 	}()
 	fetchCtx := ctx
-	if p.acquireMetadataDetachSlot() {
+	if !p.retainMetadataDeadline && p.acquireMetadataDetachSlot() {
 		defer p.releaseMetadataDetachSlot()
 		fetchCtx = context.WithoutCancel(ctx)
 	}

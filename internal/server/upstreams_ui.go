@@ -72,7 +72,7 @@ func (s *Server) handleUpstreams(w http.ResponseWriter, r *http.Request) {
 		s.logger.Error("failed to gather runtime metrics", "error", err)
 	}
 	ecosystemCaches(data.Ecosystems, stats, snap)
-	ecosystemPolicies(data.Ecosystems, s.cooldown, &s.cfg.Mirror, retention.Default, s.retentionRules())
+	ecosystemPolicies(data.Ecosystems, s.cooldown.current(), &s.cfg.Mirror, retention.Default, s.retentionRules())
 	if err := s.templates.Render(w, "upstreams", data); err != nil {
 		s.logger.Error("failed to render upstreams", "error", err)
 	}

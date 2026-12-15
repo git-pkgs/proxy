@@ -96,7 +96,7 @@ storage:
 
   # Local filesystem path (used when url is empty)
   # Deprecated: Use url with file:// scheme instead
-  path: "./cache/artifacts"
+  # path: "./cache/artifacts"
 
   # Maximum cache size (e.g., "10GB", "500MB")
   # When exceeded, least recently used artifacts are evicted
