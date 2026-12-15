@@ -55,11 +55,12 @@ proxy reload
 applying changes. The server reads its own file with its original environment
 and flags. Both commands reject unknown keys.
 
-`proxy reload` waits for the server to apply `denylist.packages`,
-`cooldown.exempt` and changes to [upstream credentials](#authentication).
-Other changes, such as a new listen address, stay under
-`Restart required` until you restart. If the server rejects the configuration,
-the current settings stay in effect and the command exits with a nonzero status.
+`proxy reload` applies the denylist, cooldown rules and changes to
+[upstream credentials](#authentication). You can change durations and package
+overrides in the default policy and in existing profiles. Adding or removing
+a profile requires a restart. Until then, a profile removed from the file
+keeps its previous rules. If the server rejects the configuration, the current
+settings stay in effect and the command exits with a nonzero status.
 
 ## Server Settings
 
@@ -1751,7 +1752,7 @@ An empty list disables the policy.
 To apply a changed list without a restart, send `serve` a `SIGHUP`
 (`kill -HUP <pid>`, or `docker kill --signal=HUP <container>`). The proxy loads
 its configuration again, from the file, environment variables and flags as at
-startup, validates it and applies the new denylist, [`cooldown.exempt`](#cooldown)
+startup, validates it and applies the new denylist, [cooldown rules](#cooldown)
 and [upstream credentials](#authentication). If the configuration is invalid, or a Swift
 source repository can't be resolved, the reload is rejected with an error in the
 log and the current denylist and exemptions stay in place. A download already being sent is

@@ -329,16 +329,14 @@ func (s *Server) serve(listener net.Listener) error {
 	configureMirrorResolvers(proxy, s.cfg.Upstream)
 	proxy.HTTPClient = metadataClient
 	proxy.RateLimits = s.rateLimits
-	cooldownPolicy, err := s.cfg.Cooldown.Policy()
+	view, err := buildCooldown(s.cfg.Cooldown)
 	if err != nil {
-		return fmt.Errorf("configuring cooldown policy: %w", err)
+		return fmt.Errorf("configuring cooldown: %w", err)
 	}
-	proxy.Cooldown = cooldownPolicy
-	proxy.ShortestCooldown = s.cfg.Cooldown.Shortest()
-	proxy.LongestCooldown = s.cfg.Cooldown.Longest
-	if s.cooldown, err = newCooldownView(s.cfg.Cooldown, cooldownPolicy); err != nil {
-		return err
-	}
+	s.cooldown = view
+	policy := liveCooldown{root: view}
+	proxy.Cooldown = policy
+	proxy.LongestCooldown = policy.Longest
 	scanGroup, err := configureScanning(proxy, s.cfg.Scanning, s.cfg.BaseURL, s.logger)
 	if err != nil {
 		return fmt.Errorf("configuring scanners: %w", err)
@@ -892,7 +890,7 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 			TotalVersions:   stats.TotalVersions,
 		},
 		EnrichmentStats: enrichmentStatsView(enrichStats),
-		Cooldown:        s.cooldown.summary(),
+		Cooldown:        s.cooldown.current().summary(),
 		GitCache:        s.gitCacheStats(),
 	}
 
@@ -1240,13 +1238,14 @@ func (s *Server) showPackage(w http.ResponseWriter, r *http.Request, ecosystem, 
 		vulns = []database.Vulnerability{}
 	}
 
+	view := s.cooldown.current()
 	data := PackageShowData{
 		Layout:          s.layoutFor(r),
 		Package:         pkg,
-		Versions:        s.cooldown.packageVersions(pkg, versions, fetched, time.Now()),
+		Versions:        view.packageVersions(pkg, versions, fetched, time.Now()),
 		Vulnerabilities: vulns,
 		LicenseCategory: categorizeLicense(pkg.License),
-		Cooldown:        s.cooldown.forPackage(pkg.Ecosystem, pkg.Name),
+		Cooldown:        view.forPackage(pkg.Ecosystem, pkg.Name),
 	}
 	data.UsedBy = s.packageUsedBy(pkg, versions)
 	if pkg.Ecosystem == "oci" {

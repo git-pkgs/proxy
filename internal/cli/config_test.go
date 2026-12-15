@@ -183,3 +183,11 @@ func TestConfigDiagnosticCredentials(t *testing.T) {
 		t.Fatal(r.output())
 	}
 }
+
+func TestGroupedConfigNamedLikeCommand(t *testing.T) {
+	path := configFile(t, "config", `{"listen":":9001","listen":":9002"}`)
+	cmd := helperCommand(filepath.Dir(path), nil, []string{"-tc", "config"})
+	if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "configuration is valid") {
+		t.Fatalf("%v: %s", err, out)
+	}
+}

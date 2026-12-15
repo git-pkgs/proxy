@@ -258,3 +258,43 @@ func TestNPMCooldownProfilesShareFullPackument(t *testing.T) {
 		})
 	}
 }
+
+type npmReloadPolicy struct {
+	CooldownPolicy
+	generation atomic.Uint64
+}
+
+func (p *npmReloadPolicy) Enabled() bool      { return p.Generation() != 0 }
+func (p *npmReloadPolicy) Generation() uint64 { return p.generation.Load() }
+
+func TestNPMReloadDuringAbbreviatedFetch(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
+			var fail atomic.Bool
+			var count atomic.Int64
+			up := abbreviatedThenFullRegistry(t, &fail, &count)
+			policy := &npmReloadPolicy{CooldownPolicy: profilePolicy(t, "7d")}
+			registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				policy.generation.Store(1)
+				up.Config.Handler.ServeHTTP(w, r)
+			}))
+			defer registry.Close()
+			proxy, _, _, _ := setupTestProxy(t)
+			proxy.Cooldown = policy
+			proxy.CacheMetadata = stream
+			proxy.MetadataTTL = time.Hour
+			proxy.SetMetadataRewriteCacheSize(1 << 20)
+			proxy.HTTPClient = registry.Client()
+			h := NewNPMHandler(proxy, "http://proxy.test", registry.URL)
+			for range 2 {
+				w := serveNPM(t, h, http.MethodGet, "/demo", nil, nil)
+				if w.Code != http.StatusOK || strings.Contains(w.Body.String(), `"2.0.0"`) || !strings.Contains(w.Body.String(), `"1.0.0"`) {
+					t.Fatalf("%d: %s", w.Code, w.Body.String())
+				}
+			}
+			if count.Load() == 0 {
+				t.Fatal("never fetched full metadata")
+			}
+		})
+	}
+}

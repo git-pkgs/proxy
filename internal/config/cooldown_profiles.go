@@ -96,3 +96,21 @@ func (c *CooldownConfig) overrideErrors() []error {
 	}
 	return errs
 }
+
+// Reload keeps routes mounted at startup, including profiles omitted by next.
+func (c CooldownConfig) Reload(next CooldownConfig) CooldownConfig {
+	profiles := maps.Clone(c.Profiles)
+	for name := range profiles {
+		if cfg, ok := next.Profiles[name]; ok {
+			profiles[name] = cfg
+		}
+	}
+	next.Profiles = profiles
+	return next
+}
+
+func (c CooldownConfig) SamePolicy(other CooldownConfig) bool {
+	return c.Default == other.Default && maps.Equal(c.Ecosystems, other.Ecosystems) &&
+		maps.Equal(c.Packages, other.Packages) && maps.Equal(c.PackagePatterns, other.PackagePatterns) &&
+		maps.EqualFunc(c.Profiles, other.Profiles, CooldownConfig.SamePolicy)
+}
