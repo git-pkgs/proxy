@@ -48,6 +48,10 @@ func (f *barrierFetcher) Head(_ context.Context, _ string) (int64, string, error
 	return 0, "", nil
 }
 
+func (f *barrierFetcher) HeadWithHeaders(ctx context.Context, url string, _ http.Header) (int64, string, error) {
+	return f.Head(ctx, url)
+}
+
 // gatedStorage holds the first Open until ready reports true, to order it
 // after the other request's store or delete.
 type gatedStorage struct {

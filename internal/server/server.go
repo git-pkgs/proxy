@@ -353,9 +353,7 @@ func (s *Server) serve(listener net.Listener) error {
 	configureMetadata(proxy, s.cfg)
 	s.waitDetached = proxy.WaitForDetached
 	configureEcosystems(proxy, s.cfg, s.hexSigning)
-	proxy.DirectServe = s.cfg.Storage.DirectServe
-	proxy.DirectServeTTL = s.cfg.ParseDirectServeTTL()
-	proxy.StreamArtifacts = !s.cfg.Storage.CacheArtifacts
+	configureArtifacts(proxy, s.cfg)
 	if err := s.configureDenylist(proxy); err != nil {
 		return err
 	}
@@ -645,6 +643,14 @@ func configureEcosystems(proxy *handler.Proxy, cfg *config.Config, hexSigning *h
 	proxy.HostedNPMScopes = cfg.Hosted.NPMScopes
 	proxy.HostedComposerVendors = cfg.Hosted.ComposerVendors
 	proxy.NPMFullMetadata = cfg.Upstream.NPMFullMetadata
+}
+
+// configureArtifacts applies the artifact serving settings to proxy.
+func configureArtifacts(proxy *handler.Proxy, cfg *config.Config) {
+	proxy.ProbeArtifactHeaders = cfg.ParseArtifactMaxSize() == 0
+	proxy.DirectServe = cfg.Storage.DirectServe
+	proxy.DirectServeTTL = cfg.ParseDirectServeTTL()
+	proxy.StreamArtifacts = !cfg.Storage.CacheArtifacts
 }
 
 func configureScanning(proxy *handler.Proxy, cfg config.ScanningConfig, baseURL string, logger *slog.Logger) (*scanner.Group, error) {

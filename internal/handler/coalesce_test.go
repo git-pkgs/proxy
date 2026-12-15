@@ -55,6 +55,10 @@ func (f *countingFetcher) Head(context.Context, string) (int64, string, error) {
 	return 0, "", nil
 }
 
+func (f *countingFetcher) HeadWithHeaders(ctx context.Context, url string, _ http.Header) (int64, string, error) {
+	return f.Head(ctx, url)
+}
+
 // TestStreamAcquireFromURL_ConcurrentMissesCoalesce asserts that N
 // simultaneous misses for one artifact produce a single upstream fetch. That is
 // the CI shape: parallel jobs installing overlapping dependencies cold.

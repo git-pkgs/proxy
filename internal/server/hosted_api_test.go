@@ -53,6 +53,10 @@ func (f countingFetcher) Head(context.Context, string) (int64, string, error) {
 	return 0, "", fetch.ErrNotFound
 }
 
+func (f countingFetcher) HeadWithHeaders(ctx context.Context, url string, _ http.Header) (int64, string, error) {
+	return f.Head(ctx, url)
+}
+
 func newHostedTestServer(t *testing.T) hostedTestServer {
 	t.Helper()
 	dir := t.TempDir()
