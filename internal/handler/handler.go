@@ -2227,30 +2227,17 @@ func (p *Proxy) refreshMetadataBlob(ecosystem, cacheKey string, meta *upstreamMe
 	if entry == nil || p.DB == nil || !entry.ContentDigest.Valid {
 		return "", nil
 	}
-	refreshed, err := p.DB.RefreshMetadataCache(ecosystem, cacheKey, entry.ContentDigest.String, time.Now())
+	confirmed, err := p.DB.ConfirmMetadataCache(ecosystem, cacheKey, entry.ContentDigest.String, meta.url, time.Now())
 	if err != nil {
 		// The bytes were checked against the row and upstream confirmed
 		// them; only fetched_at stays behind, so they are still served.
 		p.Logger.Warn("failed to refresh cached metadata", "ecosystem", ecosystem, "key", cacheKey, "error", err)
 		return entry.ContentDigest.String, nil
 	}
-	if !refreshed {
+	if confirmed == nil {
 		return "", errStale304
 	}
-	p.recordMetadataUpstreamURL(ecosystem, cacheKey, entry, meta.url)
-	p.recordMetadataRead(entry)
 	return entry.ContentDigest.String, nil
-}
-
-// recordMetadataUpstreamURL records upstreamURL on the cache row entry, a
-// row upstream confirmed with 304, when the row has none yet.
-func (p *Proxy) recordMetadataUpstreamURL(ecosystem, cacheKey string, entry *database.MetadataCacheEntry, upstreamURL string) {
-	if entry.UpstreamURL.Valid || upstreamURL == "" {
-		return
-	}
-	if err := p.DB.SetMetadataUpstreamURL(ecosystem, cacheKey, upstreamURL); err != nil {
-		p.Logger.Warn("failed to record metadata upstream URL", "ecosystem", ecosystem, "key", cacheKey, "error", err)
-	}
 }
 
 // cacheMetadataBlob stores metadata bytes in storage and updates the

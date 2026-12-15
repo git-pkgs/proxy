@@ -133,6 +133,18 @@ func (h *PyPIHandler) storeSimpleRoot(req *http.Request, key string, resp *http.
 	resp.Body = h.cacheSimpleRoot(req.Context(), key, req.URL.String(), &headers, resp.Body, limit, release)
 }
 
+// confirmSimpleRoot records that upstream confirmed the stored root page
+// entry describes with 304, and reports whether the row still describes it.
+// Confirming the row also marks it served.
+func (h *PyPIHandler) confirmSimpleRoot(key string, entry *database.MetadataCacheEntry) bool {
+	row, err := h.proxy.DB.ConfirmMetadataCache("pypi", key, entry.ContentDigest.String, "", time.Now())
+	if err != nil || row == nil {
+		return false
+	}
+	metrics.RecordMetadataCacheHit("pypi", int(entry.Size.Int64))
+	return true
+}
+
 // Read validators from the stored headers so existing root entries can be revalidated.
 func (h *PyPIHandler) revalidateSimpleRoot(req *http.Request, key string, entry *database.MetadataCacheEntry, cached *http.Response, failedElsewhere bool) (*http.Response, bool, error) {
 	p := h.proxy
@@ -158,14 +170,14 @@ func (h *PyPIHandler) revalidateSimpleRoot(req *http.Request, key string, entry 
 	if (confirmed || stale && allowsStaleSimpleRoot(cached.Header)) && ctx.Err() == nil && p.storedCopyConfirmed(ctx, entry, true) {
 		if stale {
 			cached.Header.Add("Warning", staleWarning)
+			p.recordStreamedMetadataHit("pypi", entry)
 		} else {
-			confirmed, err = p.DB.RefreshMetadataCache("pypi", key, entry.ContentDigest.String, time.Now())
+			confirmed = h.confirmSimpleRoot(key, entry)
 		}
-		if stale || (confirmed && err == nil) {
+		if stale || confirmed {
 			if resp != nil {
 				_ = resp.Body.Close()
 			}
-			p.recordStreamedMetadataHit("pypi", entry)
 			return cached, stale, nil
 		}
 	}

@@ -1406,11 +1406,7 @@ func (db *DB) GetMetadataCacheStats() ([]MetadataCacheStats, error) {
 
 func (db *DB) GetMetadataCache(ecosystem, name string) (*MetadataCacheEntry, error) {
 	var entry MetadataCacheEntry
-	query := db.Rebind(`
-		SELECT id, ecosystem, name, storage_path, etag, link, content_type, content_encoding,
-		       content_digest, upstream_url, size, last_modified, fetched_at, last_accessed_at, created_at, updated_at
-		FROM metadata_cache WHERE ecosystem = ? AND name = ?
-	`)
+	query := db.Rebind(`SELECT ` + metadataCacheColumns + ` FROM metadata_cache WHERE ecosystem = ? AND name = ?`)
 	err := db.Get(&entry, query, ecosystem, name)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -1441,28 +1437,42 @@ func (db *DB) RecentMetadataDocuments(ecosystem string, cutoff time.Time) ([]Met
 	return docs, err
 }
 
-// RefreshMetadataCache sets fetched_at on the metadata cache row for ecosystem
-// and name, provided the row still records digest, and reports whether it did.
-// It is for an upstream 304, which leaves the stored document as it is.
-func (db *DB) RefreshMetadataCache(ecosystem, name, digest string, fetchedAt time.Time) (bool, error) {
-	// fetched_at is stored in UTC, as in UpsertMetadataCache.
-	res, err := db.Exec(db.Rebind(`
-		UPDATE metadata_cache SET fetched_at = ?, updated_at = ?
-		WHERE ecosystem = ? AND name = ? AND content_digest = ?
-	`), fetchedAt.UTC(), time.Now(), ecosystem, name, digest)
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	return n > 0, err
-}
+// metadataCacheColumns are the columns of a metadata cache row, in the
+// order MetadataCacheEntry scans them.
+const metadataCacheColumns = `id, ecosystem, name, storage_path, etag, link, content_type, content_encoding,
+		       content_digest, upstream_url, size, last_modified, fetched_at, last_accessed_at, created_at, updated_at`
 
-// SetMetadataUpstreamURL records the upstream URL of the metadata cache row
-// for ecosystem and name, for rows cached before URLs were recorded.
-func (db *DB) SetMetadataUpstreamURL(ecosystem, name, upstreamURL string) error {
-	_, err := db.Exec(db.Rebind(`UPDATE metadata_cache SET upstream_url = ? WHERE ecosystem = ? AND name = ?`),
-		upstreamURL, ecosystem, name)
-	return err
+// ConfirmMetadataCache records that upstream confirmed the cached document
+// for ecosystem and name as current, as an upstream 304 does, provided the
+// row still records digest. It moves fetched_at on to fetchedAt, records
+// upstreamURL when the row has no URL yet, and marks the document served
+// now, all in one statement, and returns the row as it then is. It returns
+// nil when the row no longer records digest: a concurrent fetch has replaced
+// the document, and the caller's copy is stale. The stored bytes are left
+// as they are.
+func (db *DB) ConfirmMetadataCache(ecosystem, name, digest, upstreamURL string, fetchedAt time.Time) (*MetadataCacheEntry, error) {
+	now := time.Now()
+	var entry MetadataCacheEntry
+	// fetched_at and last_accessed_at are stored in UTC, as in
+	// UpsertMetadataCache and RecordMetadataHit; the access time only moves
+	// forward, as a hit's does. The statement writes, so it runs on the
+	// writer rather than the reader pool Get uses.
+	err := db.DB.Get(&entry, db.Rebind(`
+		UPDATE metadata_cache
+		SET fetched_at = ?, updated_at = ?,
+		    upstream_url = COALESCE(upstream_url, ?),
+		    last_accessed_at = CASE WHEN last_accessed_at IS NULL OR last_accessed_at < ? THEN ? ELSE last_accessed_at END
+		WHERE ecosystem = ? AND name = ? AND content_digest = ?
+		RETURNING `+metadataCacheColumns),
+		fetchedAt.UTC(), now, sql.NullString{String: upstreamURL, Valid: upstreamURL != ""},
+		now.UTC(), now.UTC(), ecosystem, name, digest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &entry, nil
 }
 
 // MoveMetadataCache points the metadata cache row for ecosystem and name at
