@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -15,7 +16,7 @@ import (
 )
 
 const (
-	maxTimedPublishEntries = 128
+	maxTimedPublishEntries = 512
 	maxTimedPublishBytes   = 16 << 20
 	minPublishTimesBytes   = 128
 	publishTimeEntryBytes  = 128
@@ -60,11 +61,16 @@ func (c *timedPublishCache) get(key timedPublishKey) (publishTimes, bool) {
 	return nil, false
 }
 
-func (c *timedPublishCache) put(key timedPublishKey, parsed publishTimes) {
+func (c *timedPublishCache) put(key timedPublishKey, parsed publishTimes) publishTimes {
 	entryBytes := estimatePublishTimesBytes(parsed)
 	if entryBytes > maxTimedPublishBytes {
-		return
+		return parsed
 	}
+	// Copy into a map sized to the unique keys so parsers that hint make(map, len(input))
+	// do not retain oversized hash buckets on duplicate-heavy documents.
+	compact := make(publishTimes, len(parsed))
+	maps.Copy(compact, parsed)
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.entries == nil {
@@ -74,14 +80,14 @@ func (c *timedPublishCache) put(key timedPublishKey, parsed publishTimes) {
 	if elem, ok := c.entries[key]; ok {
 		old := elem.Value.(*timedPublishEntry)
 		c.bytes -= old.bytes
-		old.published = parsed
+		old.published = compact
 		old.bytes = entryBytes
 		c.bytes += entryBytes
 		c.order.MoveToFront(elem)
 	} else {
 		elem := c.order.PushFront(&timedPublishEntry{
 			key:       key,
-			published: parsed,
+			published: compact,
 			bytes:     entryBytes,
 		})
 		c.entries[key] = elem
@@ -96,6 +102,7 @@ func (c *timedPublishCache) put(key timedPublishKey, parsed publishTimes) {
 		delete(c.entries, evicted.key)
 		c.bytes -= evicted.bytes
 	}
+	return compact
 }
 
 // publishTimes maps each version a times document lists to its publish
@@ -186,7 +193,6 @@ func (p *Proxy) fetchTimedMetadata(ctx context.Context, t timedMetadata, listed 
 func (p *Proxy) fetchTimedMetadataFor(ctx context.Context, t timedMetadata, listed func(metadataResult) ([]string, error), refetch bool) (timedDocuments, error) {
 	var res timedDocuments
 	var published publishTimes
-	var havePublished bool
 	cache := &p.sharedProxy().timedPublish
 	validate := func(body []byte) error {
 		key := timedPublishKey{
@@ -196,16 +202,13 @@ func (p *Proxy) fetchTimedMetadataFor(ctx context.Context, t timedMetadata, list
 		}
 		if cached, ok := cache.get(key); ok {
 			published = cached
-			havePublished = true
 			return nil
 		}
 		parsed, err := t.parseTimes(body)
 		if err != nil {
 			return err
 		}
-		cache.put(key, parsed)
-		published = parsed
-		havePublished = true
+		published = cache.put(key, parsed)
 		return nil
 	}
 
@@ -223,12 +226,6 @@ func (p *Proxy) fetchTimedMetadataFor(ctx context.Context, t timedMetadata, list
 
 	if res.doc.err != nil || res.times.err != nil {
 		return res, nil
-	}
-	if !havePublished {
-		if err := validate(res.times.body); err != nil {
-			res.times.err = err
-			return res, nil
-		}
 	}
 	versions, err := listed(res.doc)
 	if err != nil {
