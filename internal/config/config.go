@@ -2070,8 +2070,8 @@ func (g *GradleBuildCacheConfig) Validate() error {
 	}
 
 	if g.MaxAge != "" && g.MaxAge != "0" {
-		if _, err := parseDayDuration(g.MaxAge); err != nil {
-			return fmt.Errorf("invalid gradle.build_cache.max_age %q: %w", g.MaxAge, err)
+		if _, err := parseRetentionDuration("gradle.build_cache.max_age", g.MaxAge); err != nil {
+			return err
 		}
 	}
 

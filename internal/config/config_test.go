@@ -252,6 +252,21 @@ func TestValidate(t *testing.T) {
 			wantErr: false,
 		},
 		{
+			name:    "zero gradle max age stays disabled",
+			modify:  func(c *Config) { c.Gradle.BuildCache.MaxAge = "0" },
+			wantErr: false,
+		},
+		{
+			name:    "negative gradle max age days",
+			modify:  func(c *Config) { c.Gradle.BuildCache.MaxAge = "-3d" },
+			wantErr: true,
+		},
+		{
+			name:    "negative gradle max age hours",
+			modify:  func(c *Config) { c.Gradle.BuildCache.MaxAge = "-72h" },
+			wantErr: true,
+		},
+		{
 			name:    "invalid gradle max size",
 			modify:  func(c *Config) { c.Gradle.BuildCache.MaxSize = testInvalid },
 			wantErr: true,
