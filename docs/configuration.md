@@ -31,6 +31,35 @@ scanner headers and the database connection string, and strips URL user informat
 queries and fragments. Check paths and internal hostnames before sharing a dump.
 Without `-c` or `--config`, both commands use defaults plus environment variables and flags.
 
+## Comparing and reloading configuration
+
+On Unix, start the proxy with a control socket in a private directory owned by
+the account running the proxy. The socket is disabled by default. Anyone who
+can connect to it can request a reload.
+
+```bash
+mkdir -m 700 "$HOME/.proxy-run"
+proxy serve -c config.yaml --control-socket "$HOME/.proxy-run/control.sock"
+```
+
+After editing `config.yaml`, run these commands in another terminal under the
+same account. You can also pass `--control-socket` to each command.
+
+```bash
+export PROXY_CONTROL_SOCKET="$HOME/.proxy-run/control.sock"
+proxy config diff
+proxy reload
+```
+
+`proxy config diff` compares the file on disk with the running settings without
+applying changes. The server reads its own file with its original environment
+and flags. Both commands reject unknown keys.
+
+`proxy reload` waits for the server to apply `denylist.packages` and
+`cooldown.exempt`. Other changes, such as a new listen address, stay under
+`Restart required` until you restart. If the server rejects the configuration,
+both lists stay in effect and the command exits with a nonzero status.
+
 ## Server Settings
 
 | Config | Environment | Flag | Default | Description |

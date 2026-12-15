@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
 	"strings"
@@ -80,6 +81,7 @@ type serveOptions struct {
 	configPath, listen, baseURL, storageURL, storagePath string
 	databaseDriver, databasePath, databaseURL            string
 	logLevel, logFormat, accessLogPath                   string
+	controlSocket                                        string
 	version, test, dump, quiet                           bool
 }
 
@@ -100,11 +102,11 @@ func newServeCmd(build Build) *cobra.Command {
 			if opts.quiet {
 				return fmt.Errorf("--quiet requires --test or --dump")
 			}
-			runServe(opts, build)
-			return nil
+			return runServe(opts, build)
 		},
 	}
 	opts.addFlags(cmd)
+	controlFlag(cmd, &opts.controlSocket)
 	fs := cmd.Flags()
 	fs.BoolVarP(&opts.test, "test", "t", false, "Check configuration and exit")
 	fs.BoolVarP(&opts.dump, "dump", "T", false, "Check and print redacted configuration and exit")
@@ -128,21 +130,29 @@ func (opts *serveOptions) addFlags(cmd *cobra.Command) {
 	fs.StringVar(&opts.accessLogPath, "access-log", "", "Path to the JSONL access log")
 }
 
-func runServe(opts *serveOptions, build Build) {
+func runServe(opts *serveOptions, build Build) error {
 	if opts.version {
 		fmt.Printf("proxy %s (%s)\n", build.Version, build.Commit)
-		os.Exit(0)
+		return nil
 	}
 
-	cfg, err := loadServeConfig(opts)
+	cfg, err := loadServeConfig(opts, false)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "%v\n", err)
-		os.Exit(1)
+		return err
 	}
 
 	// Setup logger
 	logger := setupLogger(cfg.Log.Level, cfg.Log.Format)
 	memlimit.Apply(logger)
+
+	var listener net.Listener
+	if opts.controlSocket != "" {
+		listener, err = listenControl(opts.controlSocket)
+		if err != nil {
+			return fmt.Errorf("control socket: %w", err)
+		}
+		defer func() { _ = listener.Close() }()
+	}
 
 	// Create and start server
 	srv, err := server.New(cfg, logger, server.BuildInfo{
@@ -150,59 +160,56 @@ func runServe(opts *serveOptions, build Build) {
 		Commit:  build.Commit,
 	})
 	if err != nil {
-		logger.Error("failed to create server", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("failed to create server: %w", err)
 	}
 
-	// Reload the denylist on SIGHUP.
+	control := &configControl{opts: opts, active: *cfg, srv: srv, logger: logger}
+	if listener != nil {
+		go control.serve(listener)
+	}
+	hupCh := make(chan os.Signal, 1)
+	signal.Notify(hupCh, syscall.SIGHUP)
+	defer signal.Stop(hupCh)
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 	go func() {
-		hupCh := make(chan os.Signal, 1)
-		signal.Notify(hupCh, syscall.SIGHUP)
-		for range hupCh {
-			reloadDenylist(opts, srv, logger)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-hupCh:
+				logger.Info("received SIGHUP, reloading denylist", "config", opts.configPath)
+				control.run("sighup")
+			}
 		}
 	}()
-
-	// Handle shutdown signals
-	ctx, cancel := context.WithCancel(context.Background())
-
-	go func() {
-		sigCh := make(chan os.Signal, 1)
-		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-		<-sigCh
-		logger.Info("received shutdown signal")
-		cancel()
-	}()
-
-	// Start server in goroutine
 	errCh := make(chan error, 1)
-	go func() {
-		errCh <- srv.Start()
-	}()
-
-	// Wait for shutdown or error
+	go func() { errCh <- srv.Start() }()
 	select {
 	case <-ctx.Done():
-		cancel()
+		logger.Info("received shutdown signal")
+		if listener != nil {
+			_ = listener.Close()
+		}
 		if err := srv.Shutdown(context.Background()); err != nil {
 			logger.Error("shutdown error", "error", err)
 		}
 	case err := <-errCh:
-		cancel()
 		if err != nil {
-			logger.Error("server error", "error", err)
-			os.Exit(1)
+			return fmt.Errorf("server error: %w", err)
 		}
 	}
+	return nil
 }
 
 // loadServeConfig loads serve's configuration: the file, then environment
 // variables, then command line flags, which take priority. The result has
 // passed Validate.
-func loadServeConfig(opts *serveOptions) (*config.Config, error) {
+func loadServeConfig(opts *serveOptions, strict bool) (*config.Config, error) {
 	var cfg *config.Config
 	var err error
-	if (opts.test || opts.dump) && opts.configPath != "" {
+	if strict && opts.configPath != "" {
 		cfg, err = config.LoadStrict(opts.configPath)
 	} else {
 		cfg, err = loadConfig(opts.configPath)
@@ -250,24 +257,6 @@ func loadServeConfig(opts *serveOptions) (*config.Config, error) {
 		return nil, fmt.Errorf("invalid configuration: %w", err)
 	}
 	return cfg, nil
-}
-
-// reloadDenylist loads serve's configuration again, validated as at startup,
-// and applies its denylist and cooldown exemptions to srv. Anything else that
-// changed takes a restart. A configuration that fails to load or validate is
-// rejected and the current lists kept.
-func reloadDenylist(opts *serveOptions, srv *server.Server, logger *slog.Logger) {
-	logger.Info("received SIGHUP, reloading denylist", "config", opts.configPath)
-	cfg, err := loadServeConfig(opts)
-	if err == nil {
-		err = srv.ReloadDenylist(cfg)
-	}
-	if err != nil {
-		logger.Error("denylist reload rejected, keeping the current denylist", "error", err)
-		return
-	}
-	logger.Info("reloaded denylist", "entries", len(cfg.Denylist.Packages),
-		"cooldown_exempt", len(cfg.Cooldown.Exempt))
 }
 
 type statsOptions struct {

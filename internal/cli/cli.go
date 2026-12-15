@@ -60,6 +60,7 @@ func Root(build Build) *cobra.Command {
 	})
 	root.AddCommand(
 		newConfigCmd(),
+		newControlCmd("reload", "Reload the denylist and cooldown exemptions"),
 		newServeCmd(build),
 		newStatsCmd(),
 		newMirrorCmd(),
@@ -82,12 +83,15 @@ func prepareArgs(root *cobra.Command, args []string) []string {
 		if arg == "--" {
 			return append(out, args[i:]...)
 		}
-		if arg == "-c" && cmd.Flags().ShorthandLookup("c") != nil && i+1 < len(args) {
-			out = append(out, arg, args[i+1])
-			i++
+		name := longFlagName(arg)
+		if configShortFlag(cmd, arg, name) {
+			out = append(out, arg)
+			if strings.TrimLeft(arg[1:], "tTq") == "c" && i+1 < len(args) {
+				i++
+				out = append(out, args[i])
+			}
 			continue
 		}
-		name := longFlagName(arg)
 		if name == "" {
 			out = append(out, arg)
 			if descend && !strings.HasPrefix(arg, "-") {
@@ -131,4 +135,13 @@ func longFlagName(arg string) string {
 		return ""
 	}
 	return name
+}
+
+// Legacy long flags like -config take precedence over attached -c values.
+func configShortFlag(cmd *cobra.Command, arg, name string) bool {
+	if !strings.HasPrefix(arg, "-") || strings.HasPrefix(arg, "--") || cmd.Flags().Lookup(name) != nil {
+		return false
+	}
+	group := strings.TrimLeft(arg[1:], "tTq")
+	return strings.HasPrefix(group, "c") && cmd.Flags().ShorthandLookup("c") != nil
 }
