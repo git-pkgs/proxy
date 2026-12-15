@@ -61,6 +61,13 @@ func TestSimpleRootCachesEachRepresentation(t *testing.T) {
 }
 
 func TestSimplePageSuppliesDownloadHashes(t *testing.T) {
+	t.Run("default", func(t *testing.T) { testSimplePageSuppliesDownloadHashes(t, "") })
+	t.Run("named repository", func(t *testing.T) {
+		testSimplePageSuppliesDownloadHashes(t, newRepositoryScope("corp", "pypi"))
+	})
+}
+
+func testSimplePageSuppliesDownloadHashes(t *testing.T, scope repositoryScope) {
 	const name = "my_demo-1.0-py3-none-any.whl"
 	target := "https://files.pythonhosted.org/packages/ab/cd/" + name
 	gets := 0
@@ -72,6 +79,7 @@ func TestSimplePageSuppliesDownloadHashes(t *testing.T) {
 		doc := fmt.Sprintf(`{"files":[{"filename":%q,"url":%q,"hashes":{"sha256":%q},"core-metadata":{"sha256":%q}}]}`, name, target, sha256Hex("wheel"), sha256Hex("metadata"))
 		return pypiHTTPResponse(r, pypiSimpleJSON, doc), nil
 	})
+	h.scope = scope
 	p.CacheMetadata = true
 	p.MetadataTTL = time.Hour
 	routes := h.Routes()

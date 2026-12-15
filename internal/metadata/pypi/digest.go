@@ -85,19 +85,16 @@ func SimpleFileSHA256(body []byte, filename, target, pageURL string) string {
 		if err != nil || file.URL == "" {
 			continue
 		}
-		u.Fragment = ""
 		hashes := file.Hashes
 		if filename != archive {
 			u.Path += MetadataSuffix
-			if u.RawPath != "" {
-				u.RawPath += MetadataSuffix
-			}
 			hashes = file.Core
 			if len(hashes) == 0 {
 				hashes = file.Dist
 			}
 		}
-		if u.String() != target {
+		// target carries a decoded path, so %2B in the page's URL matches +.
+		if u.User != nil || u.RawQuery != "" || u.Scheme+"://"+u.Host+u.Path != target {
 			continue
 		}
 		var digest struct{ SHA256 string }

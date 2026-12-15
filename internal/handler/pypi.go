@@ -367,7 +367,7 @@ var pypiNameSeparators = regexp.MustCompile(`[-_.]+`)
 func (h *PyPIHandler) simpleDigest(r *http.Request, name, filename string) string {
 	normalized := strings.ToLower(pypiNameSeparators.ReplaceAllString(name, "-"))
 	for _, project := range slices.Compact([]string{normalized, name}) {
-		key := pypiSimpleCacheKey(project, pypiSimpleJSON)
+		key := h.scope.key(pypiSimpleCacheKey(project, pypiSimpleJSON))
 		entry, hit := h.proxy.cachedMetadataState(r.Context(), "pypi", key, nil)
 		if hit == nil || entry.UpstreamURL.String != h.upstreamURL+"/simple/"+project+"/" {
 			continue
