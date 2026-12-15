@@ -35,7 +35,7 @@ Without `-c` or `--config`, both commands use defaults plus environment variable
 
 On Unix, start the proxy with a control socket in a private directory owned by
 the account running the proxy. The socket is disabled by default. Anyone who
-can connect to it can request a reload.
+can connect to it can reload the configuration or shut down the server.
 
 ```bash
 mkdir -m 700 "$HOME/.proxy-run"
@@ -47,6 +47,7 @@ same account. You can also pass `--control-socket` to each command.
 
 ```bash
 export PROXY_CONTROL_SOCKET="$HOME/.proxy-run/control.sock"
+proxy status
 proxy config diff
 proxy reload
 ```
@@ -61,6 +62,15 @@ overrides in the default policy and in existing profiles. Adding or removing
 a profile requires a restart. Until then, a profile removed from the file
 keeps its previous rules. If the server rejects the configuration, the current
 settings stay in effect and the command exits with a nonzero status.
+
+`proxy status` reports the running process ID, listen address, uptime and
+entry counts for the denylist and cooldown exemptions. It works even if
+the file on disk contains errors.
+
+After rotating the JSONL access log, run `proxy reopen` to write to the
+original path again. If opening the new file fails, the proxy continues
+writing to the old file. To stop accepting requests and let active downloads
+finish before shutdown, run `proxy quit`.
 
 ## Server Settings
 
