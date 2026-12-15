@@ -12,7 +12,24 @@ Create a YAML or JSON file and pass it with `-config`:
 proxy serve -config config.yaml
 ```
 
-See `config.example.yaml` in the repository root for a complete example.
+Try the commands below with `config.example.yaml` in the repository root.
+Both accept the same configuration flags as `serve` and apply the same environment overrides.
+
+```bash
+proxy config test -c config.example.yaml
+proxy config dump -c config.example.yaml --listen :9000
+```
+
+`proxy config test` (also `proxy config validate` or `proxy -t`) runs startup validation
+and rejects unknown keys. For example, `cooldwon` produces a suggestion to use
+`cooldown`. Use `-q` to print only errors in CI. A failed check exits with a nonzero
+status. The check runs offline without opening the database or creating cache files.
+
+`proxy config dump` (or `proxy -T`) runs the same checks and writes the resulting
+settings as JSON to stdout. Warnings go to stderr. The output masks credentials,
+scanner headers and the database connection string, and strips URL user information,
+queries and fragments. Check paths and internal hostnames before sharing a dump.
+Without `-c` or `--config`, both commands use defaults plus environment variables and flags.
 
 ## Server Settings
 

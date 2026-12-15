@@ -258,7 +258,8 @@ type Config struct {
 	Git GitConfig `json:"git" yaml:"git"`
 
 	// envWarnings collects environment values LoadFromEnv ignored.
-	envWarnings []string
+	envWarnings    []string
+	storagePathSet bool
 }
 
 // CooldownConfig configures version cooldown periods.
@@ -1630,8 +1631,11 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("reading config file: %w", err)
 	}
 
-	cfg := Default()
+	return decodeConfig(path, data)
+}
 
+func decodeConfig(path string, data []byte) (*Config, error) {
+	cfg := Default()
 	ext := strings.ToLower(filepath.Ext(path))
 	switch ext {
 	case ".yaml", ".yml":
