@@ -287,67 +287,75 @@ func makeBenchHexTimes(releases int) []byte {
 	return buf.Bytes()
 }
 
+type timedBenchItem struct {
+	ecosystem string
+	upstream  string
+	body      []byte
+	parse     func([]byte) (publishTimes, error)
+}
+
+func makeTimedBenchItems(pkgCount int, gemDocs, hexDocs [][]byte) []timedBenchItem {
+	items := make([]timedBenchItem, pkgCount)
+	for i := range pkgCount {
+		if i%2 == 0 {
+			items[i] = timedBenchItem{
+				ecosystem: "gem",
+				upstream:  fmt.Sprintf("https://rubygems.org/api/v1/versions/gem-%d.json", i),
+				body:      gemDocs[i%len(gemDocs)],
+				parse:     parseGemVersions,
+			}
+			continue
+		}
+		items[i] = timedBenchItem{
+			ecosystem: "hex",
+			upstream:  fmt.Sprintf("https://hex.pm/api/packages/hex-%d", i),
+			body:      hexDocs[i%len(hexDocs)],
+			parse:     parseHexReleases,
+		}
+	}
+	return items
+}
+
+func benchCachedTimedItems(b *testing.B, items []timedBenchItem) {
+	var cache timedPublishCache
+	for _, it := range items {
+		key := timedPublishKey{ecosystem: it.ecosystem, upstream: it.upstream, digest: sha256.Sum256(it.body)}
+		parsed, err := it.parse(it.body)
+		if err != nil {
+			b.Fatal(err)
+		}
+		cache.put(key, parsed)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := range b.N {
+		it := items[i%len(items)]
+		key := timedPublishKey{ecosystem: it.ecosystem, upstream: it.upstream, digest: sha256.Sum256(it.body)}
+		if _, ok := cache.get(key); !ok {
+			parsed, err := it.parse(it.body)
+			if err != nil {
+				b.Fatal(err)
+			}
+			cache.put(key, parsed)
+		}
+	}
+}
+
 func BenchmarkTimedPublishLookup(b *testing.B) {
 	// Mix of small (20), medium (100), and large (600) version histories across gem and hex.
 	gemDocs := [][]byte{makeBenchGemTimes(20), makeBenchGemTimes(100), makeBenchGemTimes(600)}
 	hexDocs := [][]byte{makeBenchHexTimes(20), makeBenchHexTimes(100), makeBenchHexTimes(600)}
-	type benchItem struct {
-		ecosystem string
-		upstream  string
-		body      []byte
-		parse     func([]byte) (publishTimes, error)
-	}
 
 	for _, pkgCount := range []int{64, 256, 600} {
-		items := make([]benchItem, pkgCount)
-		for i := range pkgCount {
-			if i%2 == 0 {
-				items[i] = benchItem{
-					ecosystem: "gem",
-					upstream:  fmt.Sprintf("https://rubygems.org/api/v1/versions/gem-%d.json", i),
-					body:      gemDocs[i%len(gemDocs)],
-					parse:     parseGemVersions,
-				}
-			} else {
-				items[i] = benchItem{
-					ecosystem: "hex",
-					upstream:  fmt.Sprintf("https://hex.pm/api/packages/hex-%d", i),
-					body:      hexDocs[i%len(hexDocs)],
-					parse:     parseHexReleases,
-				}
-			}
-		}
-
+		items := makeTimedBenchItems(pkgCount, gemDocs, hexDocs)
 		b.Run(fmt.Sprintf("cached/pkgs=%d", pkgCount), func(b *testing.B) {
-			var cache timedPublishCache
-			for _, it := range items {
-				key := timedPublishKey{ecosystem: it.ecosystem, upstream: it.upstream, digest: sha256.Sum256(it.body)}
-				parsed, err := it.parse(it.body)
-				if err != nil {
-					b.Fatal(err)
-				}
-				cache.put(key, parsed)
-			}
-			b.ReportAllocs()
-			b.ResetTimer()
-			for i := range b.N {
-				it := items[i%pkgCount]
-				key := timedPublishKey{ecosystem: it.ecosystem, upstream: it.upstream, digest: sha256.Sum256(it.body)}
-				if _, ok := cache.get(key); !ok {
-					parsed, err := it.parse(it.body)
-					if err != nil {
-						b.Fatal(err)
-					}
-					cache.put(key, parsed)
-				}
-			}
+			benchCachedTimedItems(b, items)
 		})
-
 		b.Run(fmt.Sprintf("uncached/pkgs=%d", pkgCount), func(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := range b.N {
-				it := items[i%pkgCount]
+				it := items[i%len(items)]
 				if _, err := it.parse(it.body); err != nil {
 					b.Fatal(err)
 				}
