@@ -147,6 +147,9 @@ func (c *Config) Warnings() []string {
 	for _, scope := range c.Upstream.authWithoutCredentials() {
 		warnings = append(warnings, fmt.Sprintf("upstream.auth %q has nothing to send, so requests under it go out without credentials: its token, username, header name or header value is empty, after expanding ${VAR} references", scope))
 	}
+	for _, scope := range c.Upstream.gcpUsernameUnset() {
+		warnings = append(warnings, fmt.Sprintf("upstream.auth %q has a username that is empty after expanding ${VAR} references, so its token is sent as Bearer rather than Basic", scope))
+	}
 	return warnings
 }
 
