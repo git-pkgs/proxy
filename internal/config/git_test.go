@@ -259,32 +259,3 @@ upstream:
 		t.Errorf("PROXY_GIT_OFFLINE left an upstream online: %+v", cfg.Upstream.Git)
 	}
 }
-
-func TestLoadGitGroupReadable(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.yaml")
-	data := []byte("upstream:\n  git:\n    github: https://github.com\ngit:\n  group_readable: true\n")
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := Load(path)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	cfg.LoadFromEnv()
-	if !cfg.Git.GroupReadable {
-		t.Errorf("GroupReadable = false after YAML load")
-	}
-
-	if err := os.WriteFile(path, []byte("upstream:\n  git:\n    github: https://github.com\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err = Load(path)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	t.Setenv("PROXY_GIT_GROUP_READABLE", "true")
-	cfg.LoadFromEnv()
-	if !cfg.Git.GroupReadable {
-		t.Errorf("GroupReadable = false after PROXY_GIT_GROUP_READABLE=true")
-	}
-}

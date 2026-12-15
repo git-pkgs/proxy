@@ -162,7 +162,7 @@ func (c *Cache) startRefreshLocked(rp *repo, repoURL string, background bool) *r
 			rp.lastError.Store(nil)
 			// The upstream answered at this URL, so background refreshes
 			// use it.
-			c.rememberURL(rp, repoURL)
+			rp.rememberURL(repoURL)
 		case c.ctx.Err() == nil:
 			metrics.RecordUpstreamError(ecosystem, errorType(call.err), metrics.FailureDetail{URL: repoURL, Err: call.err})
 			c.logger.Warn("git cache: refresh failed", "repository", rp.key, "error", call.err)
@@ -218,7 +218,7 @@ func (c *Cache) refresh(ctx context.Context, rp *repo, repoURL string, checked f
 	}
 	now := time.Now()
 	rp.lastChecked.Store(now.UnixNano())
-	c.touch(rp.dir, checkedStamp, now)
+	touch(rp.dir, checkedStamp, now)
 	return nil
 }
 
@@ -233,30 +233,35 @@ func (c *Cache) clone(ctx context.Context, rp *repo, repoURL string, remote remo
 		return err
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
+	// Build inside a subdirectory created with dirPermissions rather than
+	// renaming the 0700 MkdirTemp root, so process umask, setgid and default
+	// ACLs apply just like any other directory the cache creates.
+	repoDir := filepath.Join(tmp, "repo")
+	if err := os.Mkdir(repoDir, dirPermissions); err != nil {
+		return err
+	}
 
 	args := []string{"init", "--quiet", "--bare"}
 	if c.reftable {
 		args = append(args, "--ref-format=reftable")
 	}
-	if _, err := c.run(ctx, tmp, args...); err != nil {
+	if _, err := c.run(ctx, repoDir, args...); err != nil {
 		return err
 	}
-	if err := c.fetch(ctx, tmp, repoURL, c.opts.MaxRepoSize, res, refreshFlags, branchesAndTags...); err != nil {
+	if err := c.fetch(ctx, repoDir, repoURL, c.opts.MaxRepoSize, res, refreshFlags, branchesAndTags...); err != nil {
 		return err
 	}
-	if _, err := c.setHead(ctx, tmp, remote, ""); err != nil {
+	if _, err := c.setHead(ctx, repoDir, remote, ""); err != nil {
 		return err
 	}
-	size := dirSize(tmp)
+	size := dirSize(repoDir)
 	if c.opts.MaxRepoSize > 0 && size > c.opts.MaxRepoSize {
 		return ErrTooLarge
 	}
-	c.ensureGroupReadableTree(tmp)
 	if err := os.MkdirAll(filepath.Dir(rp.dir), dirPermissions); err != nil {
 		return err
 	}
-	c.ensureGroupReadableAncestors(filepath.Dir(rp.dir), c.dir)
-	if err := os.Rename(tmp, rp.dir); err != nil {
+	if err := os.Rename(repoDir, rp.dir); err != nil {
 		return fmt.Errorf("moving clone into place: %w", err)
 	}
 	rp.refsWritten.Add(1)
@@ -300,7 +305,6 @@ func (c *Cache) update(ctx context.Context, rp *repo, repoURL string, remote rem
 	if moved {
 		rp.refsWritten.Add(1)
 	}
-	c.ensureGroupReadableTree(rp.dir)
 	return err
 }
 

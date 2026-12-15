@@ -1166,77 +1166,78 @@ func TestFoldCaseKeysShareOneEntry(t *testing.T) {
 	}
 }
 
-func TestGroupReadablePermissions(t *testing.T) {
+func TestClonePermissionsFollowUmask(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("POSIX group permission bits are not supported on Windows")
+		t.Skip("POSIX permission bits are not enforced on Windows")
 	}
 	upstream := newFakeUpstream(t)
-	work := upstream.newRepo("nested/repo")
-	cacheDir := filepath.Join(t.TempDir(), "cache")
+	upstream.newRepo("repo")
+	tc := newTestCache(t, upstream.server.URL, nil)
 
-	// Start without GroupReadable and clone once.
-	tc := newTestCache(t, upstream.server.URL, func(o *Options) {
-		o.CacheDir = cacheDir
-	})
-	tc.clone(t, "nested/repo")
-	waitIdle(t, tc.Cache)
-
-	repoDir := filepath.Join(cacheDir, "up", "nested", "repo.git")
-	urlInfo, err := os.Stat(filepath.Join(repoDir, urlFile))
-	if err != nil {
-		t.Fatalf("stat %s: %v", urlFile, err)
-	}
-	if urlInfo.Mode().Perm()&0o040 != 0 {
-		t.Fatalf("default %s mode = %o, want no group read", urlFile, urlInfo.Mode().Perm())
-	}
-	if err := tc.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-
-	// Reopen with GroupReadable enabled and confirm existing entries + updates get group read.
-	tc = newTestCache(t, upstream.server.URL, func(o *Options) {
-		o.CacheDir = cacheDir
-		o.GroupReadable = true
-	})
-	assertGroupReadable := func(t *testing.T, root string) {
-		t.Helper()
-		if err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return walkErr
+	// Enable setgid on tmpDir when supported so we also verify setgid survives cloning.
+	setgidSet := false
+	if info, err := os.Stat(tc.tmpDir()); err == nil {
+		if err := os.Chmod(tc.tmpDir(), info.Mode().Perm()|fs.ModeSetgid); err == nil {
+			if after, err := os.Stat(tc.tmpDir()); err == nil && after.Mode()&fs.ModeSetgid != 0 {
+				setgidSet = true
 			}
-			info, err := d.Info()
-			if err != nil {
-				return err
-			}
-			perm := info.Mode().Perm()
-			if d.IsDir() {
-				if perm&0o050 != 0o050 {
-					t.Errorf("dir %s mode = %o, want group r-x (050)", path, perm)
-				}
-				return nil
-			}
-			if perm&0o040 != 0o040 {
-				t.Errorf("file %s mode = %o, want group r-- (040)", path, perm)
-			}
-			return nil
-		}); err != nil {
-			t.Fatalf("walk %s: %v", root, err)
 		}
 	}
-	assertGroupReadable(t, filepath.Join(cacheDir, "up"))
-	if lockInfo, err := os.Stat(filepath.Join(cacheDir, lockFileName)); err != nil {
-		t.Fatalf("stat lock: %v", err)
-	} else if lockInfo.Mode().Perm() != lockFilePermissions {
-		t.Errorf("lock mode = %o, want %o", lockInfo.Mode().Perm(), lockFilePermissions)
+
+	refDir := filepath.Join(tc.tmpDir(), "ref-dir")
+	if err := os.Mkdir(refDir, dirPermissions); err != nil {
+		t.Fatal(err)
+	}
+	refDirInfo, err := os.Stat(refDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refFile := filepath.Join(tc.tmpDir(), "ref-file")
+	if err := os.WriteFile(refFile, nil, filePermissions); err != nil {
+		t.Fatal(err)
+	}
+	refFileInfo, err := os.Stat(refFile)
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	// Push an update and clone a fresh nested repository with GroupReadable=true.
-	upstream.commit(work, "second")
-	runGit(t, work, "push", "--quiet", "origin", "main")
-	tc.clone(t, "nested/repo")
-	upstream.newRepo("fresh/sub/repo")
-	tc.clone(t, "fresh/sub/repo")
-	waitIdle(t, tc.Cache)
+	tc.clone(t, "repo")
 
-	assertGroupReadable(t, filepath.Join(cacheDir, "up"))
+	var rp *repo
+	tc.mu.Lock()
+	for _, r := range tc.repos {
+		rp = r
+		break
+	}
+	tc.mu.Unlock()
+	if rp == nil {
+		t.Fatal("expected cached repository entry")
+	}
+
+	dirInfo, err := os.Stat(rp.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := dirInfo.Mode().Perm(), refDirInfo.Mode().Perm(); got != want {
+		t.Errorf("repo dir perm = %04o, want %04o", got, want)
+	}
+	if setgidSet && dirInfo.Mode()&fs.ModeSetgid == 0 {
+		t.Errorf("repo dir mode %v lost setgid bit", dirInfo.Mode())
+	}
+
+	urlInfo, err := os.Stat(filepath.Join(rp.dir, urlFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := urlInfo.Mode().Perm(), refFileInfo.Mode().Perm(); got != want {
+		t.Errorf("%s perm = %04o, want %04o", urlFile, got, want)
+	}
+
+	lockInfo, err := os.Stat(filepath.Join(tc.dir, lockFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := lockInfo.Mode().Perm(); got != lockFilePermissions {
+		t.Errorf("%s perm = %04o, want %04o", lockFileName, got, lockFilePermissions)
+	}
 }

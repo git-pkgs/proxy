@@ -1014,7 +1014,6 @@ git:
   stale_max_age: 24h     # never serve a copy not checked for this long
   warm_max_idle: 30d     # keep checking repositories used within this
   offline: false         # serve what is cached without contacting any upstream
-  group_readable: false  # grant group read permissions on cache directories and repo files
 ```
 
 Clients reach the proxy through Git's `insteadOf` setting, which rewrites the
@@ -1184,10 +1183,6 @@ directories of upstreams no longer configured are only logged, so remove
 those yourself. The proxy locks `cache_dir` while it runs, through a
 `.gitcache-lock` file in it, so a second process given the same directory,
 such as another replica on a shared volume, fails to start; give each its own.
-Setting `git.group_readable: true` grants group read permissions (and group
-execute on directories) across `cache_dir`, cached bare repositories, and
-their metadata files so another local service in the same group (such as
-`cgit`) can read them.
 
 Each repository's directory is named by its path as requested. Where
 `cache_dir` ignores case in file names, as on macOS and Windows by default,

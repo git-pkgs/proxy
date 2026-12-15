@@ -298,17 +298,16 @@ func (s *Server) configureGitCache(client *http.Client) error {
 		foldCase[name] = upstream.FoldsCase()
 	}
 	gitCache, err := gitcache.New(gitcache.Options{
-		CacheDir:      s.cfg.Git.CacheDir,
-		MaxSize:       s.cfg.Git.MaxSizeBytes(),
-		MaxRepoSize:   s.cfg.Git.MaxRepoSizeBytes(),
-		RefreshWait:   s.cfg.Git.RefreshWaitDuration(),
-		StaleMaxAge:   s.cfg.Git.StaleMaxAgeDuration(),
-		WarmMaxIdle:   s.cfg.Git.WarmMaxIdleDuration(),
-		GroupReadable: s.cfg.Git.GroupReadable,
-		Client:        client,
-		Logger:        s.logger,
-		Upstreams:     upstreamDirs,
-		FoldCase:      foldCase,
+		CacheDir:    s.cfg.Git.CacheDir,
+		MaxSize:     s.cfg.Git.MaxSizeBytes(),
+		MaxRepoSize: s.cfg.Git.MaxRepoSizeBytes(),
+		RefreshWait: s.cfg.Git.RefreshWaitDuration(),
+		StaleMaxAge: s.cfg.Git.StaleMaxAgeDuration(),
+		WarmMaxIdle: s.cfg.Git.WarmMaxIdleDuration(),
+		Client:      client,
+		Logger:      s.logger,
+		Upstreams:   upstreamDirs,
+		FoldCase:    foldCase,
 	})
 	if err != nil {
 		return fmt.Errorf("configuring git cache: %w", err)
