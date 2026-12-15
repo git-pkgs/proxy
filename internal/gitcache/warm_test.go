@@ -41,9 +41,13 @@ func TestWarmPassRefreshesARepositoryDueForACheck(t *testing.T) {
 	runGit(t, work, "push", "--quiet", "origin", "main")
 	rp := tc.repo("up/repo.git")
 	used := rp.lastUsed.Load()
+	rec := recordGit(t)
 
 	if got := tc.warmPass(context.Background(), serves); got != 1 {
 		t.Fatalf("warmPass refreshed %d repositories, want 1", got)
+	}
+	if refreshes, _ := rec.recorded(); strings.Join(refreshes, ",") != "background fetched" {
+		t.Errorf("refreshes = %q, want [background fetched]", refreshes)
 	}
 	if refs := tc.cachedRefs(t); !strings.Contains(refs, head+" refs/heads/main") {
 		t.Errorf("cached refs after the pass:\n%s\nwant main at %s", refs, head)

@@ -1175,6 +1175,17 @@ refused, and those the configuration no longer serves, are skipped. `warm_max_id
 checks off. They run in `proxy serve` only, each process for its own
 `cache_dir`.
 
+Every refresh, whether a request or the background checks started it, is
+counted and timed in `proxy_git_refresh_duration_seconds`, by `trigger`
+(`request` or `background`) and `result`: `unchanged` when the branches and
+tags were as cached, `fetched`, `cloned` or `failed`. A request served the
+cached copy without waiting for its refresh is counted in
+`proxy_git_served_cached_total`, by `reason`: `slow` when the check took
+longer than `refresh_wait`, `failed` when the refresh failed. The log gives a
+clone's duration, and once a refresh that a request did not wait for
+finishes, how long it took and what it did. Both metrics are also on
+`/ui/analytics` and in the Git cache row of the bundled Grafana dashboard.
+
 For a site cut off from its Git servers on purpose, or an outage that
 outlasts `stale_max_age`, `offline: true` on an `upstream.git` entry serves
 the repositories cached for it without contacting it; `git.offline: true`
