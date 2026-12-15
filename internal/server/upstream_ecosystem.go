@@ -6,6 +6,7 @@ import (
 	"github.com/git-pkgs/proxy/internal/handler"
 	"github.com/git-pkgs/proxy/internal/metrics/prom"
 	"github.com/git-pkgs/proxy/internal/mirror"
+	"github.com/git-pkgs/proxy/internal/retention"
 	"github.com/git-pkgs/purl"
 )
 
@@ -31,6 +32,15 @@ type EcosystemPolicy struct {
 	Refresh string
 	// Schedules counts the mirror.schedules entries, for images.
 	Schedules int
+	// Retention is how long the ecosystem's files stay unrequested before
+	// the retention sweep evicts them, "off" when they are not evicted by
+	// age, and RetentionRule where it comes from. Both are "" without
+	// retention. RetentionUnsupported marks an ecosystem retention doesn't
+	// cover. RetentionKeepLatest is storage.retention.keep_latest where it
+	// applies.
+	Retention, RetentionRule string
+	RetentionUnsupported     bool
+	RetentionKeepLatest      int
 }
 
 // ecosystemCaches fills in each ecosystem's cache figures from the database
@@ -73,8 +83,11 @@ func artifactCacheCounts(snap *prom.Snapshot, name string) map[string]float64 {
 	return out
 }
 
-// ecosystemPolicies fills in each ecosystem's cooldown and mirroring.
-func ecosystemPolicies(ecosystems []UpstreamEcosystem, cooldown *cooldownView, mirrorCfg *config.MirrorConfig) {
+// ecosystemPolicies fills in each ecosystem's cooldown, mirroring and
+// retention. rules is nil when storage.retention could not be resolved.
+func ecosystemPolicies(ecosystems []UpstreamEcosystem, cooldown *cooldownView, mirrorCfg *config.MirrorConfig,
+	reg *retention.Registry, rules *retention.Rules) {
+	retentionOn := rules != nil && rules.MinPositive() > 0
 	for i := range ecosystems {
 		key := ecosystems[i].Key
 		var p EcosystemPolicy
@@ -97,6 +110,31 @@ func ecosystemPolicies(ecosystems []UpstreamEcosystem, cooldown *cooldownView, m
 				p.Schedules = len(mirrorCfg.Schedules)
 			}
 		}
+		if retentionOn {
+			ecosystemRetention(&p, key, reg, *rules)
+		}
 		ecosystems[i].Policy = p
+	}
+}
+
+// ecosystemRetention fills in the retention that applies to the files of
+// the ecosystem key when no package rule names them.
+func ecosystemRetention(p *EcosystemPolicy, key string, reg *retention.Registry, rules retention.Rules) {
+	spec, ok := reg.Lookup(key)
+	if !ok {
+		p.RetentionUnsupported = true
+		return
+	}
+	p.Retention = formatCooldown(rules.For(key, ""))
+	switch _, own := rules.Ecosystems[key]; {
+	case own:
+		p.RetentionRule = "ecosystem override"
+	case key == "generic":
+		p.RetentionRule = "the default doesn't apply"
+	default:
+		p.RetentionRule = "default"
+	}
+	if spec.CompareVersions != nil || spec.KeepLatestImages {
+		p.RetentionKeepLatest = rules.KeepLatest
 	}
 }

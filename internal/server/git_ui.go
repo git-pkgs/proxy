@@ -26,6 +26,8 @@ type GitRepositoriesData struct {
 	// Pending counts the rows whose branches and commits this view had no
 	// time left to read, and is empty when it read them all.
 	Pending string
+	// Limits are git.max_size and git.max_repo_size.
+	Limits *GitLimits
 }
 
 // GitRepositoryRow is one cached repository on the git page.
@@ -79,6 +81,7 @@ func (s *Server) handleGitRepositories(w http.ResponseWriter, r *http.Request) {
 		Layout:  s.layoutFor(r),
 		Rows:    rows,
 		Summary: plural(len(rows), "repository", "repositories") + " in the git cache, " + formatSize(size),
+		Limits:  gitLimits(&s.cfg.Git),
 	}
 	if pending > 0 {
 		data.Pending = plural(pending, "repository", "repositories")

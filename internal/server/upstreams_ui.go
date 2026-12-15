@@ -10,6 +10,7 @@ import (
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/handler"
 	"github.com/git-pkgs/proxy/internal/metrics/prom"
+	"github.com/git-pkgs/proxy/internal/retention"
 )
 
 // UpstreamsData is the upstreams page: the upstreams each ecosystem's
@@ -71,7 +72,7 @@ func (s *Server) handleUpstreams(w http.ResponseWriter, r *http.Request) {
 		s.logger.Error("failed to gather runtime metrics", "error", err)
 	}
 	ecosystemCaches(data.Ecosystems, stats, snap)
-	ecosystemPolicies(data.Ecosystems, s.cooldown, &s.cfg.Mirror)
+	ecosystemPolicies(data.Ecosystems, s.cooldown, &s.cfg.Mirror, retention.Default, s.retentionRules())
 	if err := s.templates.Render(w, "upstreams", data); err != nil {
 		s.logger.Error("failed to render upstreams", "error", err)
 	}

@@ -2,10 +2,12 @@ package server
 
 import (
 	"testing"
+	"time"
 
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/metrics/prom"
+	"github.com/git-pkgs/proxy/internal/retention"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -80,7 +82,7 @@ func TestEcosystemPolicies(t *testing.T) {
 	}
 
 	ecosystems := []UpstreamEcosystem{{Key: "npm"}, {Key: "pypi"}, {Key: "oci"}, {Key: "deb"}, {Key: "git"}}
-	ecosystemPolicies(ecosystems, view, &mirrorCfg)
+	ecosystemPolicies(ecosystems, view, &mirrorCfg, retention.NewRegistry(), nil)
 
 	for i, want := range []EcosystemPolicy{
 		{Cooldown: "7d", CooldownRule: "ecosystem override", Refresh: "every 6h"},
@@ -96,8 +98,50 @@ func TestEcosystemPolicies(t *testing.T) {
 	}
 
 	ecosystems = []UpstreamEcosystem{{Key: "npm"}}
-	ecosystemPolicies(ecosystems, nil, &config.MirrorConfig{})
+	ecosystemPolicies(ecosystems, nil, &config.MirrorConfig{}, retention.NewRegistry(), &retention.Rules{})
 	if got := ecosystems[0].Policy; got != (EcosystemPolicy{}) {
-		t.Errorf("with cooldown and mirroring off: %+v", got)
+		t.Errorf("with cooldown, mirroring and retention off: %+v", got)
+	}
+}
+
+func testRetentionRegistry() *retention.Registry {
+	reg := retention.NewRegistry()
+	reg.Register(retention.Spec{Key: "npm", CanonicalPackage: retention.DefaultCanonical("npm"), CompareVersions: retention.VersionOrder("npm")})
+	reg.Register(retention.Spec{Key: "rpm"})
+	reg.Register(retention.Spec{Key: "generic"})
+	reg.Register(retention.Spec{Key: "oci", KeepLatestImages: true})
+	return reg
+}
+
+func TestEcosystemPoliciesRetention(t *testing.T) {
+	rules := retention.Rules{
+		Default:    30 * 24 * time.Hour,
+		Ecosystems: map[string]time.Duration{"rpm": 24 * time.Hour, "oci": 0},
+		KeepLatest: 2,
+	}
+	ecosystems := []UpstreamEcosystem{{Key: "npm"}, {Key: "rpm"}, {Key: "generic"}, {Key: "oci"}, {Key: "git"}}
+	ecosystemPolicies(ecosystems, nil, nil, testRetentionRegistry(), &rules)
+
+	for i, want := range []EcosystemPolicy{
+		{Retention: "30d", RetentionRule: "default", RetentionKeepLatest: 2},
+		// rpm versions can't be ordered here, so keep_latest doesn't apply.
+		{Retention: "1d", RetentionRule: "ecosystem override"},
+		{Retention: cooldownOff, RetentionRule: "the default doesn't apply"},
+		{Retention: cooldownOff, RetentionRule: "ecosystem override", RetentionKeepLatest: 2},
+		{RetentionUnsupported: true},
+	} {
+		if got := ecosystems[i].Policy; got != want {
+			t.Errorf("%s policy = %+v, want %+v", ecosystems[i].Key, got, want)
+		}
+	}
+
+	// Only records of evicted versions are pruned: no file is evicted by
+	// age, so no ecosystem shows a retention.
+	ecosystems = []UpstreamEcosystem{{Key: "npm"}, {Key: "git"}}
+	ecosystemPolicies(ecosystems, nil, nil, testRetentionRegistry(), &retention.Rules{Metadata: time.Hour})
+	for _, eco := range ecosystems {
+		if eco.Policy != (EcosystemPolicy{}) {
+			t.Errorf("%s policy without file retention = %+v", eco.Key, eco.Policy)
+		}
 	}
 }

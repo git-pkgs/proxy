@@ -4,6 +4,7 @@
 <div class="mb-8">
     <h1 class="text-3xl font-bold mb-2">Git repositories</h1>
     <p class="text-gray-600 dark:text-gray-400">{{.Summary}}</p>
+    {{with .Limits}}<p class="text-sm text-gray-500 dark:text-gray-400" id="git-limits">{{if .MaxSize}}Limited to {{.MaxSize}}; the least recently used repositories are evicted first.{{else}}No size limit (<code class="font-mono">git.max_size</code>).{{end}}{{if .MaxRepoSize}} A repository may take up to {{.MaxRepoSize}}.{{end}} Retention doesn't apply to the git cache.</p>{{end}}
     {{if .Pending}}<p class="text-sm text-gray-500 dark:text-gray-400">Branches and commits not read yet for {{.Pending}}. Reload to see more.</p>{{end}}
 </div>
 
