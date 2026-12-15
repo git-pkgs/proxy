@@ -116,7 +116,7 @@ func resolveRetentionSources(ctx context.Context, logger *slog.Logger, resolvers
 // proxy mirror call it once proxy can fetch metadata. An entry that can't be
 // resolved is an error, so neither starts with a denylist that lets its
 // versions through. proxy keeps the *denylist.Policy values it is given here
-// for good, so views of it made later share them and ReloadDenylist can
+// for good, so views of it made later share them and Reload can
 // replace their entries.
 func ConfigureDenylist(cfg *config.Config, proxy *handler.Proxy) error {
 	policy, err := resolveDenylist(cfg, proxy, cfg.Denylist.Entries(), denylist.New)

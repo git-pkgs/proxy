@@ -143,8 +143,10 @@ type Server struct {
 	cooldown    *cooldownView
 	hexSigning  *handler.HexSigning
 
-	// proxy is the proxy serve configured, once it has, for ReloadDenylist.
-	proxy atomic.Pointer[handler.Proxy]
+	// proxy is the proxy serve configured, once it has, for Reload.
+	proxy         atomic.Pointer[handler.Proxy]
+	authTransport rotatingTransport
+	activeAuth    config.UpstreamConfig
 	// reloadMu keeps denylist reloads in order, so the last one requested
 	// is the one that stays in place.
 	reloadMu sync.Mutex
@@ -571,10 +573,10 @@ func (s *Server) newUpstreamClients(artifactTimeout time.Duration) (metadataClie
 		holdStore = s.db
 	}
 	s.rateLimits = upstreamhttp.NewSharedRateLimitGate(gate, holdStore, s.logger)
-	authTransport := upstreamhttp.NewTransport(s.rateLimits, upstreamhttp.AuthFunc(s.authForURL))
+	s.setCredentials(s.cfg.Upstream.Auth)
 	metadata := *safeClient
 	metadata.Timeout = s.cfg.ParseHTTPTimeout()
-	metadata.Transport = authTransport
+	metadata.Transport = &s.authTransport
 	artifact := metadata
 	artifact.Timeout = artifactTimeout
 	return &metadata, &artifact
@@ -817,23 +819,40 @@ func (s *Server) waitForBackground(ctx context.Context) {
 	}
 }
 
-// authForURL returns the authentication header for a given URL based on config.
-func (s *Server) authForURL(url string) (headerName, headerValue string) {
-	auth := s.cfg.Upstream.AuthForURL(url)
-	if auth == nil {
-		return "", ""
-	}
-	if strings.EqualFold(auth.Type, "ecr") {
-		if ecrPublic(url) {
-			return s.ecr.publicHeader(url)
+// Each request keeps its transport so late OCI token responses can only
+// populate the cache belonging to the credentials used to fetch them.
+type rotatingTransport struct {
+	current atomic.Pointer[upstreamhttp.Transport]
+}
+
+func (t *rotatingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return t.current.Load().RoundTrip(req)
+}
+
+func (s *Server) setCredentials(auth map[string]config.AuthConfig) {
+	s.activeAuth.Auth = auth
+	s.authTransport.current.Store(upstreamhttp.NewTransport(s.rateLimits, s.authFunc(auth)))
+}
+
+func (s *Server) authFunc(scopes map[string]config.AuthConfig) upstreamhttp.AuthFunc {
+	upstream := config.UpstreamConfig{Auth: scopes}
+	return func(url string) (string, string) {
+		auth := upstream.AuthForURL(url)
+		if auth == nil {
+			return "", ""
 		}
-		region := auth.Region
-		if region == "" {
-			region = ecrRegion(url)
+		if strings.EqualFold(auth.Type, "ecr") {
+			if ecrPublic(url) {
+				return s.ecr.publicHeader(url)
+			}
+			region := auth.Region
+			if region == "" {
+				region = ecrRegion(url)
+			}
+			return s.ecr.header(region)
 		}
-		return s.ecr.header(region)
+		return auth.Header()
 	}
-	return auth.Header()
 }
 
 func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {

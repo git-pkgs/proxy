@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func operationDir(t *testing.T) (string, string, []string) {
@@ -36,5 +37,12 @@ func TestStaleControlSocket(t *testing.T) {
 	startControlledProxy(t, dir, path, env)
 	if r := runCLI(t, env, "config", "diff"); r.code != 0 {
 		t.Fatal(r.output())
+	}
+}
+
+func TestExpiredReload(t *testing.T) {
+	c := new(configControl)
+	if reply := c.run("reload", time.Now().Add(-time.Second)); reply.Error != "control request expired" {
+		t.Fatal(reply)
 	}
 }

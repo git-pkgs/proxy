@@ -115,7 +115,8 @@ func (c *configControl) serve(ln net.Listener) {
 func (c *configControl) handle(conn net.Conn) {
 	defer func() { _ = conn.Close() }()
 	const maxRequest = 128
-	if err := conn.SetDeadline(time.Now().Add(controlTimeout)); err != nil {
+	deadline := time.Now().Add(controlTimeout)
+	if err := conn.SetDeadline(deadline); err != nil {
 		return
 	}
 	var action string
@@ -125,16 +126,19 @@ func (c *configControl) handle(conn net.Conn) {
 	if action != "diff" && action != "reload" {
 		return
 	}
-	reply := c.run(action)
+	reply := c.run(action, deadline)
 	if err := json.NewEncoder(conn).Encode(reply); err != nil {
 		c.logger.Warn("sending control reply", "error", err)
 	}
 }
 
-func (c *configControl) run(action string) controlReply {
+func (c *configControl) run(action string, deadline time.Time) controlReply {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	next, err := loadServeConfig(c.opts, action != "sighup")
+	if !deadline.IsZero() && !time.Now().Before(deadline) {
+		return controlReply{Error: "control request expired"}
+	}
+	next, err := loadServeConfig(c.opts, true)
 	if action == "diff" && err != nil {
 		return controlReply{Error: err.Error()}
 	}
@@ -142,17 +146,19 @@ func (c *configControl) run(action string) controlReply {
 		return controlReply{Message: configDiff(c.active, *next, false)}
 	}
 	if err == nil {
-		err = c.srv.ReloadDenylist(next)
+		err = c.srv.Reload(next)
 	}
 	if err != nil {
 		c.logger.Error("denylist reload rejected, keeping the current denylist", "error", err)
 		return controlReply{Error: "configuration rejected, current settings unchanged: " + err.Error()}
 	}
+	var message string
+	if action != "sighup" {
+		message = configDiff(c.active, *next, true)
+	}
+	c.active.Upstream.Auth, _ = c.active.Upstream.RotatedAuth(next.Upstream.Auth)
 	c.active.Denylist = next.Denylist
 	c.active.Cooldown.Exempt = next.Cooldown.Exempt
 	c.logger.Info("reloaded denylist", "entries", len(next.Denylist.Packages), "cooldown_exempt", len(next.Cooldown.Exempt))
-	if action == "sighup" {
-		return controlReply{}
-	}
-	return controlReply{Message: configDiff(c.active, *next, true)}
+	return controlReply{Message: message}
 }

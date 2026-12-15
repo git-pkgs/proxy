@@ -4,8 +4,10 @@ package cli
 
 import (
 	"bytes"
+	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -106,6 +108,13 @@ func TestServeReloadsDenylistOnSIGHUP(t *testing.T) {
 		}
 	}
 
+	if err := os.WriteFile(configPath, []byte(`upstream: {auth: {"https://registry.example": {type: bearer, tokne: DUMMY}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	hangUp("denylist reload rejected")
+	if !strings.Contains(output.String(), "tokne") {
+		t.Fatal(output.String())
+	}
 	writeConfig("pkg:npm/left-pad@1.3.0", "pkg:rubygems/rails@7.0.0")
 	hangUp("denylist reload rejected")
 	writeConfig("pkg:npm/left-pad@1.3.0", "pkg:npm/left-pad@1.3.1")
@@ -256,4 +265,89 @@ func TestControlSocketRefusesSharedDirectory(t *testing.T) {
 	if r.code != 1 || !strings.Contains(r.stderr, "private directory") {
 		t.Fatal(r.output())
 	}
+}
+
+func TestReloadUpstreamCredentials(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "proxy-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	headers := make(chan http.Header, 10)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		headers <- r.Header
+		http.NotFound(w, r)
+	}))
+	defer upstream.Close()
+	env := []string{"PROXY_CONTROL_SOCKET=" + filepath.Join(dir, "control.sock")}
+	path := filepath.Join(dir, "proxy.yaml")
+	write := func(auth, extra string) {
+		t.Helper()
+		body := fmt.Sprintf("upstream:\n  allow_loopback: true\n  npm: %s\n  auth:\n    '%s': {%s}\n%s", upstream.URL, upstream.URL, auth, extra)
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("type: bearer, token: initial", "")
+	cmd, addr := startControlledProxy(t, dir, path, env)
+	check := func(name, token string) {
+		t.Helper()
+		resp, err := http.Get("http://" + addr + "/npm/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		select {
+		case h := <-headers:
+			if h.Get("Authorization") != "Bearer "+token {
+				t.Fatal("wrong upstream credentials")
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("no upstream request, proxy returned %s", resp.Status)
+		}
+	}
+	check("one", "initial")
+	const rotated = "type: bearer, token: replacement"
+	write(rotated, "")
+	diff := func() string {
+		t.Helper()
+		r := runCLI(t, env, "config", "diff")
+		if r.code != 0 || strings.Contains(r.output(), "replacement") {
+			t.Fatal("diff failed or exposed token")
+		}
+		return r.stdout
+	}
+	if got := diff(); got != "Reloadable:\n  upstream.auth: credentials changed\n" {
+		t.Fatal(got)
+	}
+	check("two", "initial")
+	if r := runCLI(t, env, "reload"); r.code != 0 || !strings.Contains(r.stdout, "Rotated upstream credentials") || strings.Contains(r.output(), "replacement") {
+		t.Fatal("expected a redacted rotation confirmation")
+	}
+	check("three", "replacement")
+	if got := diff(); got != "No configuration changes.\n" {
+		t.Fatal(got)
+	}
+	write("type: bearer, token: rejected", "denylist: {packages: ['pkg:rubygems/rails@7.0.0']}")
+	if r := runCLI(t, env, "reload"); r.code != 1 {
+		t.Fatal("expected rejection")
+	}
+	check("four", "replacement")
+	write("type: basic, username: changed, password: other", "")
+	if r := runCLI(t, env, "reload"); r.code != 0 || !strings.Contains(r.stdout, "Restart required:\n  upstream.auth") {
+		t.Fatal(r.output())
+	}
+	check("five", "replacement")
+	write("type: bearer, token: final", "")
+	if err := cmd.Process.Signal(syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(serveStartTimeout)
+	for diff() != "No configuration changes.\n" {
+		if time.Now().After(deadline) {
+			t.Fatal("SIGHUP did not rotate credentials")
+		}
+		time.Sleep(serveStartPoll)
+	}
+	check("six", "final")
 }

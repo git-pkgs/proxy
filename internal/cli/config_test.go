@@ -163,3 +163,23 @@ func TestInvalidScannerURLRedacted(t *testing.T) {
 		t.Fatal("expected a redacted validation error")
 	}
 }
+
+func TestConfigDiagnosticCredentials(t *testing.T) {
+	for _, body := range []string{
+		`upstream: {auth: {"https://repo.example": DUMMY}}`,
+		`upstream: {"https://user:DUMMY@repo.example": {type: bearer}}`,
+	} {
+		r := runCLI(t, nil, "-T", "-c", configFile(t, "config.yaml", body))
+		if r.code != 1 || strings.Contains(r.output(), "DUMMY") {
+			t.Fatal(r.output())
+		}
+	}
+	path := configFile(t, "config.yaml", `cooldown:
+  packages:
+    "pkg:maven/org.example/foo?repository_url=https://user:DUMMY@repo.example&classifier=test": 1d
+    "pkg:maven/org.example/bar?repository_url=https%3A%2F%2Fuser%3ADUMMY%40repo.example": 2d`)
+	r := runCLI(t, nil, "config", "dump", "-c", path)
+	if r.code != 0 || strings.Contains(r.output(), "DUMMY") || !strings.Contains(r.stdout, "classifier=test") {
+		t.Fatal(r.output())
+	}
+}

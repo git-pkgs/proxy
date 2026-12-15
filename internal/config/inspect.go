@@ -8,7 +8,6 @@ import (
 	"io"
 	"maps"
 	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -22,14 +21,13 @@ func LoadStrict(path string) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading config file: %w", err)
 	}
-	cfg, err := decodeConfig(path, data)
+	cfg, format, err := decodeConfig(path, data)
 	if err != nil {
 		return nil, err
 	}
 	var raw map[string]any
-	checker := keyChecker{format: "yaml"}
-	if strings.EqualFold(filepath.Ext(path), ".json") {
-		checker.format = "json"
+	checker := keyChecker{format: format}
+	if format == "json" {
 		err = json.Unmarshal(data, &raw)
 	} else {
 		dec := yaml.NewDecoder(bytes.NewReader(data))
@@ -39,7 +37,7 @@ func LoadStrict(path string) (*Config, error) {
 		}
 	}
 	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, err
+		return nil, safeYAMLError(err)
 	}
 	if err := checker.checkKeys(raw, reflect.TypeFor[Config](), ""); err != nil {
 		return nil, err
@@ -120,9 +118,9 @@ func (c *keyChecker) fieldType(typ reflect.Type, key, prefix string) (reflect.Ty
 		}
 	}
 	if guess != "" {
-		return nil, fmt.Errorf("unknown configuration key %q, did you mean %q?", prefix+key, guess)
+		return nil, fmt.Errorf("unknown configuration key %q, did you mean %q?", prefix+redactURL(key), guess)
 	}
-	return nil, fmt.Errorf("unknown configuration key %q", prefix+key)
+	return nil, fmt.Errorf("unknown configuration key %q", prefix+redactURL(key))
 }
 
 func keyDistance(a, b string) int {
@@ -146,3 +144,18 @@ func keyDistance(a, b string) int {
 
 // UsesStoragePath reports whether a checked file explicitly sets storage.path.
 func (c *Config) UsesStoragePath() bool { return c.storagePathSet }
+
+// YAML type errors quote the input, which can include credentials.
+func safeYAMLError(err error) error {
+	var typeErr *yaml.TypeError
+	if !errors.As(err, &typeErr) {
+		return err
+	}
+	if len(typeErr.Errors) > 0 {
+		line, _, ok := strings.Cut(typeErr.Errors[0], ":")
+		if ok && strings.HasPrefix(line, "line ") {
+			return fmt.Errorf("%s: invalid YAML value or duplicate key", line)
+		}
+	}
+	return errors.New("invalid YAML value or duplicate key")
+}
