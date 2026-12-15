@@ -19,7 +19,7 @@
     <div class="bg-white dark:bg-gray-900 rounded-xl shadow-sm border border-gray-200 dark:border-gray-800" id="ecosystem-{{.Key}}">
         <div class="px-6 py-3 border-b border-gray-200 dark:border-gray-800">
             <h2 class="font-semibold flex items-center gap-2">{{template "status-light" .Status}}{{.Name}}</h2>
-            {{if or .Cache .Policy.Cooldown .Policy.CooldownUnsupported .Policy.Refresh .Policy.Schedules}}
+            {{if or .Cache .Policy.Cooldown .Policy.CooldownUnsupported .Policy.Refresh .Policy.Schedules .Policy.Retention .Policy.RetentionUnsupported}}
             <div class="mt-1 text-xs text-gray-500 dark:text-gray-400 flex flex-wrap gap-x-4 gap-y-1">
                 {{with .Cache}}
                 <span>{{.Packages}} packages · {{.Artifacts}} files · {{.Size}}</span>
@@ -28,6 +28,7 @@
                 {{end}}
                 {{if .Policy.Cooldown}}<span>Cooldown {{.Policy.Cooldown}} ({{.Policy.CooldownRule}})</span>{{else if .Policy.CooldownUnsupported}}<span>No cooldown: no publish times</span>{{end}}
                 {{if .Policy.Refresh}}<span>Refreshed {{.Policy.Refresh}}</span>{{end}}
+                {{if .Policy.Retention}}<span>Retention {{.Policy.Retention}} ({{.Policy.RetentionRule}}){{if .Policy.RetentionKeepLatest}}, newest {{.Policy.RetentionKeepLatest}} kept{{end}}</span>{{else if .Policy.RetentionUnsupported}}<span>No retention: not supported</span>{{end}}
                 {{if .Policy.Schedules}}<span>{{.Policy.Schedules}} mirror {{if eq .Policy.Schedules 1}}schedule{{else}}schedules{{end}}</span>{{end}}
             </div>
             {{end}}

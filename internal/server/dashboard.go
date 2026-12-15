@@ -16,6 +16,7 @@ type DashboardData struct {
 	Stats           DashboardStats
 	EnrichmentStats EnrichmentStatsView
 	Cooldown        CooldownSummary
+	Limits          CacheLimits
 	// GitCache is nil without upstream.git. Its repositories are not
 	// artifacts, so the other figures leave them out.
 	GitCache        *GitCacheStats

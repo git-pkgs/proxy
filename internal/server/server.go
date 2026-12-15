@@ -906,6 +906,7 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 		},
 		EnrichmentStats: enrichmentStatsView(enrichStats),
 		Cooldown:        s.cooldown.current().summary(),
+		Limits:          s.cacheLimits(),
 		GitCache:        s.gitCacheStats(),
 	}
 

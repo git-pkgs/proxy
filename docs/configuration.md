@@ -175,7 +175,7 @@ storage:
 
 Each cached file ages on its own, counted from the last time the proxy served it, or from when it was fetched if it has not been served since. The blobs of an image that `mirror.schedules` keeps current also count from the last run that found them cached, so the schedule keeps them; for `max_size` eviction such a run doesn't count as use. A newer release of the same package does not shorten the life of older versions. Durations take a `d` suffix for days, and `"0"` or an empty value means never evict by age. With no retention configured, artifacts stay until `max_size` evicts them. `sweep_interval` must be at least `1m`.
 
-A package rule wins over an ecosystem rule, which wins over `default`. Package rules are keyed by package PURL without a version, written in one of the forms the table below lists for the ecosystem. The ecosystems and package rules can only name ecosystems that support retention in the running version; anything else, including a typo, stops the proxy at startup with an error naming the setting. `default` applies only to supported ecosystems, except `generic`, which requires an explicit rule. Support is added one ecosystem at a time, so a later release can make an existing `default` cover more ecosystems. On startup the proxy logs which ecosystems retention supports (`covered`) and which ones `default` does not reach (`default_not_applied`), including `generic`.
+A package rule wins over an ecosystem rule, which wins over `default`. Package rules are keyed by package PURL without a version, written in one of the forms the table below lists for the ecosystem. The ecosystems and package rules can only name ecosystems that support retention in the running version; anything else, including a typo, stops the proxy at startup with an error naming the setting. `default` applies only to supported ecosystems, except `generic`, which requires an explicit rule. Support is added one ecosystem at a time, so a later release can make an existing `default` cover more ecosystems. On startup the proxy logs which ecosystems retention supports (`covered`) and which ones `default` does not reach (`default_not_applied`), including `generic`. The web UI's dashboard shows the retention settings next to `storage.max_size`, with package rules only counted since the UI has no authentication, and the upstreams page shows the retention that applies to each ecosystem's files without a package rule.
 
 `keep_latest` keeps the newest versions of each package, however long ago they were served:
 
@@ -1264,7 +1264,8 @@ serves neither. Branches and commits are read with git, one repository at a
 time and for at most two seconds per view, and kept until a fetch changes
 the repository; the page says how many it hasn't read yet, and each reload
 reads more. The request counts and errors are kept in memory and start over
-when the proxy restarts. Like the rest of the UI the page has no
+when the proxy restarts. The page also shows `git.max_size` and
+`git.max_repo_size`. Like the rest of the UI the page has no
 authentication, so it shows everyone who can reach it the names, default
 branches and newest commit subjects of repositories from upstreams with
 credentials. `/git` lets the same people clone them, but where `/ui` and
@@ -1276,7 +1277,8 @@ Cache tile and `git_cache` in `GET /stats`, and clones and fetches
 count as cache hits or misses under `ecosystem="git"`.
 
 Git LFS objects are cached in the artifact cache, so they use the configured
-storage backend and retention rather than `cache_dir`. git-lfs finds the LFS
+storage backend rather than `cache_dir` and count under `storage.max_size`.
+Retention doesn't cover them. git-lfs finds the LFS
 API under the rewritten remote, at `/git/{name}/{repo}.git/info/lfs`, with no
 further configuration. A batch request is passed to the upstream, which
 decides which objects the repository has, and each download is pointed at
