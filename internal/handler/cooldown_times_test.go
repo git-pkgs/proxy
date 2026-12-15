@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -146,12 +147,35 @@ func TestTimedPublishCacheEviction(t *testing.T) {
 	}
 
 	// Giant map beyond byte budget is skipped cleanly without clearing valid entries.
-	huge := make(publishTimes, maxTimedPublishBytes/128+10)
-	for i := range maxTimedPublishBytes/128 + 10 {
+	huge := make(publishTimes, maxTimedPublishBytes/publishTimeEntryBytes+10)
+	for i := range maxTimedPublishBytes/publishTimeEntryBytes + 10 {
 		huge[fmt.Sprintf("1.0.%d", i)] = time.Unix(int64(i), 0).UTC()
 	}
 	c.put(oldest, huge)
 	if _, ok := c.get(oldest); ok {
 		t.Fatal("oversized map should not be cached")
+	}
+
+	// Retained version strings count toward the byte budget for admission and eviction.
+	var sized timedPublishCache
+	oversizedKey := strings.Repeat("v", maxTimedPublishBytes)
+	sized.put(oldest, publishTimes{oversizedKey: time.Unix(1, 0).UTC()})
+	if _, ok := sized.get(oldest); ok {
+		t.Fatal("entry with oversized version string should not be cached")
+	}
+	oneMiB := strings.Repeat("a", 1<<20)
+	for i := range 20 {
+		key := timedPublishKey{
+			ecosystem: "gem",
+			upstream:  fmt.Sprintf("https://rubygems.org/api/v1/versions/large-%d.json", i),
+			digest:    sha256.Sum256(fmt.Appendf(nil, "large-%d", i)),
+		}
+		sized.put(key, publishTimes{fmt.Sprintf("%s-%d", oneMiB, i): time.Unix(int64(i), 0).UTC()})
+	}
+	if sized.bytes > maxTimedPublishBytes {
+		t.Fatalf("sized.bytes = %d, exceeds budget %d", sized.bytes, maxTimedPublishBytes)
+	}
+	if got := len(sized.entries); got >= 16 {
+		t.Fatalf("len(sized.entries) = %d, expected byte-budget eviction below 16", got)
 	}
 }

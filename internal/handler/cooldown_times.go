@@ -17,6 +17,8 @@ import (
 const (
 	maxTimedPublishEntries = 128
 	maxTimedPublishBytes   = 16 << 20
+	minPublishTimesBytes   = 128
+	publishTimeEntryBytes  = 128
 )
 
 type timedPublishKey struct {
@@ -41,7 +43,11 @@ type timedPublishCache struct {
 }
 
 func estimatePublishTimesBytes(m publishTimes) int64 {
-	return max(128, int64(len(m))*128)
+	var total int64
+	for version := range m {
+		total += publishTimeEntryBytes + int64(len(version))
+	}
+	return max(minPublishTimesBytes, total)
 }
 
 func (c *timedPublishCache) get(key timedPublishKey) (publishTimes, bool) {
