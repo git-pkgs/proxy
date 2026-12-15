@@ -1,6 +1,7 @@
 package gitcache
 
 import (
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -114,5 +115,75 @@ func TestSlowCheckIsRecordedAndItsEndLogged(t *testing.T) {
 	if logs := tc.logs.String(); !strings.Contains(logs, "refresh finished after serving cached copy") ||
 		!strings.Contains(logs, "result=unchanged") {
 		t.Errorf("the end of the slow refresh was not logged:\n%s", logs)
+	}
+}
+
+// A repository the upstream refused is not served from the cache while the
+// refusal stands, so a later check that fails or is slow counts no cached
+// copy served.
+func TestRefusedRepositoryCountsNoCachedCopyServed(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		next func(*fakeUpstream) (release func())
+	}{
+		{name: "next check fails", next: func(u *fakeUpstream) func() {
+			u.status.Store(int32(http.StatusInternalServerError))
+			return func() {}
+		}},
+		{name: "next check is slow", next: func(u *fakeUpstream) func() {
+			u.status.Store(0)
+			return u.holdRequests()
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			upstream := newFakeUpstream(t)
+			upstream.newRepo("repo")
+			tc := newTestCache(t, upstream.server.URL, func(o *Options) { o.RefreshWait = 100 * time.Millisecond })
+			tc.clone(t, "repo")
+
+			upstream.status.Store(int32(http.StatusNotFound))
+			if out, err := tryGit(t, "", "ls-remote", tc.url("repo")); err == nil {
+				t.Fatalf("served the cached copy after a 404:\n%s", out)
+			}
+			waitIdle(t, tc.Cache)
+			rec := recordGit(t)
+
+			release := tt.next(upstream)
+			defer release()
+			if out, err := tryGit(t, "", "ls-remote", tc.url("repo")); err == nil {
+				t.Errorf("served the refused repository:\n%s", out)
+			}
+			release()
+			waitIdle(t, tc.Cache)
+
+			if _, servedCached := rec.recorded(); len(servedCached) != 0 {
+				t.Errorf("served cached = %q, want none", servedCached)
+			}
+			if logs := tc.logs.String(); strings.Contains(logs, "serving cached copy") {
+				t.Errorf("logged serving the cached copy of a refused repository:\n%s", logs)
+			}
+		})
+	}
+}
+
+// The end of a refresh is logged once, whether it ends before or after the
+// request that stopped waiting for it is reported.
+func TestRefreshEndIsLoggedOnceInEitherOrder(t *testing.T) {
+	for _, endFirst := range []bool{true, false} {
+		tc := newTestCache(t, "http://upstream.invalid", nil)
+		rp := &repo{key: "up/repo.git"}
+		call := newRefreshCall()
+		served := &cachedServe{call: call, reason: servedCachedSlow}
+		if endFirst {
+			tc.endRefresh(rp, call, resultFetched, time.Second)
+			tc.servedCached(rp, served)
+		} else {
+			tc.servedCached(rp, served)
+			tc.endRefresh(rp, call, resultFetched, time.Second)
+		}
+		tc.servedCached(rp, served)
+		if got := strings.Count(tc.logs.String(), "refresh finished after serving cached copy"); got != 1 {
+			t.Errorf("end first %v: logged the end %d times, want once:\n%s", endFirst, got, tc.logs.String())
+		}
 	}
 }

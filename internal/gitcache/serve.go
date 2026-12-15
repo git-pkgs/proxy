@@ -70,10 +70,13 @@ func (c *Cache) Open(ctx context.Context, key, repoURL string, opts OpenOptions)
 	if opts.Refresh {
 		rp.requests.Add(1)
 	}
-	var err error
+	var (
+		cached *cachedServe
+		err    error
+	)
 	switch {
 	case opts.Refresh || !hit:
-		err = c.ensureFresh(ctx, rp, repoURL)
+		cached, err = c.ensureFresh(ctx, rp, repoURL)
 		if err == nil && hit && !opts.NoCheck {
 			// A refresh still running or failed serves the cached copy,
 			// but not one the upstream refused since and no check has
@@ -81,12 +84,13 @@ func (c *Cache) Open(ctx context.Context, key, repoURL string, opts OpenOptions)
 			err = c.refusal(rp)
 		}
 	case !opts.NoCheck:
-		err = c.checkServable(ctx, rp, repoURL)
+		cached, err = c.checkServable(ctx, rp, repoURL)
 	}
 	if err != nil {
 		c.release(rp)
 		return nil, err
 	}
+	c.servedCached(rp, cached)
 	return &Lease{cache: c, repo: rp, repoURL: repoURL, hit: hit, fetchWants: opts.FetchWants}, nil
 }
 
@@ -111,20 +115,22 @@ const uploadPackGrace = time.Minute
 
 // checkServable refreshes a cached repository first when the last refresh
 // found it gone or refused upstream, or it was not checked recently, and
-// refuses it while that refusal stands.
-func (c *Cache) checkServable(ctx context.Context, rp *repo, repoURL string) error {
+// refuses it while that refusal stands. It returns ensureFresh's
+// cachedServe.
+func (c *Cache) checkServable(ctx context.Context, rp *repo, repoURL string) (*cachedServe, error) {
 	// The sum saturates rather than overflow for a huge StaleMaxAge.
 	maxAge := c.opts.StaleMaxAge + uploadPackGrace
 	if maxAge < c.opts.StaleMaxAge {
 		maxAge = math.MaxInt64
 	}
 	if c.refusal(rp) == nil && time.Since(time.Unix(0, rp.lastChecked.Load())) <= maxAge {
-		return nil
+		return nil, nil
 	}
-	if err := c.ensureFresh(ctx, rp, repoURL); err != nil {
-		return err
+	cached, err := c.ensureFresh(ctx, rp, repoURL)
+	if err != nil {
+		return nil, err
 	}
-	return c.refusal(rp)
+	return cached, c.refusal(rp)
 }
 
 // refusal returns the error of the last refresh that found the repository

@@ -292,13 +292,13 @@ var (
 	)
 
 	// GitRefreshDuration counts and times the refreshes of cached Git
-	// repositories. Its buckets reach further than the upstream fetch
-	// histogram's, since a clone or a fetch of new commits can take minutes.
+	// repositories. Its buckets reach the git cache's hour-long fetch
+	// timeout, since a clone of a large repository can take that long.
 	GitRefreshDuration = prometheus.NewHistogramVec(
 		prometheus.HistogramOpts{
 			Name:    "proxy_git_refresh_duration_seconds",
 			Help:    "Refreshes of cached Git repositories in seconds, by what started them and how they ended",
-			Buckets: []float64{.25, .5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600},
+			Buckets: []float64{.25, .5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1200, 1800, 3600},
 		},
 		[]string{"trigger", "result"},
 	)
