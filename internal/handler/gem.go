@@ -2,6 +2,7 @@ package handler
 
 import (
 	"errors"
+	"io"
 	"fmt"
 	"net/http"
 	"slices"
@@ -265,7 +266,7 @@ func (h *GemHandler) activeFilteredIndexes() map[string]gem.FilteredIndex {
 	return out
 }
 
-func versionsRewriteDigest(res metadataResult, overrides map[string]gem.FilteredIndex) string {
+func versionsOverrideParts(overrides map[string]gem.FilteredIndex) []string {
 	const partsPerOverride = 3
 	names := make([]string, 0, len(overrides))
 	for name := range overrides {
@@ -277,7 +278,22 @@ func versionsRewriteDigest(res metadataResult, overrides map[string]gem.Filtered
 		ov := overrides[name]
 		parts = append(parts, name, ov.SourceMD5, ov.MD5)
 	}
-	return variantDigest(res.digest, res.body, parts...)
+	return parts
+}
+
+func gemVersionsContentType(contentType string) string {
+	if contentType == "" || contentType == contentTypeJSON {
+		return "text/plain; charset=utf-8"
+	}
+	return contentType
+}
+
+func (h *GemHandler) rewriteVersionsBody(body []byte, overrides map[string]gem.FilteredIndex) []byte {
+	out, skipped := gem.RewriteVersions(body, overrides)
+	for _, gemName := range skipped {
+		h.proxy.Logger.Debug("gem /versions checksum mismatch, serving gem unmodified", "gem", gemName)
+	}
+	return out
 }
 
 // handleVersions rewrites /versions when a gem has a filtered index and proxies it as is otherwise.
@@ -286,6 +302,35 @@ func (h *GemHandler) handleVersions(w http.ResponseWriter, r *http.Request) {
 	if !h.proxy.CacheMetadata || len(overrides) == 0 {
 		h.proxyCached(w, r)
 		return
+	}
+
+	parts := versionsOverrideParts(overrides)
+	if entry := h.proxy.freshMetadataEntry("gem", "versions"); entry != nil && h.proxy.rewrites != nil {
+		m, err := h.proxy.streamedRewrite(r.Context(), "gem", h.proxyURL, "versions", entry, parts,
+			func(open func() (io.ReadCloser, error), out io.Writer) error {
+				return readStored(open, func(in io.Reader) error {
+					raw, err := h.proxy.ReadMetadata(in)
+					if err != nil {
+						return err
+					}
+					body, err := h.proxy.decodedMetadataBody(metadataResult{
+						body:            raw,
+						contentEncoding: entry.ContentEncoding.String,
+					})
+					if err != nil {
+						return err
+					}
+					_, err = out.Write(h.rewriteVersionsBody(body, overrides))
+					return err
+				})
+			})
+		if err == nil {
+			serveRewrittenMetadataAs(w, r, m, gemVersionsContentType(entry.ContentType.String))
+			return
+		}
+		if r.Context().Err() != nil {
+			return
+		}
 	}
 
 	upstreamURL := h.upstreamURL + "/versions"
@@ -300,17 +345,13 @@ func (h *GemHandler) handleVersions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	m, err := h.proxy.cachedRewrite(r.Context(), "gem", h.proxyURL, "versions", res.body, versionsRewriteDigest(res, overrides),
+	m, err := h.proxy.cachedRewrite(r.Context(), "gem", h.proxyURL, "versions", res.body, variantDigest(res.digest, res.body, parts...),
 		func([]byte) ([]byte, []string, error) {
 			body, err := h.proxy.decodedMetadataBody(res)
 			if err != nil {
 				return nil, nil, err
 			}
-			out, skipped := gem.RewriteVersions(body, overrides)
-			for _, gemName := range skipped {
-				h.proxy.Logger.Debug("gem /versions checksum mismatch, serving gem unmodified", "gem", gemName)
-			}
-			return out, nil, nil
+			return h.rewriteVersionsBody(body, overrides), nil, nil
 		})
 	switch {
 	case errors.Is(err, ErrMetadataTooLarge):
@@ -323,13 +364,8 @@ func (h *GemHandler) handleVersions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	m = m.identity()
-	contentType := res.contentType
-	if contentType == "" || contentType == contentTypeJSON {
-		contentType = "text/plain; charset=utf-8"
-	}
 	markStale(w, res.stale)
-	serveRewrittenMetadataAs(w, r, m, contentType)
+	serveRewrittenMetadataAs(w, r, m, gemVersionsContentType(res.contentType))
 }
 
 // cooldownFiltered logs a version a compact index was served without and

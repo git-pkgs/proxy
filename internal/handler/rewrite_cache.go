@@ -458,18 +458,21 @@ func (p *Proxy) cachedRewrite(ctx context.Context, ecosystem, proxyURL, name str
 //
 // It returns errMetadataNotStored without the rewrite cache, which the
 // result has to be kept in.
-func (p *Proxy) streamedRewrite(ctx context.Context, ecosystem, proxyURL, name string, entry *database.MetadataCacheEntry, rewrite func(open func() (io.ReadCloser, error), w io.Writer) error) (rewrittenMetadata, error) {
+func (p *Proxy) streamedRewrite(ctx context.Context, ecosystem, proxyURL, name string, entry *database.MetadataCacheEntry, variant []string, rewrite func(open func() (io.ReadCloser, error), w io.Writer) error) (rewrittenMetadata, error) {
 	if p.rewrites == nil {
 		return rewrittenMetadata{}, errMetadataNotStored
 	}
-	key, current := p.rewriteKey(ecosystem, proxyURL, name, entry.ContentDigest.String, nil)
+	digest := entry.ContentDigest.String
+	if len(variant) > 0 {
+		digest = variantDigest(digest, nil, variant...)
+	}
+	key, current := p.rewriteKey(ecosystem, proxyURL, name, digest, nil)
 	var expiry func(time.Time) time.Time
 	if p.cooldownEnabled() {
 		rec := p.watchCooldown()
 		defer p.unwatchCooldown(rec)
 		expiry = func(start time.Time) time.Time { return p.cooldownExpiry(rec, start) }
 	}
-
 	m, err := p.rewrites.produce(ctx, key, expiry, current, func() (rewrittenMetadata, error) {
 		// The rewrite runs to completion for the cache even when the
 		// caller leaves.

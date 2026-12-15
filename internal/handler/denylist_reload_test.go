@@ -117,7 +117,7 @@ func TestRewriteDuringDenylistReplaceIsNotCached(t *testing.T) {
 			})
 		},
 		"streamed": func(during func()) (rewrittenMetadata, error) {
-			return proxy.streamedRewrite(t.Context(), "npm", "http://proxy", "demo", entry, func(_ func() (io.ReadCloser, error), w io.Writer) error {
+			return proxy.streamedRewrite(t.Context(), "npm", "http://proxy", "demo", entry, nil, func(_ func() (io.ReadCloser, error), w io.Writer) error {
 				during()
 				_, err := w.Write(body)
 				return err

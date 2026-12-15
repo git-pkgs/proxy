@@ -412,6 +412,8 @@ func TestGemCooldownVersionsSizeLimit(t *testing.T) {
 	}
 }
 
+const gemVersionsMismatchMsg = "gem /versions checksum mismatch, serving gem unmodified"
+
 type countLogHandler struct {
 	mu   sync.Mutex
 	msgs []string
@@ -426,12 +428,12 @@ func (c *countLogHandler) Handle(_ context.Context, r slog.Record) error {
 }
 func (c *countLogHandler) WithAttrs([]slog.Attr) slog.Handler { return c }
 func (c *countLogHandler) WithGroup(string) slog.Handler      { return c }
-func (c *countLogHandler) count(msg string) int {
+func (c *countLogHandler) count() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	n := 0
 	for _, m := range c.msgs {
-		if m == msg {
+		if m == gemVersionsMismatchMsg {
 			n++
 		}
 	}
@@ -588,8 +590,7 @@ func TestGemVersionsServedFromRewriteCache(t *testing.T) {
 		t.Fatalf("first /versions = (%d, %s), want 200", first.Code, first.Body.String())
 	}
 
-	const mismatchMsg = "gem /versions checksum mismatch, serving gem unmodified"
-	if got := logs.count(mismatchMsg); got != 1 {
+	if got := logs.count(); got != 1 {
 		t.Fatalf("mismatch logs after 1st request = %d, want 1", got)
 	}
 
@@ -601,7 +602,7 @@ func TestGemVersionsServedFromRewriteCache(t *testing.T) {
 	if second.Header().Get("ETag") != first.Header().Get("ETag") {
 		t.Fatalf("ETag mismatch: %q vs %q", second.Header().Get("ETag"), first.Header().Get("ETag"))
 	}
-	if got := logs.count(mismatchMsg); got != 1 {
+	if got := logs.count(); got != 1 {
 		t.Fatalf("mismatch logs after 2nd cached request = %d, want 1 (should serve from rewrite cache)", got)
 	}
 }
@@ -761,8 +762,7 @@ func TestGemVersionsAllMismatchesServedFromRewriteCache(t *testing.T) {
 		t.Fatalf("first /versions = (%d, %q), want unmodified raw", first.Code, first.Body.String())
 	}
 
-	const mismatchMsg = "gem /versions checksum mismatch, serving gem unmodified"
-	if got := logs.count(mismatchMsg); got != 1 {
+	if got := logs.count(); got != 1 {
 		t.Fatalf("mismatch logs after 1st request = %d, want 1", got)
 	}
 
@@ -771,7 +771,7 @@ func TestGemVersionsAllMismatchesServedFromRewriteCache(t *testing.T) {
 	if second.Code != http.StatusOK || !bytes.Equal(second.Body.Bytes(), rawVersions) {
 		t.Fatalf("second /versions = (%d, %q), want unmodified raw", second.Code, second.Body.String())
 	}
-	if got := logs.count(mismatchMsg); got != 1 {
+	if got := logs.count(); got != 1 {
 		t.Fatalf("mismatch logs after 2nd cached request = %d, want 1", got)
 	}
 }
@@ -898,5 +898,85 @@ func TestGemVersionsSkipsOnlyMismatchedGemOnChecksumDrift(t *testing.T) {
 		"bar 1.0.0 " + filteredBarMD5 + "\n"
 	if got := verRec.Body.String(); got != want {
 		t.Fatalf("/versions =\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestGemVersionsConditionalNotModifiedSkipsStorageOpen(t *testing.T) {
+	now := time.Now()
+	infoFoo := []byte("---\n1.0.0 |checksum:a\n2.0.0 |checksum:b\n")
+	rawFooMD5 := gem.IndexMD5(infoFoo)
+	versionsFoo, _ := json.Marshal([]gemVersion{
+		{Number: "1.0.0", Platform: "ruby", CreatedAt: now.Add(-10 * 24 * time.Hour).Format(time.RFC3339)},
+		{Number: "2.0.0", Platform: "ruby", CreatedAt: now.Add(-time.Hour).Format(time.RFC3339)},
+	})
+	rawVersions := []byte("created_at: 2026-01-01T00:00:00Z\n---\n" +
+		"foo 1.0.0,2.0.0 " + rawFooMD5 + "\n")
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/info/foo":
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			_, _ = w.Write(infoFoo)
+		case "/api/v1/versions/foo.json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(versionsFoo)
+		case "/versions":
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			_, _ = w.Write(rawVersions)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	proxy, _, store, _ := setupTestProxy(t)
+	proxy.CacheMetadata = true
+	proxy.MetadataTTL = time.Hour
+	proxy.Cooldown = &cooldown.Config{Default: "3d"}
+	proxy.rewrites = newRewriteCache(1 << 20)
+	h := NewGemHandlerWithUpstream(proxy, "http://proxy.test", upstream.URL)
+	router := h.Routes()
+
+	infoRec := httptest.NewRecorder()
+	router.ServeHTTP(infoRec, httptest.NewRequest(http.MethodGet, "/info/foo", nil))
+	if infoRec.Code != http.StatusOK {
+		t.Fatalf("/info/foo status = %d, want 200", infoRec.Code)
+	}
+	filteredFooMD5 := gem.IndexMD5(infoRec.Body.Bytes())
+	wantVersions := "created_at: 2026-01-01T00:00:00Z\n---\n" +
+		"foo 1.0.0 " + filteredFooMD5 + "\n"
+
+	first := httptest.NewRecorder()
+	router.ServeHTTP(first, httptest.NewRequest(http.MethodGet, "/versions", nil))
+	if first.Code != http.StatusOK || first.Body.String() != wantVersions {
+		t.Fatalf("first /versions = (%d, %q), want (200, %q)", first.Code, first.Body.String(), wantVersions)
+	}
+	etag := first.Header().Get("ETag")
+	if etag == "" {
+		t.Fatal("expected ETag on rewritten /versions")
+	}
+
+	opensBefore := store.opens
+	condReq := httptest.NewRequest(http.MethodGet, "/versions", nil)
+	condReq.Header.Set("If-None-Match", etag)
+	condRec := httptest.NewRecorder()
+	router.ServeHTTP(condRec, condReq)
+	if condRec.Code != http.StatusNotModified {
+		t.Fatalf("conditional /versions status = %d, want 304", condRec.Code)
+	}
+	if got := store.opens - opensBefore; got != 0 {
+		t.Fatalf("conditional 304 opened stored /versions %d times, want 0", got)
+	}
+
+	second := httptest.NewRecorder()
+	router.ServeHTTP(second, httptest.NewRequest(http.MethodGet, "/versions", nil))
+	if second.Code != http.StatusOK || second.Body.String() != wantVersions {
+		t.Fatalf("second /versions = (%d, %q), want (200, %q)", second.Code, second.Body.String(), wantVersions)
+	}
+	if ce := second.Header().Get("Content-Encoding"); ce != "" {
+		t.Fatalf("identity request Content-Encoding = %q, want empty", ce)
+	}
+	if got := store.opens - opensBefore; got != 0 {
+		t.Fatalf("cached 200 opened stored /versions %d times, want 0", got)
 	}
 }
