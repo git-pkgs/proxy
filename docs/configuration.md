@@ -1183,10 +1183,9 @@ directories of upstreams no longer configured are only logged, so remove
 those yourself. The proxy locks `cache_dir` while it runs, through a
 `.gitcache-lock` file in it, so a second process given the same directory,
 such as another replica on a shared volume, fails to start; give each its own.
-Repository directories are created with mode `0750` and `proxy-url` with `0640`,
-subject to the process umask, so under a umask such as `022` or `027` members
-of the proxy's group can read cached repositories, including ones fetched with
-`upstream.auth`.
+Repository directories are created with mode `0750`, subject to the process
+umask, so under a umask such as `022` or `027` members of the proxy's group can
+read cached repositories, including ones fetched with `upstream.auth`.
 
 Each repository's directory is named by its path as requested. Where
 `cache_dir` ignores case in file names, as on macOS and Windows by default,

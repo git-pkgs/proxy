@@ -1188,14 +1188,6 @@ func TestClonePermissionsFollowUmask(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	refFile := filepath.Join(tc.tmpDir(), "ref-file")
-	if err := os.WriteFile(refFile, nil, filePermissions); err != nil {
-		t.Fatal(err)
-	}
-	refFileInfo, err := os.Stat(refFile)
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	tc.clone(t, "repo")
 
@@ -1225,7 +1217,8 @@ func TestClonePermissionsFollowUmask(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := urlInfo.Mode().Perm(), refFileInfo.Mode().Perm(); got != want {
-		t.Errorf("%s perm = %04o, want %04o", urlFile, got, want)
+	// The upstream URL can carry credentials.
+	if got := urlInfo.Mode().Perm(); got&0o077 != 0 {
+		t.Errorf("%s perm = %04o, want owner-only", urlFile, got)
 	}
 }

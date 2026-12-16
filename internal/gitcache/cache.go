@@ -51,7 +51,6 @@ const (
 	urlFile             = "proxy-url"
 	usedStamp           = "proxy-used"
 	dirPermissions      = 0o750
-	filePermissions     = 0o640
 	lockFilePermissions = 0o600
 )
 
@@ -192,7 +191,7 @@ func (rp *repo) rememberURL(repoURL string) {
 		return
 	}
 	rp.url.Store(&repoURL)
-	_ = os.WriteFile(filepath.Join(rp.dir, urlFile), []byte(repoURL+"\n"), filePermissions)
+	_ = os.WriteFile(filepath.Join(rp.dir, urlFile), []byte(repoURL+"\n"), lockFilePermissions)
 }
 
 var errLocked = errors.New("locked by another process")
