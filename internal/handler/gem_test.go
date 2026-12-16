@@ -990,7 +990,7 @@ func TestGemVersionsAlwaysIdentityWithGzipAcceptEncoding(t *testing.T) {
 		{Number: "2.0.0", Platform: "ruby", CreatedAt: now.Add(-time.Hour).Format(time.RFC3339)},
 	})
 	rawVersions := []byte("created_at: 2026-01-01T00:00:00Z\n---\n" +
-		"foo 1.0.0,2.0.0 " + rawFooMD5 + "\n")
+		strings.Repeat("bar 1.0.0 00000000000000000000000000000000\n", 200) + "foo 1.0.0,2.0.0 " + rawFooMD5 + "\n")
 
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -1023,7 +1023,7 @@ func TestGemVersionsAlwaysIdentityWithGzipAcceptEncoding(t *testing.T) {
 		t.Fatalf("/info/foo status = %d, want 200", infoRec.Code)
 	}
 	wantVersions := "created_at: 2026-01-01T00:00:00Z\n---\n" +
-		"foo 1.0.0 " + gem.IndexMD5(infoRec.Body.Bytes()) + "\n"
+		strings.Repeat("bar 1.0.0 00000000000000000000000000000000\n", 200) + "foo 1.0.0 " + gem.IndexMD5(infoRec.Body.Bytes()) + "\n"
 
 	const bundlerAcceptEncoding = "gzip;q=1.0,deflate;q=0.6,identity;q=0.3"
 

@@ -608,9 +608,7 @@ func serveRewrittenMetadataAs(w http.ResponseWriter, r *http.Request, m rewritte
 	serveRewrittenMetadataEncoded(w, r, m, contentType, true)
 }
 
-// serveRewrittenMetadataIdentityAs is serveRewrittenMetadataAs for documents
-// that must always be served uncompressed (identity encoding), streaming the
-// gunzipped cached rewrite on a 200 without advertising or negotiating gzip.
+// serveRewrittenMetadataIdentityAs is serveRewrittenMetadataAs without the gzip copy.
 func serveRewrittenMetadataIdentityAs(w http.ResponseWriter, r *http.Request, m rewrittenMetadata, contentType string) {
 	serveRewrittenMetadataEncoded(w, r, m, contentType, false)
 }
