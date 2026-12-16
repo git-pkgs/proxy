@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"math"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -1161,5 +1163,62 @@ func TestFoldCaseKeysShareOneEntry(t *testing.T) {
 	tc.mu.Unlock()
 	if n != 1 {
 		t.Errorf("%d repository entries, want 1", n)
+	}
+}
+
+func TestClonePermissionsFollowUmask(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permission bits are not enforced on Windows")
+	}
+	upstream := newFakeUpstream(t)
+	upstream.newRepo("repo")
+	tc := newTestCache(t, upstream.server.URL, nil)
+
+	// Enable setgid on tmpDir when supported so platforms that propagate setgid
+	// to subdirectories (e.g. Linux) also verify setgid survives cloning.
+	if info, err := os.Stat(tc.tmpDir()); err == nil {
+		_ = os.Chmod(tc.tmpDir(), info.Mode().Perm()|fs.ModeSetgid)
+	}
+
+	refDir := filepath.Join(tc.tmpDir(), "ref-dir")
+	if err := os.Mkdir(refDir, dirPermissions); err != nil {
+		t.Fatal(err)
+	}
+	refDirInfo, err := os.Stat(refDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tc.clone(t, "repo")
+
+	var rp *repo
+	tc.mu.Lock()
+	for _, r := range tc.repos {
+		rp = r
+		break
+	}
+	tc.mu.Unlock()
+	if rp == nil {
+		t.Fatal("expected cached repository entry")
+	}
+
+	dirInfo, err := os.Stat(rp.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := dirInfo.Mode().Perm(), refDirInfo.Mode().Perm(); got != want {
+		t.Errorf("repo dir perm = %04o, want %04o", got, want)
+	}
+	if refDirInfo.Mode()&fs.ModeSetgid != 0 && dirInfo.Mode()&fs.ModeSetgid == 0 {
+		t.Errorf("repo dir mode %v lost setgid bit", dirInfo.Mode())
+	}
+
+	urlInfo, err := os.Stat(filepath.Join(rp.dir, urlFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The upstream URL can carry credentials.
+	if got := urlInfo.Mode().Perm(); got&0o077 != 0 {
+		t.Errorf("%s perm = %04o, want owner-only", urlFile, got)
 	}
 }

@@ -330,28 +330,33 @@ func (c *Cache) clone(ctx context.Context, rp *repo, repoURL string, remote remo
 		return err
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
+	// MkdirTemp creates 0700; Mkdir applies umask and inherits setgid.
+	repoDir := filepath.Join(tmp, "repo")
+	if err := os.Mkdir(repoDir, dirPermissions); err != nil {
+		return err
+	}
 
 	args := []string{"init", "--quiet", "--bare"}
 	if c.reftable {
 		args = append(args, "--ref-format=reftable")
 	}
-	if _, err := c.run(ctx, tmp, args...); err != nil {
+	if _, err := c.run(ctx, repoDir, args...); err != nil {
 		return err
 	}
-	if err := c.fetch(ctx, tmp, repoURL, c.opts.MaxRepoSize, res, refreshFlags, branchesAndTags...); err != nil {
+	if err := c.fetch(ctx, repoDir, repoURL, c.opts.MaxRepoSize, res, refreshFlags, branchesAndTags...); err != nil {
 		return err
 	}
-	if _, err := c.setHead(ctx, tmp, remote, ""); err != nil {
+	if _, err := c.setHead(ctx, repoDir, remote, ""); err != nil {
 		return err
 	}
-	size := dirSize(tmp)
+	size := dirSize(repoDir)
 	if c.opts.MaxRepoSize > 0 && size > c.opts.MaxRepoSize {
 		return ErrTooLarge
 	}
 	if err := os.MkdirAll(filepath.Dir(rp.dir), dirPermissions); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, rp.dir); err != nil {
+	if err := os.Rename(repoDir, rp.dir); err != nil {
 		return fmt.Errorf("moving clone into place: %w", err)
 	}
 	rp.refsWritten.Add(1)
