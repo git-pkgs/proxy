@@ -55,6 +55,7 @@ func TestWithCooldownCopiesProxyFields(t *testing.T) {
 	p.metaDetachSlots = make(chan struct{}, 1)
 	p.refreshing = map[string]*backgroundRefresh{"metadata": {}}
 	p.publishIndexes.entries = map[string]publishIndexEntry{"document": {}}
+	p.timedPublish.put(timedPublishKey{ecosystem: "gem"}, publishTimes{"1.0.0": time.Time{}})
 	p.cooldownWatch.active = map[*cooldownRecorder]struct{}{{}: {}}
 	p.recordedWithheld.until = map[string]time.Time{"version": {}}
 
@@ -70,7 +71,7 @@ func TestWithCooldownCopiesProxyFields(t *testing.T) {
 		switch name {
 		case "Cooldown", "ShortestCooldown", "LongestCooldown", "shared":
 			continue
-		case "fetchMu", "inFlight", "detachSlots", "metaMu", "inFlightMeta", "simpleRootFills", "metaDetachSlots", "refreshing", "refreshes", "detached", "publishIndexes", "cooldownWatch", "recordedWithheld", "viewCooldown":
+		case "fetchMu", "inFlight", "detachSlots", "metaMu", "inFlightMeta", "simpleRootFills", "metaDetachSlots", "refreshing", "refreshes", "detached", "publishIndexes", "timedPublish", "cooldownWatch", "recordedWithheld", "viewCooldown":
 			if !after.IsZero() {
 				t.Errorf("view field %s is not empty", name)
 			}
