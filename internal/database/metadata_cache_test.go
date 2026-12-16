@@ -404,51 +404,83 @@ func TestMetadataCacheTimesOffUTC(t *testing.T) {
 	})
 }
 
-// TestRefreshMetadataCache checks that a refresh moves only fetched_at on, and
-// only while the row still records the digest it was asked for.
-func TestRefreshMetadataCache(t *testing.T) {
-	db := setupMetadataCacheDB(t)
-	fetched := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
-	entry := &MetadataCacheEntry{
+// confirmTestEntry stores the row the TestConfirmMetadataCache tests
+// confirm, fetched an hour ago, and returns it as read back.
+func confirmTestEntry(t *testing.T, db *DB) *MetadataCacheEntry {
+	t.Helper()
+	if err := db.UpsertMetadataCache(&MetadataCacheEntry{
 		Ecosystem:     testEcosystemNPM,
 		Name:          "lodash",
 		StoragePath:   "_metadata/npm/lodash/metadata",
 		ETag:          sql.NullString{String: `"abc123"`, Valid: true},
 		ContentDigest: sql.NullString{String: "sha256:aaaa", Valid: true},
 		Size:          sql.NullInt64{Int64: 1024, Valid: true},
-		FetchedAt:     sql.NullTime{Time: fetched, Valid: true},
-	}
-	if err := db.UpsertMetadataCache(entry); err != nil {
+		FetchedAt:     sql.NullTime{Time: time.Now().Add(-time.Hour).UTC().Truncate(time.Second), Valid: true},
+	}); err != nil {
 		t.Fatal(err)
 	}
+	entry, err := db.GetMetadataCache(testEcosystemNPM, "lodash")
+	if err != nil || entry == nil {
+		t.Fatalf("GetMetadataCache = %v, %v", entry, err)
+	}
+	return entry
+}
 
-	refreshed, err := db.RefreshMetadataCache(testEcosystemNPM, "lodash", "sha256:bbbb", time.Now())
-	if err != nil || refreshed {
-		t.Fatalf("refresh with another digest = %v, %v, want false", refreshed, err)
-	}
-	if got, _ := db.GetMetadataCache(testEcosystemNPM, "lodash"); !got.FetchedAt.Time.Equal(fetched) {
-		t.Errorf("fetched_at = %v after a refresh with another digest, want %v", got.FetchedAt.Time, fetched)
-	}
+const confirmTestUpstream = "https://registry.npmjs.org/lodash"
 
-	now := time.Now().Truncate(time.Second)
-	refreshed, err = db.RefreshMetadataCache(testEcosystemNPM, "lodash", "sha256:aaaa", now)
-	if err != nil || !refreshed {
-		t.Fatalf("refresh = %v, %v, want true", refreshed, err)
-	}
-	got, err := db.GetMetadataCache(testEcosystemNPM, "lodash")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !got.FetchedAt.Time.Equal(now) {
-		t.Errorf("fetched_at = %v, want %v", got.FetchedAt.Time, now)
-	}
-	if got.ETag.String != `"abc123"` || got.ContentDigest.String != "sha256:aaaa" || got.Size.Int64 != 1024 || got.StoragePath != entry.StoragePath {
-		t.Errorf("refresh changed the row: %+v", got)
-	}
+// TestConfirmMetadataCache checks that a confirmation changes a row only
+// while it still records the digest it was asked for.
+func TestConfirmMetadataCache(t *testing.T) {
+	runWithBothDatabases(t, func(t *testing.T, db *DB) {
+		before := confirmTestEntry(t, db)
+		confirmed, err := db.ConfirmMetadataCache(testEcosystemNPM, "lodash", "sha256:bbbb", confirmTestUpstream, time.Now())
+		if err != nil || confirmed != nil {
+			t.Fatalf("confirm with another digest = %+v, %v, want nil", confirmed, err)
+		}
+		if got, _ := db.GetMetadataCache(testEcosystemNPM, "lodash"); *got != *before {
+			t.Errorf("row after a confirmation with another digest = %+v, want %+v", got, before)
+		}
+		confirmed, err = db.ConfirmMetadataCache(testEcosystemNPM, "missing", "sha256:aaaa", confirmTestUpstream, time.Now())
+		if err != nil || confirmed != nil {
+			t.Errorf("confirm of a missing row = %+v, %v, want nil", confirmed, err)
+		}
+	})
+}
 
-	if refreshed, err := db.RefreshMetadataCache(testEcosystemNPM, "missing", "sha256:aaaa", now); err != nil || refreshed {
-		t.Errorf("refresh of a missing row = %v, %v, want false", refreshed, err)
-	}
+// TestConfirmMetadataCacheRecords checks that a confirmation moves fetched_at
+// on, records a missing upstream URL and the access, leaves the document as
+// it is, and returns the row as it then reads.
+func TestConfirmMetadataCacheRecords(t *testing.T) {
+	runWithBothDatabases(t, func(t *testing.T, db *DB) {
+		before := confirmTestEntry(t, db)
+		now := time.Now().Truncate(time.Second)
+		confirmed, err := db.ConfirmMetadataCache(testEcosystemNPM, "lodash", "sha256:aaaa", confirmTestUpstream, now)
+		if err != nil || confirmed == nil {
+			t.Fatalf("confirm = %+v, %v, want the row", confirmed, err)
+		}
+		got, err := db.GetMetadataCache(testEcosystemNPM, "lodash")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if *confirmed != *got {
+			t.Errorf("confirm returned %+v, but the row reads %+v", confirmed, got)
+		}
+		if !got.FetchedAt.Time.Equal(now) || got.UpstreamURL.String != confirmTestUpstream {
+			t.Errorf("fetched_at, upstream_url = %v, %q, want %v, %q", got.FetchedAt.Time, got.UpstreamURL.String, now, confirmTestUpstream)
+		}
+		if !got.LastAccessedAt.Valid || got.LastAccessedAt.Time.Before(before.LastAccessedAt.Time) {
+			t.Errorf("last_accessed_at = %v, want it moved on from %v", got.LastAccessedAt, before.LastAccessedAt)
+		}
+		if got.ETag != before.ETag || got.ContentDigest != before.ContentDigest || got.Size != before.Size || got.StoragePath != before.StoragePath {
+			t.Errorf("confirm changed the document: %+v, was %+v", got, before)
+		}
+
+		// A recorded URL is kept.
+		confirmed, err = db.ConfirmMetadataCache(testEcosystemNPM, "lodash", "sha256:aaaa", "https://mirror.example/lodash", now)
+		if err != nil || confirmed == nil || confirmed.UpstreamURL.String != confirmTestUpstream {
+			t.Errorf("confirm from elsewhere = %+v, %v, want upstream_url %q kept", confirmed, err, confirmTestUpstream)
+		}
+	})
 }
 
 // TestExpireMetadataCache checks that expiring clears fetched_at only on the
