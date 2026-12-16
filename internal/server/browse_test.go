@@ -926,40 +926,57 @@ func TestFirstBrowsableArtifact(t *testing.T) {
 		return database.Artifact{Filename: filename}
 	}
 
+	corp := "_repo/corp-0123456789abcdef/"
 	tests := []struct {
-		name      string
-		artifacts []database.Artifact
-		want      string
+		name       string
+		artifacts  []database.Artifact
+		repository string
+		want       string
 	}{
-		{"no artifacts", nil, ""},
+		{"no artifacts", nil, "", ""},
 		{
 			"sidecar only is not browsable",
 			[]database.Artifact{cached("foo-1.0-py3-none-any.whl.metadata")},
-			"",
+			"", "",
 		},
 		{
 			// '-' (0x2D) sorts before '.' (0x2E), so the sidecar precedes the
 			// sdist in the filename-ordered list the query returns.
 			"sidecar sorting ahead of the sdist is skipped",
 			[]database.Artifact{cached("foo-1.0-py3-none-any.whl.metadata"), cached("foo-1.0.tar.gz")},
-			"foo-1.0.tar.gz",
+			"", "foo-1.0.tar.gz",
 		},
 		{
 			"sidecar skipped in favour of its own wheel",
 			[]database.Artifact{cached("foo-1.0-py3-none-any.whl.metadata"), cached("foo-1.0-py3-none-any.whl")},
-			"foo-1.0-py3-none-any.whl",
+			"", "foo-1.0-py3-none-any.whl",
 		},
 		{
 			"uncached archive is still not selected",
 			[]database.Artifact{cached("foo-1.0.tar.gz.metadata"), uncached("foo-1.0.tar.gz")},
-			"",
+			"", "",
 		},
-		{"plain sdist", []database.Artifact{cached("foo-1.0.tar.gz")}, "foo-1.0.tar.gz"},
+		{"plain sdist", []database.Artifact{cached("foo-1.0.tar.gz")}, "", "foo-1.0.tar.gz"},
+		{
+			// A named repository records its files under the same version.
+			"default upstream skips a named repository's file",
+			[]database.Artifact{cached(corp + "foo-1.0.tar.gz"), cached("foo-1.0.tar.gz")},
+			"",
+			"foo-1.0.tar.gz",
+		},
+		{
+			"named repository takes its own file",
+			[]database.Artifact{cached(corp + "foo-1.0.tar.gz"), cached("foo-1.0.tar.gz")},
+			"corp",
+			corp + "foo-1.0.tar.gz",
+		},
+		{"named repository without a file", []database.Artifact{cached("foo-1.0.tar.gz")}, "corp", ""},
+		{"default upstream without a file", []database.Artifact{cached(corp + "foo-1.0.tar.gz")}, "", ""},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := firstBrowsableArtifact(tt.artifacts)
+			got := firstBrowsableArtifact(tt.artifacts, tt.repository)
 
 			if tt.want == "" {
 				if got != nil {
@@ -975,5 +992,73 @@ func TestFirstBrowsableArtifact(t *testing.T) {
 				t.Errorf("firstBrowsableArtifact() = %q, want %q", got.Filename, tt.want)
 			}
 		})
+	}
+}
+
+// A named repository records its files under the default upstream's version
+// PURL, so browsing and comparing pick the upstream by the repository
+// parameter.
+func TestBrowseNamedRepository(t *testing.T) {
+	ts := newTestServer(t)
+	defer ts.close()
+	seedCompareVersions(t, ts)
+
+	artifactsDir := filepath.Join(ts.tempDir, "artifacts")
+	corpArchive := createArchiveWithContent(t, map[string]string{"CORP.md": "corp\n"})
+	if err := os.WriteFile(filepath.Join(artifactsDir, "corp.tar.gz"), corpArchive, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.db.UpsertArtifact(&database.Artifact{
+		VersionPURL: "pkg:npm/test-compare@1.0.0",
+		Filename:    "_repo/corp-0123456789abcdef/test-compare-1.0.0.tgz",
+		UpstreamURL: "https://npm.corp.example/test-compare/-/test-compare-1.0.0.tgz",
+		StoragePath: sql.NullString{String: "corp.tar.gz", Valid: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	get := func(target string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		ts.handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, target, nil))
+		return w
+	}
+
+	for _, tt := range []struct {
+		query, want, notWant string
+	}{
+		{"", "README.md", "CORP.md"},
+		{"&repository=corp", "CORP.md", "README.md"},
+	} {
+		w := get("/ui/api/browse/npm/test-compare/1.0.0?path=" + tt.query)
+		if w.Code != http.StatusOK {
+			t.Fatalf("list %q: status %d: %s", tt.query, w.Code, w.Body.String())
+		}
+		if body := w.Body.String(); !strings.Contains(body, tt.want) || strings.Contains(body, tt.notWant) {
+			t.Errorf("list %q = %s, want %s and not %s", tt.query, body, tt.want, tt.notWant)
+		}
+	}
+	if w := get("/ui/api/browse/npm/test-compare/1.0.0/file/CORP.md?repository=corp"); w.Code != http.StatusOK || w.Body.String() != "corp\n" {
+		t.Errorf("repository file: status %d, body %q", w.Code, w.Body.String())
+	}
+	if w := get("/ui/api/browse/npm/test-compare/1.0.0/file/CORP.md"); w.Code != http.StatusNotFound {
+		t.Errorf("repository file from the default upstream: status %d, want 404", w.Code)
+	}
+	if w := get("/ui/api/browse/npm/test-compare/2.0.0?repository=corp"); w.Code != http.StatusNotFound {
+		t.Errorf("version the repository didn't cache: status %d, want 404", w.Code)
+	}
+	if w := get("/ui/api/compare/npm/test-compare/1.0.0/2.0.0?repository=corp"); w.Code != http.StatusNotFound {
+		t.Errorf("compare with a version the repository didn't cache: status %d, want 404", w.Code)
+	}
+	if w := get("/ui/api/compare/npm/test-compare/1.0.0/2.0.0"); w.Code != http.StatusOK || strings.Contains(w.Body.String(), "CORP.md") {
+		t.Errorf("default upstream compare: status %d, body %s", w.Code, w.Body.String())
+	}
+
+	for _, page := range []string{
+		"/ui/package/npm/test-compare/1.0.0/browse?repository=corp",
+		"/ui/package/npm/test-compare/compare/1.0.0...2.0.0?repository=corp",
+	} {
+		w := get(page)
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "const repository = 'corp';") {
+			t.Errorf("%s: status %d, page doesn't pass the repository to its API calls", page, w.Code)
+		}
 	}
 }

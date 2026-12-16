@@ -280,3 +280,46 @@ func section(t *testing.T, body, marker string) string {
 	}
 	return rest
 }
+
+func TestUpstreamEcosystemsListNamedRepositories(t *testing.T) {
+	u := config.Default().Upstream
+	u.Repositories = map[string]config.RepositoryUpstreams{
+		"zeta": {"cargo": "https://cargo.zeta.example/index", "cargo_download": "https://crates.zeta.example"},
+		"corp": {
+			"cargo": "https://cargo.corp.example/index", "cargo_download": "https://crates.corp.example",
+			"pypi": "https://pypi.corp.example", "pypi_download": "https://files.corp.example",
+		},
+	}
+	var cargo, pypi []UpstreamRow
+	for _, e := range upstreamEcosystems("http://proxy.test", &u) {
+		switch e.Key {
+		case "cargo":
+			cargo = e.Upstreams
+		case "pypi":
+			pypi = e.Upstreams
+		}
+	}
+	// The default upstreams first, then each repository's by name.
+	want := []UpstreamRow{
+		{Setting: "upstream.cargo", Path: "http://proxy.test/cargo/", host: "index.crates.io"},
+		{Setting: "upstream.cargo_download", Path: "http://proxy.test/cargo/", host: "static.crates.io"},
+		{Setting: "upstream.repositories.corp.cargo", Path: "http://proxy.test/repo/corp/cargo/", host: "cargo.corp.example"},
+		{Setting: "upstream.repositories.corp.cargo_download", Path: "http://proxy.test/repo/corp/cargo/", host: "crates.corp.example"},
+		{Setting: "upstream.repositories.zeta.cargo", Path: "http://proxy.test/repo/zeta/cargo/", host: "cargo.zeta.example"},
+		{Setting: "upstream.repositories.zeta.cargo_download", Path: "http://proxy.test/repo/zeta/cargo/", host: "crates.zeta.example"},
+	}
+	if !slices.Equal(cargo, want) {
+		t.Errorf("cargo rows = %+v\nwant %+v", cargo, want)
+	}
+	// zeta serves no PyPI index.
+	var settings []string
+	for _, row := range pypi {
+		settings = append(settings, row.Setting)
+	}
+	if want := []string{"upstream.pypi", "upstream.pypi_download", "upstream.repositories.corp.pypi", "upstream.repositories.corp.pypi_download"}; !slices.Equal(settings, want) {
+		t.Errorf("pypi rows = %v, want %v", settings, want)
+	}
+	if !slices.Contains(upstreamHosts(&u), "crates.zeta.example") {
+		t.Error("a repository's upstream hosts aren't tracked for its status")
+	}
+}

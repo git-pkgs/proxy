@@ -1437,8 +1437,16 @@ and versions it holds back are not listed on the package page.
 [Cooldown profiles](#cooldown-profiles) apply to repositories too:
 `/cooldown/3d/repo/corp/cargo/` serves the `corp` repository under the `3d`
 policy. Credentials for a repository's upstreams go in `upstream.auth` like
-any other (see [URL matching](#url-matching)). `proxy mirror`, the mirror
-API and the upstreams page don't know named repositories yet.
+any other (see [URL matching](#url-matching)). `proxy mirror` and the mirror
+API don't know named repositories yet.
+
+The upstreams page lists a repository's upstreams under their ecosystem, as
+`upstream.repositories.corp.cargo` at `/repo/corp/cargo/`. Its files are
+recorded under the same package versions as the default upstream's, so the
+version page lists them in a group of their own, and browsing, comparing and
+deleting a version's files take a `repository` parameter to reach them
+(`/ui/package/cargo/demo/1.0.0/browse?repository=corp`). Without it they
+work on the default upstream's files.
 
 This field has no environment variable, as with the other named upstream maps.
 
@@ -2454,6 +2462,8 @@ curl -X DELETE 'http://localhost:8080/api/cache/maven/com.google.guava:guava/32.
 ```
 
 The name is the package name the UI shows, for example `group:artifact` for Maven. An RPM package's `filename` is its path under `upstream.rpm` (`updates/40/Everything/x86_64/Packages/c/curl-8.6.0-10.fc40.x86_64.rpm`), since repositories under one upstream can ship different files under one name. The response lists the deleted files. The next request for a deleted file fetches it from the upstream again. The stored bytes are removed after the same delay as a replaced artifact, so downloads already in progress can finish.
+
+A whole-version delete removes the default upstream's files. Add `repository=corp` to remove those of the [named repository](#named-repositories) `corp` instead, which are recorded under the same version. `filename` takes a file by the name the version page lists for deletion, whichever upstream it came from.
 
 Pushed archives are not touched: a whole-version delete skips them, and naming one answers 409. Delete those through the [hosted API](#hosted-packages).
 

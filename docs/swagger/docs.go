@@ -123,7 +123,7 @@ const docTemplate = `{
         },
         "/api/cache/{ecosystem}/{name}/{version}": {
             "delete": {
-                "description": "Removes the cached files of name@version, or only the one named by filename, so the next request fetches them from the upstream again. Pushed archives are not touched; delete those through /api/hosted.",
+                "description": "Removes the cached files of name@version from the default upstream or the named repository, or only the one named by filename, so the next request fetches them from the upstream again. Pushed archives are not touched; delete those through /api/hosted.",
                 "produces": [
                     "application/json"
                 ],
@@ -155,8 +155,14 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
-                        "description": "Delete only this file",
+                        "description": "Delete only this file, by the name the version page lists it under",
                         "name": "filename",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Without filename, delete the files of this named repository of upstream.repositories instead of the default upstream's",
+                        "name": "repository",
                         "in": "query"
                     }
                 ],
@@ -841,6 +847,12 @@ const docTemplate = `{
                         "description": "Directory path inside the archive",
                         "name": "path",
                         "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Named repository of upstream.repositories the artifact was cached from; the default upstream if empty",
+                        "name": "repository",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -903,6 +915,12 @@ const docTemplate = `{
                         "name": "filepath",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Named repository of upstream.repositories the artifact was cached from; the default upstream if empty",
+                        "name": "repository",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -971,6 +989,12 @@ const docTemplate = `{
                         "name": "toVersion",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Named repository of upstream.repositories both artifacts were cached from; the default upstream if empty",
+                        "name": "repository",
+                        "in": "query"
                     }
                 ],
                 "responses": {

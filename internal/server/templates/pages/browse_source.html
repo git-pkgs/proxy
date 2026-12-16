@@ -12,7 +12,7 @@
         <span>Browse Source</span>
     </nav>
     <h1 class="text-3xl font-bold">Browse Source</h1>
-    <p class="text-gray-600 dark:text-gray-400">{{.PackageName}}@{{.Version}}</p>
+    <p class="text-gray-600 dark:text-gray-400">{{.PackageName}}@{{.Version}}{{if .Repository}} from repository <span class="font-mono">{{.Repository}}</span>{{end}}</p>
 </div>
 
 <div class="grid md:grid-cols-4 gap-6">
@@ -55,6 +55,10 @@ const packageName = '{{.PackageName}}';
 // used here: a version such as "release/1" or "v1?build" would otherwise change
 // the request path rather than travel inside it.
 const versionPath = '{{.EscapedVersion}}';
+// The named repository whose files are browsed, empty for the default
+// upstream's: both are cached under the same version.
+const repository = '{{.Repository}}';
+const repositoryParam = repository ? 'repository=' + encodeURIComponent(repository) : '';
 let currentPath = '';
 
 // Escape a string for safe interpolation into HTML attributes and content.
@@ -68,7 +72,7 @@ function escapeHTML(str) {
 // Load file tree for a directory
 async function loadFileTree(path = '') {
     try {
-        const url = `/ui/api/browse/${ecosystem}/${packageName}/${versionPath}?path=${encodeURIComponent(path)}`;
+        const url = `/ui/api/browse/${ecosystem}/${packageName}/${versionPath}?path=${encodeURIComponent(path)}${repositoryParam ? '&' + repositoryParam : ''}`;
         const response = await fetch(url);
         if (!response.ok) throw new Error('Failed to load directory');
 
@@ -141,7 +145,7 @@ function renderFileTree(files, basePath) {
 async function loadFile(path) {
     try {
         const encodedPath = path.split('/').map(encodeURIComponent).join('/');
-        const url = `/ui/api/browse/${ecosystem}/${packageName}/${versionPath}/file/${encodedPath}`;
+        const url = `/ui/api/browse/${ecosystem}/${packageName}/${versionPath}/file/${encodedPath}${repositoryParam ? '?' + repositoryParam : ''}`;
         const response = await fetch(url);
         if (!response.ok) throw new Error('Failed to load file');
 

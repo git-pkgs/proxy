@@ -16,13 +16,14 @@ type CacheDeleteResponse struct {
 
 // handleCacheDelete handles DELETE /api/cache/{ecosystem}/{name}/{version}
 // @Summary Delete cached artifacts
-// @Description Removes the cached files of name@version, or only the one named by filename, so the next request fetches them from the upstream again. Pushed archives are not touched; delete those through /api/hosted.
+// @Description Removes the cached files of name@version from the default upstream or the named repository, or only the one named by filename, so the next request fetches them from the upstream again. Pushed archives are not touched; delete those through /api/hosted.
 // @Tags cache
 // @Produce json
 // @Param ecosystem path string true "Ecosystem"
 // @Param name path string true "Package name as shown in the UI, e.g. com.google.guava:guava for Maven"
 // @Param version path string true "Version"
-// @Param filename query string false "Delete only this file"
+// @Param filename query string false "Delete only this file, by the name the version page lists it under"
+// @Param repository query string false "Without filename, delete the files of this named repository of upstream.repositories instead of the default upstream's"
 // @Success 200 {object} CacheDeleteResponse
 // @Failure 400 {object} ErrorResponse
 // @Failure 404 {object} ErrorResponse
@@ -40,7 +41,7 @@ func (s *Server) handleCacheDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	last := len(segments) - 1
 	ecosystem, name, version := chi.URLParam(r, "ecosystem"), strings.Join(segments[:last], "/"), segments[last]
-	filename := r.URL.Query().Get("filename")
+	filename, repository := r.URL.Query().Get("filename"), r.URL.Query().Get("repository")
 
 	versionPURL := s.cachedVersionPURL(ecosystem, name, version)
 	if versionPURL == "" {
@@ -57,6 +58,11 @@ func (s *Server) handleCacheDelete(w http.ResponseWriter, r *http.Request) {
 	deleted := []string{}
 	for _, art := range artifacts {
 		if filename != "" && art.Filename != filename {
+			continue
+		}
+		// A named repository records its files under the default
+		// upstream's version PURL, so a whole-version delete picks one.
+		if filename == "" && artifactRepository(art) != repository {
 			continue
 		}
 		if !art.StoragePath.Valid {
