@@ -779,6 +779,18 @@ func serveNPM(t *testing.T, h *NPMHandler, method, target string, body io.Reader
 	return w
 }
 
+// serveNPMHead marks the request with ServingHead the way production
+// middleware does, so cache hits answer from the database record without
+// opening storage.
+func serveNPMHead(t *testing.T, h *NPMHandler, target string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodHead, target, nil)
+	req = req.WithContext(ServingHead(req.Context()))
+	w := httptest.NewRecorder()
+	h.Routes().ServeHTTP(w, req)
+	return w
+}
+
 func TestNPMAuditRelaysRequestAndResponse(t *testing.T) {
 	const report = `{"actions":[],"advisories":{},"metadata":{"vulnerabilities":{"total":0}}}`
 	const payload = `{"name":"app","requires":{"lodash":"^4.17.21"},"dependencies":{}}`
@@ -1451,7 +1463,7 @@ func TestNPMPingRelaysUpstream(t *testing.T) {
 
 // TestNPMHeadPackument checks that packuments answer HEAD, which pnpm 12
 // sends before fetching each one. Registry endpoints under /-/ that are not
-// tarballs still only answer GET.
+// .tgz tarballs still only answer GET.
 func TestNPMHeadPackument(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/testpkg" {
@@ -1465,13 +1477,13 @@ func TestNPMHeadPackument(t *testing.T) {
 	h := &NPMHandler{proxy: testProxy(), upstreamURL: upstream.URL, proxyURL: "http://proxy.local"}
 
 	get := serveNPM(t, h, http.MethodGet, "/testpkg", nil, nil)
-	head := serveNPM(t, h, http.MethodHead, "/testpkg", nil, nil)
+	head := serveNPMHead(t, h, "/testpkg")
 	if head.Code != http.StatusOK || head.Header().Get("ETag") == "" || head.Header().Get("ETag") != get.Header().Get("ETag") {
 		t.Errorf("HEAD /testpkg = %d, ETag %q; want 200 with GET's ETag %q", head.Code, head.Header().Get("ETag"), get.Header().Get("ETag"))
 	}
 
-	for _, path := range []string{"/-/ping", "/-/v1/search", "/-/package/testpkg/dist-tags"} {
-		if w := serveNPM(t, h, http.MethodHead, path, nil, nil); w.Code != http.StatusMethodNotAllowed {
+	for _, path := range []string{"/-/ping", "/-/v1/search", "/-/package/testpkg/dist-tags", "/testpkg/-/not-a-tarball"} {
+		if w := serveNPMHead(t, h, path); w.Code != http.StatusMethodNotAllowed {
 			t.Errorf("HEAD %s = %d, want %d", path, w.Code, http.StatusMethodNotAllowed)
 		}
 	}
@@ -1479,14 +1491,20 @@ func TestNPMHeadPackument(t *testing.T) {
 
 // TestNPMHeadTarball checks that tarballs answer HEAD the same way npmjs and
 // Artifactory remotes expect: status and headers from a GET, with an empty body.
+// Cases cover cache miss (acquires like GET), cache hit under ServingHead, and
+// cooldown withholding — the paths Artifactory probes hit in practice.
 func TestNPMHeadTarball(t *testing.T) {
 	now := time.Now()
 	packument := `{
 		"name": "testpkg",
-		"time": {"1.0.0": "` + now.Add(-30*24*time.Hour).Format(time.RFC3339) + `"},
-		"versions": {"1.0.0": {}}
+		"time": {
+			"1.0.0": "` + now.Add(-30*24*time.Hour).Format(time.RFC3339) + `",
+			"2.0.0": "` + now.Add(-1*time.Hour).Format(time.RFC3339) + `"
+		},
+		"versions": {"1.0.0": {}, "2.0.0": {}}
 	}`
 	const tarballBody = "tarball data"
+	const tarballPath = "/testpkg/-/testpkg-1.0.0.tgz"
 
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", contentTypeJSON)
@@ -1494,27 +1512,78 @@ func TestNPMHeadTarball(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	proxy, _, _, fetcher := setupTestProxy(t)
-	proxy.HTTPClient = upstream.Client()
-	fetcher.artifact = &fetch.Artifact{
-		Body:        io.NopCloser(strings.NewReader(tarballBody)),
-		ContentType: "application/octet-stream",
-	}
-	h := NewNPMHandler(proxy, "http://proxy.test", upstream.URL)
+	t.Run("uncached HEAD acquires then answers empty body", func(t *testing.T) {
+		proxy, _, _, fetcher := setupTestProxy(t)
+		proxy.HTTPClient = upstream.Client()
+		fetcher.artifact = &fetch.Artifact{
+			Body:        io.NopCloser(strings.NewReader(tarballBody)),
+			ContentType: "application/octet-stream",
+		}
+		h := NewNPMHandler(proxy, "http://proxy.test", upstream.URL)
 
-	get := serveNPM(t, h, http.MethodGet, "/testpkg/-/testpkg-1.0.0.tgz", nil, nil)
-	if get.Code != http.StatusOK {
-		t.Fatalf("GET tarball = %d, want 200; body %q", get.Code, get.Body.String())
-	}
+		head := serveNPMHead(t, h, tarballPath)
+		if head.Code != http.StatusOK {
+			t.Fatalf("HEAD miss = %d, want 200; body %q", head.Code, head.Body.String())
+		}
+		if head.Body.Len() != 0 {
+			t.Errorf("HEAD miss body length = %d, want 0", head.Body.Len())
+		}
+		if !fetcher.fetchCalled {
+			t.Error("uncached HEAD did not fetch the tarball")
+		}
+		if cl := head.Header().Get("Content-Length"); cl != "" && cl != strconv.Itoa(len(tarballBody)) {
+			t.Errorf("HEAD miss Content-Length = %q, want %d or empty", cl, len(tarballBody))
+		}
+	})
 
-	head := serveNPM(t, h, http.MethodHead, "/testpkg/-/testpkg-1.0.0.tgz", nil, nil)
-	if head.Code != http.StatusOK {
-		t.Fatalf("HEAD tarball = %d, want 200; body %q", head.Code, head.Body.String())
-	}
-	if head.Body.Len() != 0 {
-		t.Errorf("HEAD tarball body length = %d, want 0", head.Body.Len())
-	}
-	if cl := head.Header().Get("Content-Length"); cl != "" && cl != strconv.Itoa(len(tarballBody)) && cl != strconv.Itoa(get.Body.Len()) {
-		t.Errorf("HEAD Content-Length = %q, want matching GET size or empty", cl)
-	}
+	t.Run("cached HEAD matches GET headers with empty body", func(t *testing.T) {
+		proxy, _, _, fetcher := setupTestProxy(t)
+		proxy.HTTPClient = upstream.Client()
+		fetcher.artifact = &fetch.Artifact{
+			Body:        io.NopCloser(strings.NewReader(tarballBody)),
+			ContentType: "application/octet-stream",
+		}
+		h := NewNPMHandler(proxy, "http://proxy.test", upstream.URL)
+
+		get := serveNPM(t, h, http.MethodGet, tarballPath, nil, nil)
+		if get.Code != http.StatusOK {
+			t.Fatalf("GET tarball = %d, want 200; body %q", get.Code, get.Body.String())
+		}
+		fetcher.fetchCalled = false
+
+		head := serveNPMHead(t, h, tarballPath)
+		if head.Code != http.StatusOK {
+			t.Fatalf("HEAD hit = %d, want 200; body %q", head.Code, head.Body.String())
+		}
+		if head.Body.Len() != 0 {
+			t.Errorf("HEAD hit body length = %d, want 0", head.Body.Len())
+		}
+		if fetcher.fetchCalled {
+			t.Error("cached HEAD fetched upstream again")
+		}
+		if cl := head.Header().Get("Content-Length"); cl != "" && cl != strconv.Itoa(len(tarballBody)) && cl != strconv.Itoa(get.Body.Len()) {
+			t.Errorf("HEAD hit Content-Length = %q, want matching GET size or empty", cl)
+		}
+	})
+
+	t.Run("HEAD inside cooldown is withheld", func(t *testing.T) {
+		proxy, _, _, fetcher := setupTestProxy(t)
+		proxy.HTTPClient = upstream.Client()
+		proxy.Cooldown = &cooldown.Config{Default: "7d"}
+		fetcher.artifact = &fetch.Artifact{
+			Body:        io.NopCloser(strings.NewReader(tarballBody)),
+			ContentType: "application/octet-stream",
+		}
+		h := NewNPMHandler(proxy, "http://proxy.test", upstream.URL)
+
+		if w := serveNPMHead(t, h, "/testpkg/-/testpkg-2.0.0.tgz"); w.Code != http.StatusNotFound {
+			t.Errorf("HEAD in-cooldown = %d, want %d", w.Code, http.StatusNotFound)
+		}
+		if fetcher.fetchCalled {
+			t.Error("HEAD inside cooldown fetched the tarball")
+		}
+		if w := serveNPMHead(t, h, tarballPath); w.Code != http.StatusOK || w.Body.Len() != 0 {
+			t.Errorf("HEAD outside cooldown = %d body %d, want 200 empty", w.Code, w.Body.Len())
+		}
+	})
 }

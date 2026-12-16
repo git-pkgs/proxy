@@ -105,13 +105,15 @@ func (h *NPMHandler) Routes() http.Handler {
 		// pnpm 12 checks packuments with HEAD before fetching them.
 		// Artifactory and similar registry remotes also probe tarballs with
 		// HEAD before downloading; answer those too. net/http leaves out the body.
+		// Only .tgz under /-/ is treated as a tarball; other /-/ paths stay 405
+		// (GET still reaches handleDownload and may 400 on a bad filename).
 		if r.Method == http.MethodHead {
 			if isPackumentPath(r.URL.Path) {
 				h.handlePackageMetadata(w, r)
 				return
 			}
 			path := strings.TrimPrefix(r.URL.Path, "/")
-			if strings.Contains(path, "/-/") {
+			if strings.Contains(path, "/-/") && strings.HasSuffix(path, ".tgz") {
 				h.handleDownload(w, r)
 				return
 			}
