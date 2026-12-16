@@ -31,7 +31,8 @@ const (
 )
 
 const serveEnvHelp = `Environment Variables:
-  PROXY_LISTEN           Listen address
+  PROXY_LISTEN           Listen address, or unix:/path for a Unix socket
+  PROXY_LISTEN_MODE      Permissions of the Unix socket (default 0660)
   PROXY_BASE_URL         Public URL
   PROXY_STORAGE_URL      Storage URL (file:// or s3://)
   PROXY_STORAGE_PATH     Storage directory (deprecated)
@@ -119,7 +120,7 @@ func (opts *serveOptions) addFlags(cmd *cobra.Command) {
 	fs := cmd.Flags()
 	fs.BoolVarP(&opts.quiet, "quiet", "q", false, "Suppress non-error diagnostics during configuration checks")
 	fs.StringVarP(&opts.configPath, "config", "c", "", "Path to configuration file (YAML or JSON)")
-	fs.StringVar(&opts.listen, "listen", "", "Address to listen on")
+	fs.StringVar(&opts.listen, "listen", "", "Address to listen on, or unix:/path for a Unix socket")
 	fs.StringVar(&opts.baseURL, "base-url", "", "Public URL of this proxy")
 	fs.StringVar(&opts.storageURL, "storage-url", "", "Storage URL (file:// or s3://)")
 	fs.StringVar(&opts.storagePath, "storage-path", "", "Path to artifact storage directory (deprecated, use --storage-url)")
@@ -153,6 +154,17 @@ func runServe(opts *serveOptions, build Build) error {
 			return fmt.Errorf("control socket: %w", err)
 		}
 		defer func() { _ = listener.Close() }()
+	}
+
+	// The server binds a TCP address itself; a Unix socket is bound here.
+	var serveListeners []net.Listener
+	if path, ok := cfg.UnixSocket(); ok {
+		ln, err := listenUnix(path, cfg.SocketMode())
+		if err != nil {
+			return fmt.Errorf("listen socket: %w", err)
+		}
+		defer func() { _ = ln.Close() }()
+		serveListeners = append(serveListeners, ln)
 	}
 
 	// Create and start server
@@ -189,7 +201,7 @@ func runServe(opts *serveOptions, build Build) error {
 		}
 	}()
 	errCh := make(chan error, 1)
-	go func() { errCh <- srv.Start() }()
+	go func() { errCh <- srv.Start(serveListeners...) }()
 	var quit net.Conn
 	select {
 	case <-ctx.Done():

@@ -141,6 +141,9 @@ func (s *MirrorSchedule) IntervalDuration() time.Duration {
 // expected to. The server logs them at startup.
 func (c *Config) Warnings() []string {
 	var warnings []string
+	if _, unix := c.UnixSocket(); c.ListenMode != "" && !unix {
+		warnings = append(warnings, "listen_mode only applies when listen is a Unix socket (unix:/path)")
+	}
 	if c.Mirror.Refresh != nil && !c.CacheMetadata {
 		warnings = append(warnings, "mirror.refresh without cache_metadata does not refresh Debian, Alpine or RPM packages: their indexes are found through the metadata cache")
 	}

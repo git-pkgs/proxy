@@ -71,7 +71,8 @@
 //
 // Environment Variables:
 //
-//	PROXY_LISTEN           - Listen address
+//	PROXY_LISTEN           - Listen address, or unix:/path for a Unix socket
+//	PROXY_LISTEN_MODE      - Permissions of the Unix socket (default 0660)
 //	PROXY_BASE_URL         - Public URL
 //	PROXY_STORAGE_URL      - Storage URL (file:// or s3://)
 //	PROXY_STORAGE_PATH     - Storage directory (deprecated)
