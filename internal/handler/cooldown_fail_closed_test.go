@@ -199,7 +199,7 @@ func TestPyPIDownloadCooldownFailsClosed(t *testing.T) {
 	proxy, _, _, fetcher := setupTestProxy(t)
 	proxy.Cooldown = &cooldown.Config{Default: "7d"}
 	fetcher.artifact = &fetch.Artifact{Body: io.NopCloser(strings.NewReader("sdist")), ContentType: "application/octet-stream"}
-	h := &PyPIHandler{proxy: proxy, upstreamURL: upstream.URL, proxyURL: "http://localhost"}
+	h := &PyPIHandler{proxy: proxy, upstreamURL: upstream.URL, downloadURL: pypiDownloadUpstream, proxyURL: "http://localhost"}
 
 	w := serveGet(t, h.Routes(), "/packages/packages/ab/cd/ef0123456789/newpkg-2.0.0.tar.gz")
 	wantStatus(t, w, http.StatusBadGateway, "")

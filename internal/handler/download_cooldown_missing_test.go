@@ -176,7 +176,7 @@ func TestPyPIDownloadCooldownRefetchesReleasesLackingTheVersion(t *testing.T) {
 			proxy.MetadataTTL = time.Hour
 			proxy.Cooldown = &cooldown.Config{Default: "7d"}
 			fetcher.artifact = &fetch.Artifact{Body: io.NopCloser(strings.NewReader("package data"))}
-			h := &PyPIHandler{proxy: proxy, upstreamURL: upstream.URL, proxyURL: "http://localhost"}
+			h := &PyPIHandler{proxy: proxy, upstreamURL: upstream.URL, downloadURL: pypiDownloadUpstream, proxyURL: "http://localhost"}
 			get := func(filename string) int {
 				w := httptest.NewRecorder()
 				h.Routes().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/packages/packages/ab/cd/ef0123456789/"+filename, nil))
