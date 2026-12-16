@@ -551,13 +551,12 @@ func TestNewLogsLoadedRepositories(t *testing.T) {
 func TestLoadEntrySkipsVanishedEntries(t *testing.T) {
 	tc := newTestCache(t, "http://upstream.invalid", nil)
 	root := filepath.Join(tc.dir, "up")
-	var size int64
 	vanished := &fs.PathError{Op: "readdirent", Path: filepath.Join(root, "acme"), Err: fs.ErrNotExist}
-	if err := tc.loadEntry(root, vanished.Path, nil, vanished, &size); err != nil {
+	if err := tc.loadEntry(root, vanished.Path, nil, vanished); err != nil {
 		t.Errorf("an entry removed while walking ended the walk: %v", err)
 	}
 	denied := &fs.PathError{Op: "open", Path: filepath.Join(root, "acme"), Err: fs.ErrPermission}
-	if err := tc.loadEntry(root, denied.Path, nil, denied, &size); !errors.Is(err, fs.ErrPermission) {
+	if err := tc.loadEntry(root, denied.Path, nil, denied); !errors.Is(err, fs.ErrPermission) {
 		t.Errorf("loadEntry(permission error) = %v, want it returned", err)
 	}
 }

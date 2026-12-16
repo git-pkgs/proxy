@@ -342,7 +342,6 @@ func (c *Cache) load() error {
 		return err
 	}
 	c.removeRepointed()
-	var size int64
 	for name, upstreamDir := range c.opts.Upstreams {
 		root := filepath.Join(c.dir, upstreamDir)
 		if c.opts.FoldCase[name] && !c.foldCase {
@@ -350,20 +349,22 @@ func (c *Cache) load() error {
 		}
 		removeEmptyDirs(root)
 		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-			return c.loadEntry(root, path, d, err, &size)
+			return c.loadEntry(root, path, d, err)
 		})
 		if err != nil {
 			return err
 		}
 	}
+	var size int64
+	for _, rp := range c.repos {
+		size += rp.size.Load()
+	}
 	c.logger.Info("git cache: loaded cached repositories", "repositories", len(c.repos), "size", size)
 	return nil
 }
 
-// loadEntry is load's filepath.WalkDir function for root, an upstream's
-// directory: it registers each repository it is given and adds its size to
-// size.
-func (c *Cache) loadEntry(root, path string, d fs.DirEntry, err error, size *int64) error {
+// loadEntry is load's filepath.WalkDir function for root, an upstream's directory.
+func (c *Cache) loadEntry(root, path string, d fs.DirEntry, err error) error {
 	// A missing upstream directory, or an entry removed while
 	// walking, ends only its own subtree, not the whole walk.
 	if errors.Is(err, fs.ErrNotExist) {
@@ -387,7 +388,6 @@ func (c *Cache) loadEntry(root, path string, d fs.DirEntry, err error, size *int
 		}
 	}
 	c.repos[rp.key] = rp
-	*size += rp.size.Load()
 	return filepath.SkipDir
 }
 
