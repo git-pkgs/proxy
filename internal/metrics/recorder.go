@@ -50,6 +50,8 @@ type Recorder interface {
 	RecordArtifactServedUncached(ecosystem string, detail FailureDetail)
 	RecordArtifactEvicted(reason, ecosystem string)
 	RecordMetadataEvicted(ecosystem string)
+	RecordGitRefresh(trigger, result string, duration time.Duration)
+	RecordGitServedCached(reason string)
 	RecordScanResult(ecosystem, scannerName string, allowed bool, duration time.Duration)
 	RecordScanError(ecosystem, scannerName, errorType string, detail FailureDetail)
 }
@@ -156,6 +158,19 @@ func RecordMetadataEvicted(ecosystem string) {
 	current().RecordMetadataEvicted(ecosystem)
 }
 
+// RecordGitRefresh tracks a refresh of a cached Git repository: what
+// started it (request or background), how it ended (unchanged, fetched,
+// cloned or failed) and how long it took.
+func RecordGitRefresh(trigger, result string, duration time.Duration) {
+	current().RecordGitRefresh(trigger, result, duration)
+}
+
+// RecordGitServedCached counts a Git request served the cached copy without
+// the refresh it started, by reason (slow or failed).
+func RecordGitServedCached(reason string) {
+	current().RecordGitServedCached(reason)
+}
+
 // RecordScanResult tracks a completed pre-cache scan call.
 func RecordScanResult(ecosystem, scannerName string, allowed bool, duration time.Duration) {
 	current().RecordScanResult(ecosystem, scannerName, allowed, duration)
@@ -166,6 +181,10 @@ func RecordScanResult(ecosystem, scannerName string, allowed bool, duration time
 func RecordScanError(ecosystem, scannerName, errorType string, detail FailureDetail) {
 	current().RecordScanError(ecosystem, scannerName, errorType, detail)
 }
+
+// Discard drops every call. A test that watches some calls can embed it in
+// its Recorder for the others.
+var Discard Recorder = discard{}
 
 // discard is the Recorder while none is registered.
 type discard struct{}
@@ -184,5 +203,7 @@ func (discard) RecordIntegrityFailure(string, FailureDetail)          {}
 func (discard) RecordArtifactServedUncached(string, FailureDetail)    {}
 func (discard) RecordArtifactEvicted(string, string)                  {}
 func (discard) RecordMetadataEvicted(string)                          {}
+func (discard) RecordGitRefresh(string, string, time.Duration)        {}
+func (discard) RecordGitServedCached(string)                          {}
 func (discard) RecordScanResult(string, string, bool, time.Duration)  {}
 func (discard) RecordScanError(string, string, string, FailureDetail) {}

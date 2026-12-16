@@ -56,6 +56,8 @@ var metricSurface = map[string]string{
 	"proxy_metadata_evicted_total":                 "Runtime: Evicted metadata",
 	"proxy_metadata_expired_by_change_feed_total":  "Runtime: Metadata changed upstream",
 	"proxy_metadata_served_while_refreshing_total": "Runtime: Metadata served while refreshing",
+	"proxy_git_refresh_duration_seconds":           "Runtime: Git refreshes",
+	"proxy_git_served_cached_total":                "Runtime: Git served from cache while refreshing",
 	"proxy_scan_duration_seconds":                  "Runtime: Pre-cache scanning -- Scans",
 	"proxy_scan_blocked_total":                     "Runtime: Pre-cache scanning -- Artifacts blocked",
 	"proxy_scan_errors_total":                      "Runtime: Pre-cache scanning -- Scan errors",
@@ -88,6 +90,8 @@ func TestEveryMetricIsSurfaced(t *testing.T) {
 	prom.RecordMetadataEvicted("npm")
 	prom.RecordMetadataExpiredByChangeFeed("npm", 1)
 	prom.RecordMetadataServedWhileRefreshing("npm")
+	prom.RecordGitRefresh("request", "unchanged", 0)
+	prom.RecordGitServedCached("slow")
 	prom.UpdateEcosystemStats([]prom.EcosystemStats{{Ecosystem: "npm", DownloadedBytes: 1}})
 	prom.UpdateMetadataCacheStats([]prom.MetadataCacheStats{{Ecosystem: "npm", Entries: 1, Size: 1}})
 

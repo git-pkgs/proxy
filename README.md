@@ -1718,6 +1718,8 @@ The proxy exposes Prometheus metrics at `GET /metrics`. All metric names are pre
 | `proxy_metadata_cache_entries` | gauge | `ecosystem` | Number of cached metadata documents per ecosystem. |
 | `proxy_git_cache_size_bytes` | gauge | | Size of the cached Git repositories. Git LFS objects are artifacts and count under `proxy_cache_size_bytes`. |
 | `proxy_git_cached_repositories` | gauge | | Number of cached Git repositories. |
+| `proxy_git_refresh_duration_seconds` | histogram | `trigger`, `result` | Refreshes of cached [Git repositories](docs/configuration.md#git-repositories), started by a `request` or in the `background`, by what they did: `unchanged`, `fetched`, `cloned` or `failed` |
+| `proxy_git_served_cached_total` | counter | `reason` | Git requests served the cached copy without waiting for their refresh, because the check was `slow` (past `refresh_wait`) or the refresh `failed` |
 | `proxy_artifacts_evicted_total` | counter | `reason`, `ecosystem` | Artifacts evicted by the size limit (`lru`) or by age (`retention`) |
 | `proxy_metadata_evicted_total` | counter | `ecosystem` | Cached metadata documents evicted by the size limit |
 | `proxy_metadata_expired_by_change_feed_total` | counter | `ecosystem` | Cached metadata documents set to revalidate because an upstream [change feed](docs/configuration.md#change-feeds) listed them |

@@ -27,6 +27,21 @@ const (
 	tooLargeRetryAfter = time.Hour
 )
 
+// Values of the trigger and result labels of metrics.RecordGitRefresh, and
+// of the reason label of metrics.RecordGitServedCached.
+const (
+	triggerRequest    = "request"
+	triggerBackground = "background"
+
+	resultUnchanged = "unchanged"
+	resultFetched   = "fetched"
+	resultCloned    = "cloned"
+	resultFailed    = "failed"
+
+	servedCachedSlow   = "slow"
+	servedCachedFailed = "failed"
+)
+
 // errUpstreamUnanswered marks a fetch the upstream never answered, such as
 // one during an outage.
 var errUpstreamUnanswered = errors.New("upstream did not answer the fetch")
@@ -45,6 +60,70 @@ type refreshCall struct {
 	checked     chan struct{}
 	fetching    bool
 	checkedOnce sync.Once
+	// servedCached is set once a request was served the cached copy
+	// because the check took longer than RefreshWait, and ended once the
+	// refresh is over, with result and took. Whichever comes second logs
+	// the end of the refresh, under endMu.
+	endMu        sync.Mutex
+	servedCached bool
+	ended        bool
+	result       string
+	took         time.Duration
+}
+
+// cachedServe is a request ensureFresh lets have the cached copy without
+// waiting for call, because its check was slow or it failed. The caller
+// reports it with servedCached once no refusal stands in the way.
+type cachedServe struct {
+	call    *refreshCall
+	reason  string
+	checked time.Time
+}
+
+// servedCached logs and counts s, a request served the cached copy.
+func (c *Cache) servedCached(rp *repo, s *cachedServe) {
+	if s == nil {
+		return
+	}
+	metrics.RecordGitServedCached(s.reason)
+	if s.reason == servedCachedFailed {
+		c.logger.Warn("git cache: refresh failed, serving cached copy",
+			"repository", rp.key, "checked", s.checked, "error", s.call.err)
+		return
+	}
+	c.logger.Info("git cache: upstream check still running, serving cached copy",
+		"repository", rp.key, "checked", s.checked)
+	call := s.call
+	call.endMu.Lock()
+	defer call.endMu.Unlock()
+	if call.servedCached {
+		return
+	}
+	call.servedCached = true
+	if call.ended {
+		c.logRefreshEnd(rp, call)
+	}
+}
+
+// endRefresh marks call over, and logs its end if a request was served the
+// cached copy while it ran.
+func (c *Cache) endRefresh(rp *repo, call *refreshCall, result string, took time.Duration) {
+	call.endMu.Lock()
+	defer call.endMu.Unlock()
+	call.ended, call.result, call.took = true, result, took
+	if call.servedCached {
+		c.logRefreshEnd(rp, call)
+	}
+}
+
+// logRefreshEnd logs how a refresh that a request stopped waiting for
+// ended. A failed one is logged as such already.
+func (c *Cache) logRefreshEnd(rp *repo, call *refreshCall) {
+	if call.err != nil {
+		return
+	}
+	c.logger.Info("git cache: refresh finished after serving cached copy",
+		"repository", rp.key, "result", call.result, "duration", call.took)
 }
 
 func newRefreshCall() *refreshCall {
@@ -65,15 +144,18 @@ func (call *refreshCall) markChecked(fetching bool) {
 // check finds new commits, their fetch is waited for, so a clone right after
 // a push gets them. One never cloned, or not checked within StaleMaxAge, is
 // served only once the refresh succeeds.
-func (c *Cache) ensureFresh(ctx context.Context, rp *repo, repoURL string) error {
+// It returns a cachedServe when it lets the request have the cached copy
+// without the refresh, for the caller to report once no refusal stands in
+// the way.
+func (c *Cache) ensureFresh(ctx context.Context, rp *repo, repoURL string) (*cachedServe, error) {
 	call := c.startRefresh(rp, repoURL)
 	checked := time.Unix(0, rp.lastChecked.Load())
 	if !rp.exists() || time.Since(checked) > c.opts.StaleMaxAge {
 		select {
 		case <-call.done:
-			return call.err
+			return nil, call.err
 		case <-ctx.Done():
-			return ctx.Err()
+			return nil, ctx.Err()
 		}
 	}
 
@@ -93,11 +175,9 @@ func (c *Cache) ensureFresh(ctx context.Context, rp *repo, repoURL string) error
 			}
 		case <-call.done:
 			if call.err != nil && servesStale(call.err) {
-				c.logger.Warn("git cache: refresh failed, serving cached copy",
-					"repository", rp.key, "checked", checked, "error", call.err)
-				return nil
+				return &cachedServe{call: call, reason: servedCachedFailed, checked: checked}, nil
 			}
-			return call.err
+			return nil, call.err
 		case <-timeout:
 			// select picks at random when the check finished just as the
 			// wait ran out; a check found new commits in time still counts.
@@ -110,11 +190,9 @@ func (c *Cache) ensureFresh(ctx context.Context, rp *repo, repoURL string) error
 				}
 			default:
 			}
-			c.logger.Info("git cache: upstream check still running, serving cached copy",
-				"repository", rp.key, "checked", checked)
-			return nil
+			return &cachedServe{call: call, reason: servedCachedSlow, checked: checked}, nil
 		case <-ctx.Done():
-			return ctx.Err()
+			return nil, ctx.Err()
 		}
 	}
 }
@@ -148,26 +226,35 @@ func (c *Cache) startRefreshLocked(rp *repo, repoURL string, background bool) *r
 	rp.refreshing = call
 	rp.users++
 	c.refreshes.Add(1)
+	trigger := triggerRequest
+	if background {
+		trigger = triggerBackground
+	}
 	go func() {
 		defer c.refreshes.Done()
 		ctx, cancel := context.WithTimeout(c.ctx, fetchTimeout)
 		start := time.Now()
-		call.err = c.refresh(ctx, rp, repoURL, call.markChecked)
+		var result string
+		result, call.err = c.refresh(ctx, rp, repoURL, call.markChecked)
 		call.markChecked(false)
 		cancel()
-		metrics.RecordUpstreamFetch(ecosystem, time.Since(start))
+		took := time.Since(start)
+		metrics.RecordUpstreamFetch(ecosystem, took)
 		// A refresh cut short by Close is not an upstream failure.
 		switch {
 		case call.err == nil:
+			metrics.RecordGitRefresh(trigger, result, took)
 			rp.lastError.Store(nil)
 			// The upstream answered at this URL, so background refreshes
 			// use it.
 			rp.rememberURL(repoURL)
 		case c.ctx.Err() == nil:
+			metrics.RecordGitRefresh(trigger, resultFailed, took)
 			metrics.RecordUpstreamError(ecosystem, errorType(call.err), metrics.FailureDetail{URL: repoURL, Err: call.err})
-			c.logger.Warn("git cache: refresh failed", "repository", rp.key, "error", call.err)
+			c.logger.Warn("git cache: refresh failed", "repository", rp.key, "error", call.err, "duration", took)
 			rp.lastError.Store(&refreshError{kind: errorType(call.err), at: time.Now()})
 		}
+		c.endRefresh(rp, call, result, took)
 		c.mu.Lock()
 		rp.refreshing = nil
 		if call.err != nil && !servesStale(call.err) {
@@ -189,24 +276,33 @@ func (c *Cache) startRefreshLocked(rp *repo, repoURL string, background bool) *r
 
 // refresh checks the upstream's branches and tags and fetches if they differ
 // from the cached ones, cloning the repository if it is not cached yet.
-// checked is called once a cached repository's refs have been compared.
-func (c *Cache) refresh(ctx context.Context, rp *repo, repoURL string, checked func(fetching bool)) error {
+// checked is called once a cached repository's refs have been compared. It
+// returns what the refresh did: resultUnchanged, resultFetched or
+// resultCloned.
+func (c *Cache) refresh(ctx context.Context, rp *repo, repoURL string, checked func(fetching bool)) (string, error) {
 	if c.isTooLarge(rp.key) {
-		return ErrTooLarge
+		return resultFailed, ErrTooLarge
 	}
 	checkCtx, cancel := context.WithTimeout(ctx, c.refCheckTimeout)
 	remote, err := c.listUpstreamRefs(checkCtx, repoURL)
 	cancel()
 	if err != nil {
-		return err
+		return resultFailed, err
 	}
 	// The upstream lets us read the repository again, even if the fetch
 	// below fails.
 	c.mu.Lock()
 	rp.refused = nil
 	c.mu.Unlock()
+	result := resultCloned
 	if rp.exists() {
-		err = c.update(ctx, rp, repoURL, remote, checked)
+		result = resultUnchanged
+		err = c.update(ctx, rp, repoURL, remote, func(fetching bool) {
+			if fetching {
+				result = resultFetched
+			}
+			checked(fetching)
+		})
 	} else {
 		err = c.clone(ctx, rp, repoURL, remote)
 	}
@@ -214,17 +310,18 @@ func (c *Cache) refresh(ctx context.Context, rp *repo, repoURL string, checked f
 		c.markTooLarge(rp.key)
 	}
 	if err != nil {
-		return err
+		return resultFailed, err
 	}
 	now := time.Now()
 	rp.lastChecked.Store(now.UnixNano())
 	touch(rp.dir, checkedStamp, now)
-	return nil
+	return result, nil
 }
 
 // clone builds the repository in a temporary directory and moves it into
 // place, so no request ever reads a partial clone.
 func (c *Cache) clone(ctx context.Context, rp *repo, repoURL string, remote remoteRefs) error {
+	start := time.Now()
 	// Released after the temporary clone is removed.
 	res := c.newReservation()
 	defer res.release()
@@ -259,7 +356,7 @@ func (c *Cache) clone(ctx context.Context, rp *repo, repoURL string, remote remo
 	}
 	rp.refsWritten.Add(1)
 	res.settle(rp, size)
-	c.logger.Info("git cache: cloned repository", "repository", rp.key, "size", size)
+	c.logger.Info("git cache: cloned repository", "repository", rp.key, "size", size, "duration", time.Since(start))
 	return nil
 }
 

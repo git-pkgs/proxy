@@ -62,6 +62,8 @@
             {{template "runtime_counts" dict "Title" "Evicted metadata" "Rows" .MetadataEvictions "Empty" "None"}}
             {{template "runtime_counts" dict "Title" "Metadata changed upstream" "Rows" .ChangeFeedExpired "Empty" "None"}}
             {{template "runtime_counts" dict "Title" "Metadata served while refreshing" "Rows" .ServedRefreshing "Empty" "None"}}
+            {{template "runtime_stats" dict "Title" "Git refreshes" "Rows" .GitRefreshes "Empty" "No Git refreshes yet"}}
+            {{template "runtime_counts" dict "Title" "Git served from cache while refreshing" "Rows" .GitServedCached "Empty" "None"}}
             {{template "runtime_counts" dict "Title" "Circuit breaker trips" "Rows" .BreakerTrips "Empty" "None"}}
 
             <div>

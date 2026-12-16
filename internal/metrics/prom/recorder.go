@@ -48,6 +48,10 @@ func (recorder) RecordArtifactEvicted(reason, ecosystem string) {
 func (recorder) RecordMetadataEvicted(ecosystem string) {
 	RecordMetadataEvicted(ecosystem)
 }
+func (recorder) RecordGitRefresh(trigger, result string, duration time.Duration) {
+	RecordGitRefresh(trigger, result, duration)
+}
+func (recorder) RecordGitServedCached(reason string) { RecordGitServedCached(reason) }
 func (recorder) RecordScanResult(ecosystem, scannerName string, allowed bool, duration time.Duration) {
 	RecordScanResult(ecosystem, scannerName, allowed, duration)
 }

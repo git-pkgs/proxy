@@ -43,6 +43,10 @@ func (c *calls) RecordArtifactServedUncached(e string, d FailureDetail) {
 }
 func (c *calls) RecordArtifactEvicted(reason, e string) { c.add("ArtifactEvicted", reason, e) }
 func (c *calls) RecordMetadataEvicted(e string)         { c.add("MetadataEvicted", e) }
+func (c *calls) RecordGitRefresh(trigger, result string, d time.Duration) {
+	c.add("GitRefresh", trigger, result, d)
+}
+func (c *calls) RecordGitServedCached(reason string) { c.add("GitServedCached", reason) }
 func (c *calls) RecordScanResult(e, scanner string, allowed bool, d time.Duration) {
 	c.add("ScanResult", e, scanner, allowed, d)
 }
@@ -70,6 +74,8 @@ var recordings = []struct {
 	{func() { RecordArtifactServedUncached("npm", FailureDetail{Filename: "a.tgz"}) }, "ArtifactServedUncached[npm a.tgz]"},
 	{func() { RecordArtifactEvicted("lru", "git") }, "ArtifactEvicted[lru git]"},
 	{func() { RecordMetadataEvicted("npm") }, "MetadataEvicted[npm]"},
+	{func() { RecordGitRefresh("background", "fetched", time.Second) }, "GitRefresh[background fetched 1s]"},
+	{func() { RecordGitServedCached("slow") }, "GitServedCached[slow]"},
 	{func() { RecordScanResult("npm", "osv", true, time.Hour) }, "ScanResult[npm osv true 1h0m0s]"},
 	{func() { RecordScanError("npm", "osv", "timeout", FailureDetail{Err: errors.New("slow")}) }, "ScanError[npm osv timeout slow]"},
 }

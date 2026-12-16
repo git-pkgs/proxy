@@ -37,6 +37,8 @@ type RuntimeView struct {
 	MetadataEvictions []LabelledCount
 	ChangeFeedExpired []LabelledCount
 	ServedRefreshing  []LabelledCount
+	GitRefreshes      []LabelledStat
+	GitServedCached   []LabelledCount
 
 	Breakers     []BreakerRow
 	BreakerTrips []LabelledCount
@@ -165,6 +167,8 @@ func runtimeView(snap *prom.Snapshot, failureDetails bool) RuntimeView {
 	v.MetadataEvictions = countRows(snap, "proxy_metadata_evicted_total", "ecosystem")
 	v.ChangeFeedExpired = countRows(snap, "proxy_metadata_expired_by_change_feed_total", "ecosystem")
 	v.ServedRefreshing = countRows(snap, "proxy_metadata_served_while_refreshing_total", "ecosystem")
+	v.GitRefreshes = histogramRows(snap, "proxy_git_refresh_duration_seconds", "trigger", "result")
+	v.GitServedCached = countRows(snap, "proxy_git_served_cached_total", "reason")
 
 	v.Breakers = breakerRows(snap)
 	v.BreakerTrips = failures("proxy_circuit_breaker_trips_total", "registry")
