@@ -102,10 +102,20 @@ func (h *NPMHandler) Routes() http.Handler {
 			return
 		}
 
-		// pnpm 12 checks packuments with HEAD before fetching them, so
-		// packuments also answer HEAD; net/http leaves out the body.
-		if r.Method == http.MethodHead && isPackumentPath(r.URL.Path) {
-			h.handlePackageMetadata(w, r)
+		// pnpm 12 checks packuments with HEAD before fetching them.
+		// Artifactory and similar registry remotes also probe tarballs with
+		// HEAD before downloading; answer those too. net/http leaves out the body.
+		if r.Method == http.MethodHead {
+			if isPackumentPath(r.URL.Path) {
+				h.handlePackageMetadata(w, r)
+				return
+			}
+			path := strings.TrimPrefix(r.URL.Path, "/")
+			if strings.Contains(path, "/-/") {
+				h.handleDownload(w, r)
+				return
+			}
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
 

@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -1449,8 +1450,8 @@ func TestNPMPingRelaysUpstream(t *testing.T) {
 }
 
 // TestNPMHeadPackument checks that packuments answer HEAD, which pnpm 12
-// sends before fetching each one, while tarballs and registry endpoints
-// still only answer GET.
+// sends before fetching each one. Registry endpoints under /-/ that are not
+// tarballs still only answer GET.
 func TestNPMHeadPackument(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/testpkg" {
@@ -1469,9 +1470,51 @@ func TestNPMHeadPackument(t *testing.T) {
 		t.Errorf("HEAD /testpkg = %d, ETag %q; want 200 with GET's ETag %q", head.Code, head.Header().Get("ETag"), get.Header().Get("ETag"))
 	}
 
-	for _, path := range []string{"/testpkg/-/testpkg-1.0.0.tgz", "/-/ping", "/-/v1/search", "/-/package/testpkg/dist-tags"} {
+	for _, path := range []string{"/-/ping", "/-/v1/search", "/-/package/testpkg/dist-tags"} {
 		if w := serveNPM(t, h, http.MethodHead, path, nil, nil); w.Code != http.StatusMethodNotAllowed {
 			t.Errorf("HEAD %s = %d, want %d", path, w.Code, http.StatusMethodNotAllowed)
 		}
+	}
+}
+
+// TestNPMHeadTarball checks that tarballs answer HEAD the same way npmjs and
+// Artifactory remotes expect: status and headers from a GET, with an empty body.
+func TestNPMHeadTarball(t *testing.T) {
+	now := time.Now()
+	packument := `{
+		"name": "testpkg",
+		"time": {"1.0.0": "` + now.Add(-30*24*time.Hour).Format(time.RFC3339) + `"},
+		"versions": {"1.0.0": {}}
+	}`
+	const tarballBody = "tarball data"
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", contentTypeJSON)
+		_, _ = io.WriteString(w, packument)
+	}))
+	defer upstream.Close()
+
+	proxy, _, _, fetcher := setupTestProxy(t)
+	proxy.HTTPClient = upstream.Client()
+	fetcher.artifact = &fetch.Artifact{
+		Body:        io.NopCloser(strings.NewReader(tarballBody)),
+		ContentType: "application/octet-stream",
+	}
+	h := NewNPMHandler(proxy, "http://proxy.test", upstream.URL)
+
+	get := serveNPM(t, h, http.MethodGet, "/testpkg/-/testpkg-1.0.0.tgz", nil, nil)
+	if get.Code != http.StatusOK {
+		t.Fatalf("GET tarball = %d, want 200; body %q", get.Code, get.Body.String())
+	}
+
+	head := serveNPM(t, h, http.MethodHead, "/testpkg/-/testpkg-1.0.0.tgz", nil, nil)
+	if head.Code != http.StatusOK {
+		t.Fatalf("HEAD tarball = %d, want 200; body %q", head.Code, head.Body.String())
+	}
+	if head.Body.Len() != 0 {
+		t.Errorf("HEAD tarball body length = %d, want 0", head.Body.Len())
+	}
+	if cl := head.Header().Get("Content-Length"); cl != "" && cl != strconv.Itoa(len(tarballBody)) && cl != strconv.Itoa(get.Body.Len()) {
+		t.Errorf("HEAD Content-Length = %q, want matching GET size or empty", cl)
 	}
 }
