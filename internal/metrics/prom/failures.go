@@ -1,12 +1,11 @@
 package prom
 
 import (
-	"net/url"
-	"regexp"
 	"sync"
 	"time"
 
 	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/proxy/internal/redact"
 )
 
 // recentFailuresPerSeries bounds how many failures are kept for each series of
@@ -54,11 +53,11 @@ func recordFailure(name string, labels map[string]string, detail FailureDetail) 
 		At:       time.Now(),
 		PURL:     detail.PURL,
 		Filename: detail.Filename,
-		URL:      redactURL(detail.URL),
+		URL:      redact.URL(detail.URL),
 		Path:     detail.Path,
 	}
 	if detail.Err != nil {
-		failure.Error = redactURLsIn(detail.Err.Error())
+		failure.Error = redact.URLsIn(detail.Err.Error())
 	}
 
 	key := failureKey(name, labels)
@@ -75,30 +74,4 @@ func recordFailure(name string, labels map[string]string, detail FailureDetail) 
 
 func failureKey(name string, labels map[string]string) string {
 	return name + "{" + labelKey(labels) + "}"
-}
-
-var urlInText = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"'<>]+`)
-
-// redactURLsIn strips credentials from every URL embedded in text, such as the
-// one net/http quotes in a failed request's error.
-func redactURLsIn(text string) string {
-	return urlInText.ReplaceAllStringFunc(text, redactURL)
-}
-
-// redactURL drops the userinfo, query and fragment, which is where registry
-// tokens and signed-URL signatures live.
-func redactURL(raw string) string {
-	if raw == "" {
-		return ""
-	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		return "(unparseable URL)"
-	}
-	u.User = nil
-	u.RawQuery = ""
-	u.ForceQuery = false
-	u.Fragment = ""
-	u.RawFragment = ""
-	return u.String()
 }

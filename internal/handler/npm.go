@@ -913,7 +913,7 @@ func (h *NPMHandler) handleDownload(w http.ResponseWriter, r *http.Request) {
 			if h.proxy.serveUpstreamBlock(w, err) {
 				return
 			}
-			h.proxy.Logger.Error("failed to get artifact", "error", err)
+			h.proxy.logArtifactError(w, "failed to get artifact", err)
 			JSONError(w, http.StatusBadGateway, "failed to fetch package")
 		}
 		return

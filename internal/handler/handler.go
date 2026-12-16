@@ -21,10 +21,12 @@ import (
 	"github.com/git-pkgs/artifacts"
 	"github.com/git-pkgs/cooldown"
 	"github.com/git-pkgs/integrity"
+	"github.com/git-pkgs/proxy/internal/accesslog"
 	"github.com/git-pkgs/proxy/internal/denylist"
 	"github.com/git-pkgs/proxy/internal/metrics"
 	"github.com/git-pkgs/proxy/internal/packageurl"
 	"github.com/git-pkgs/proxy/internal/records"
+	"github.com/git-pkgs/proxy/internal/redact"
 	"github.com/git-pkgs/proxy/internal/scanner"
 	"github.com/git-pkgs/proxy/internal/storage"
 	"github.com/git-pkgs/purl"
@@ -721,7 +723,8 @@ func (p *Proxy) storeArtifact(ctx context.Context, ecosystem, name, version, fil
 	}
 	if err := verified(); err != nil {
 		p.Logger.Error("fetched artifact failed integrity check",
-			"purl", versionPURL, "filename", filename, "url", upstreamURL, "error", err)
+			"request_id", accesslog.RequestID(ctx), "purl", versionPURL, "filename", filename,
+			"url", redact.URL(upstreamURL), "error", redact.URLsIn(err.Error()))
 		metrics.RecordIntegrityFailure(purl.NormalizeEcosystem(ecosystem), metrics.FailureDetail{
 			PURL: versionPURL, Filename: filename, URL: upstreamURL, Err: err})
 		if delErr := p.Storage.Delete(ctx, storagePath); delErr != nil {
@@ -1620,6 +1623,10 @@ var ErrVersionNotFound = errors.New("version not found")
 // through the proxy or upstream registry.
 var ErrPackageNotFound = errors.New("package not found")
 
+func (p *Proxy) logArtifactError(w http.ResponseWriter, message string, err error) {
+	p.Logger.Error(message, "request_id", w.Header().Get("X-Request-ID"), "error", redact.URLsIn(err.Error()))
+}
+
 // serveArtifactError writes response for a failed fetch:
 // 404 when upstream reports artifact missing, 403 when a security scan or
 // denylist blocked the artifact, 502 otherwise.
@@ -1647,7 +1654,7 @@ func (p *Proxy) serveArtifactError(w http.ResponseWriter, err error, clientMsg s
 	if p.serveUpstreamBlock(w, err) {
 		return
 	}
-	p.Logger.Error("failed to get artifact", "error", err)
+	p.logArtifactError(w, "failed to get artifact", err)
 	http.Error(w, clientMsg, http.StatusBadGateway)
 }
 
@@ -2672,7 +2679,7 @@ func (p *Proxy) refetchArtifactFromURL(ctx context.Context, ecosystem, name, ver
 		return nil, err
 	}
 	p.Logger.Warn("upstream fetch failed, serving cached copy",
-		"purl", versionPURL, "filename", filename, "error", err)
+		"request_id", accesslog.RequestID(ctx), "purl", versionPURL, "filename", filename, "error", redact.URLsIn(err.Error()))
 	return cached, nil
 }
 
@@ -2862,7 +2869,8 @@ func (p *Proxy) streamFromUpstream(ctx context.Context, ecosystem, name, version
 		ReadCloser: artifact.Body,
 		onError: func(read int64, err error) {
 			p.Logger.Warn("streaming artifact from upstream failed",
-				"purl", versionPURL, "filename", filename, "url", upstreamURL, "bytes", read, "error", err)
+				"request_id", accesslog.RequestID(ctx), "purl", versionPURL, "filename", filename,
+				"url", redact.URL(upstreamURL), "bytes", read, "error", redact.URLsIn(err.Error()))
 			metrics.RecordUpstreamError(ecosystem, "stream_failed", metrics.FailureDetail{
 				PURL: versionPURL, Filename: filename, URL: upstreamURL, Err: err})
 		},
@@ -2888,7 +2896,8 @@ func (p *Proxy) streamFromUpstream(ctx context.Context, ecosystem, name, version
 	}
 	result.Reader, err = checks.wrapFailOnMismatch(body, func(reason string) {
 		p.Logger.Error("streamed artifact failed integrity check",
-			"purl", versionPURL, "filename", filename, "url", upstreamURL, "reason", reason)
+			"request_id", accesslog.RequestID(ctx), "purl", versionPURL, "filename", filename,
+			"url", redact.URL(upstreamURL), "reason", redact.URLsIn(reason))
 		metrics.RecordIntegrityFailure(purl.NormalizeEcosystem(ecosystem), metrics.FailureDetail{
 			PURL: versionPURL, Filename: filename, URL: upstreamURL, Err: errors.New(reason)})
 	})

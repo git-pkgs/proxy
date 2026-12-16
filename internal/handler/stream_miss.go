@@ -9,7 +9,9 @@ import (
 	"sync"
 
 	"github.com/git-pkgs/artifacts"
+	"github.com/git-pkgs/proxy/internal/accesslog"
 	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/proxy/internal/redact"
 	"github.com/git-pkgs/registries/fetch"
 	"github.com/opencontainers/go-digest"
 )
@@ -171,7 +173,8 @@ func (p *Proxy) storeWhileServing(ctx context.Context, h *missHandoff, ecosystem
 	if hash != "" || declared != "" {
 		if client, err = checks.wrapFailOnMismatch(feed, func(reason string) {
 			p.Logger.Warn("artifact sent on a cache miss failed its integrity check; aborting the response",
-				"purl", versionPURL, "filename", filename, "reason", reason)
+				"request_id", accesslog.RequestID(ctx), "purl", versionPURL, "filename", filename,
+				"url", redact.URL(upstreamURL), "reason", redact.URLsIn(reason))
 		}); err != nil {
 			_ = artifact.Body.Close()
 			return artifacts.Artifact{}, "", err
@@ -230,7 +233,8 @@ func (p *Proxy) storeWhileServing(ctx context.Context, h *missHandoff, ecosystem
 	}
 	if out.err != nil && readErr == nil && feed.fedFully() {
 		p.Logger.Error("artifact sent to the client but not cached",
-			"purl", versionPURL, "filename", filename, "url", upstreamURL, "error", out.err)
+			"request_id", accesslog.RequestID(ctx), "purl", versionPURL, "filename", filename,
+			"url", redact.URL(upstreamURL), "error", redact.URLsIn(out.err.Error()))
 		metrics.RecordArtifactServedUncached(ecosystem, metrics.FailureDetail{
 			PURL: versionPURL, Filename: filename, URL: upstreamURL, Err: out.err})
 	}
