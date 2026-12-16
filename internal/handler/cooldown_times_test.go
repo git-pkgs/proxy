@@ -122,9 +122,7 @@ func TestFetchTimedMetadataReusesParsedPublishTimes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected outer error on malformed refresh: %v", err)
 	}
-	if docs.times.err == nil && !docs.withholdUnknown {
-		t.Fatal("expected malformed refresh to fail validation or fall back to stale with withholdUnknown")
-	}
+	requireStaleTimes(t, docs, "2.0.0", t2)
 	if _, ok := proxy.timedPublish.get(badKey); ok {
 		t.Fatal("malformed body should not be cached")
 	}
@@ -147,6 +145,14 @@ func TestFetchTimedMetadataReusesParsedPublishTimes(t *testing.T) {
 	}
 	if _, ok := proxy.timedPublish.get(badFirstKey); ok {
 		t.Fatal("malformed body should not be cached")
+	}
+}
+
+func requireStaleTimes(t *testing.T, docs timedDocuments, version string, want time.Time) {
+	t.Helper()
+	if docs.times.err != nil || !docs.times.stale || !docs.withholdUnknown || !docs.published[version].Equal(want) {
+		t.Fatalf("err=%v stale=%t withholdUnknown=%t %s=%v, want the stale copy with %s at %v",
+			docs.times.err, docs.times.stale, docs.withholdUnknown, version, docs.published[version], version, want)
 	}
 }
 
