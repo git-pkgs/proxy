@@ -342,6 +342,7 @@ func (c *Cache) load() error {
 		return err
 	}
 	c.removeRepointed()
+	var size int64
 	for name, upstreamDir := range c.opts.Upstreams {
 		root := filepath.Join(c.dir, upstreamDir)
 		if c.opts.FoldCase[name] && !c.foldCase {
@@ -349,31 +350,45 @@ func (c *Cache) load() error {
 		}
 		removeEmptyDirs(root)
 		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-			if err != nil || !d.IsDir() || !strings.HasSuffix(d.Name(), ".git") || path == root {
-				return err
-			}
-			rel, _ := filepath.Rel(c.dir, path)
-			rp := newRepo(c.repoKey(filepath.ToSlash(rel)), path)
-			if c.reftable && !hasReftable(path) {
-				c.migrate(rp)
-			}
-			rp.size.Store(dirSize(path))
-			rp.lastChecked.Store(stampTime(path, checkedStamp))
-			rp.lastUsed.Store(stampTime(path, usedStamp))
-			rp.usedWritten.Store(rp.lastUsed.Load())
-			if data, err := os.ReadFile(filepath.Join(path, urlFile)); err == nil {
-				if u := strings.TrimSpace(string(data)); u != "" {
-					rp.url.Store(&u)
-				}
-			}
-			c.repos[rp.key] = rp
-			return filepath.SkipDir
+			return c.loadEntry(root, path, d, err, &size)
 		})
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err != nil {
 			return err
 		}
 	}
+	c.logger.Info("git cache: loaded cached repositories", "repositories", len(c.repos), "size", size)
 	return nil
+}
+
+// loadEntry is load's filepath.WalkDir function for root, an upstream's
+// directory: it registers each repository it is given and adds its size to
+// size.
+func (c *Cache) loadEntry(root, path string, d fs.DirEntry, err error, size *int64) error {
+	// A missing upstream directory, or an entry removed while
+	// walking, ends only its own subtree, not the whole walk.
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil || !d.IsDir() || !strings.HasSuffix(d.Name(), ".git") || path == root {
+		return err
+	}
+	rel, _ := filepath.Rel(c.dir, path)
+	rp := newRepo(c.repoKey(filepath.ToSlash(rel)), path)
+	if c.reftable && !hasReftable(path) {
+		c.migrate(rp)
+	}
+	rp.size.Store(dirSize(path))
+	rp.lastChecked.Store(stampTime(path, checkedStamp))
+	rp.lastUsed.Store(stampTime(path, usedStamp))
+	rp.usedWritten.Store(rp.lastUsed.Load())
+	if data, err := os.ReadFile(filepath.Join(path, urlFile)); err == nil {
+		if u := strings.TrimSpace(string(data)); u != "" {
+			rp.url.Store(&u)
+		}
+	}
+	c.repos[rp.key] = rp
+	*size += rp.size.Load()
+	return filepath.SkipDir
 }
 
 // foldRepositories moves the repositories under root, an upstream's

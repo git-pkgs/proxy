@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"maps"
 	"math"
 	"net/http"
@@ -515,6 +516,49 @@ func TestNewLoadsCachedRepositories(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(reloaded.tmpDir()); len(entries) != 0 {
 		t.Errorf("temporary directory not cleared: %v", entries)
+	}
+}
+
+func TestNewLogsLoadedRepositories(t *testing.T) {
+	upstream := newFakeUpstream(t)
+	upstream.newRepo("acme/repo")
+	upstream.newRepo("acme/other")
+	tc := newTestCache(t, upstream.server.URL, nil)
+	tc.clone(t, "acme/repo")
+	tc.clone(t, "acme/other")
+	if err := tc.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	logs := &lockedBuffer{}
+	reloaded, err := New(Options{
+		Upstreams:   map[string]string{"up": "up"},
+		CacheDir:    tc.dir,
+		StaleMaxAge: time.Hour,
+		Client:      &http.Client{},
+		Logger:      slog.New(slog.NewTextHandler(logs, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reloaded.Close() }()
+
+	if !strings.Contains(logs.String(), `msg="git cache: loaded cached repositories" repositories=2 size=`) {
+		t.Errorf("no log of the loaded repositories in:\n%s", logs.String())
+	}
+}
+
+func TestLoadEntrySkipsVanishedEntries(t *testing.T) {
+	tc := newTestCache(t, "http://upstream.invalid", nil)
+	root := filepath.Join(tc.dir, "up")
+	var size int64
+	vanished := &fs.PathError{Op: "readdirent", Path: filepath.Join(root, "acme"), Err: fs.ErrNotExist}
+	if err := tc.loadEntry(root, vanished.Path, nil, vanished, &size); err != nil {
+		t.Errorf("an entry removed while walking ended the walk: %v", err)
+	}
+	denied := &fs.PathError{Op: "open", Path: filepath.Join(root, "acme"), Err: fs.ErrPermission}
+	if err := tc.loadEntry(root, denied.Path, nil, denied, &size); !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("loadEntry(permission error) = %v, want it returned", err)
 	}
 }
 
