@@ -980,3 +980,92 @@ func TestGemVersionsConditionalNotModifiedSkipsStorageOpen(t *testing.T) {
 		t.Fatalf("cached 200 opened stored /versions %d times, want 0", got)
 	}
 }
+
+func TestGemVersionsAlwaysIdentityWithGzipAcceptEncoding(t *testing.T) {
+	now := time.Now()
+	infoFoo := []byte("---\n1.0.0 |checksum:a\n2.0.0 |checksum:b\n")
+	rawFooMD5 := gem.IndexMD5(infoFoo)
+	versionsFoo, _ := json.Marshal([]gemVersion{
+		{Number: "1.0.0", Platform: "ruby", CreatedAt: now.Add(-10 * 24 * time.Hour).Format(time.RFC3339)},
+		{Number: "2.0.0", Platform: "ruby", CreatedAt: now.Add(-time.Hour).Format(time.RFC3339)},
+	})
+	rawVersions := []byte("created_at: 2026-01-01T00:00:00Z\n---\n" +
+		"foo 1.0.0,2.0.0 " + rawFooMD5 + "\n")
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/info/foo":
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			_, _ = w.Write(infoFoo)
+		case "/api/v1/versions/foo.json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(versionsFoo)
+		case "/versions":
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			_, _ = w.Write(rawVersions)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	proxy, _, _, _ := setupTestProxy(t)
+	proxy.CacheMetadata = true
+	proxy.MetadataTTL = time.Hour
+	proxy.Cooldown = &cooldown.Config{Default: "3d"}
+	proxy.rewrites = newRewriteCache(1 << 20)
+	h := NewGemHandlerWithUpstream(proxy, "http://proxy.test", upstream.URL)
+	router := h.Routes()
+
+	infoRec := httptest.NewRecorder()
+	router.ServeHTTP(infoRec, httptest.NewRequest(http.MethodGet, "/info/foo", nil))
+	if infoRec.Code != http.StatusOK {
+		t.Fatalf("/info/foo status = %d, want 200", infoRec.Code)
+	}
+	wantVersions := "created_at: 2026-01-01T00:00:00Z\n---\n" +
+		"foo 1.0.0 " + gem.IndexMD5(infoRec.Body.Bytes()) + "\n"
+
+	const bundlerAcceptEncoding = "gzip;q=1.0,deflate;q=0.6,identity;q=0.3"
+
+	// First fetch (cold metadata cache, lookupMetadata + cachedRewrite path).
+	firstReq := httptest.NewRequest(http.MethodGet, "/versions", nil)
+	firstReq.Header.Set("Accept-Encoding", bundlerAcceptEncoding)
+	first := httptest.NewRecorder()
+	router.ServeHTTP(first, firstReq)
+	if first.Code != http.StatusOK || first.Body.String() != wantVersions {
+		t.Fatalf("first gzip-accepting /versions = (%d, %q), want (200, %q)", first.Code, first.Body.String(), wantVersions)
+	}
+	if ce := first.Header().Get("Content-Encoding"); ce != "" {
+		t.Fatalf("first fetch Content-Encoding = %q, want empty", ce)
+	}
+	firstETag := first.Header().Get("ETag")
+	if firstETag == "" {
+		t.Fatal("expected ETag on first /versions response")
+	}
+
+	// Identity request against the stored entry must get the exact same ETag.
+	identityRec := httptest.NewRecorder()
+	router.ServeHTTP(identityRec, httptest.NewRequest(http.MethodGet, "/versions", nil))
+	if identityRec.Code != http.StatusOK || identityRec.Body.String() != wantVersions {
+		t.Fatalf("identity /versions = (%d, %q), want (200, %q)", identityRec.Code, identityRec.Body.String(), wantVersions)
+	}
+	identityETag := identityRec.Header().Get("ETag")
+	if firstETag != identityETag {
+		t.Fatalf("first fetch ETag = %q, identity ETag = %q", firstETag, identityETag)
+	}
+
+	// Repeat gzip-accepting request with stored entry present (freshMetadataEntry + streamedRewrite path).
+	storedReq := httptest.NewRequest(http.MethodGet, "/versions", nil)
+	storedReq.Header.Set("Accept-Encoding", bundlerAcceptEncoding)
+	stored := httptest.NewRecorder()
+	router.ServeHTTP(stored, storedReq)
+	if stored.Code != http.StatusOK || stored.Body.String() != wantVersions {
+		t.Fatalf("stored gzip-accepting /versions = (%d, %q), want (200, %q)", stored.Code, stored.Body.String(), wantVersions)
+	}
+	if ce := stored.Header().Get("Content-Encoding"); ce != "" {
+		t.Fatalf("stored fetch Content-Encoding = %q, want empty", ce)
+	}
+	if got := stored.Header().Get("ETag"); got != identityETag {
+		t.Fatalf("stored fetch ETag = %q, want identity ETag %q", got, identityETag)
+	}
+}

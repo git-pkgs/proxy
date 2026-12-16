@@ -473,6 +473,7 @@ func (p *Proxy) streamedRewrite(ctx context.Context, ecosystem, proxyURL, name s
 		defer p.unwatchCooldown(rec)
 		expiry = func(start time.Time) time.Time { return p.cooldownExpiry(rec, start) }
 	}
+
 	m, err := p.rewrites.produce(ctx, key, expiry, current, func() (rewrittenMetadata, error) {
 		// The rewrite runs to completion for the cache even when the
 		// caller leaves.
@@ -604,12 +605,25 @@ func serveRewrittenMetadata(w http.ResponseWriter, r *http.Request, m rewrittenM
 // serveRewrittenMetadataAs is serveRewrittenMetadata for a document of
 // another content type.
 func serveRewrittenMetadataAs(w http.ResponseWriter, r *http.Request, m rewrittenMetadata, contentType string) {
+	serveRewrittenMetadataEncoded(w, r, m, contentType, true)
+}
+
+// serveRewrittenMetadataIdentityAs is serveRewrittenMetadataAs for documents
+// that must always be served uncompressed (identity encoding), streaming the
+// gunzipped cached rewrite on a 200 without advertising or negotiating gzip.
+func serveRewrittenMetadataIdentityAs(w http.ResponseWriter, r *http.Request, m rewrittenMetadata, contentType string) {
+	serveRewrittenMetadataEncoded(w, r, m, contentType, false)
+}
+
+func serveRewrittenMetadataEncoded(w http.ResponseWriter, r *http.Request, m rewrittenMetadata, contentType string, allowGzip bool) {
 	etag := m.etag
-	compressed := m.gzipped != nil && acceptsGzip(r)
+	compressed := allowGzip && m.gzipped != nil && acceptsGzip(r)
 	if compressed {
 		etag = gzipETag(m.etag)
 	}
-	ensureVary(w.Header(), headerAcceptEncoding)
+	if allowGzip {
+		ensureVary(w.Header(), headerAcceptEncoding)
+	}
 	w.Header().Set(headerETag, etag)
 	if !m.lastModified.IsZero() {
 		w.Header().Set(headerLastModified, m.lastModified.UTC().Format(http.TimeFormat))

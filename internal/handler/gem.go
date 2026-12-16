@@ -2,8 +2,8 @@ package handler
 
 import (
 	"errors"
-	"io"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -325,7 +325,7 @@ func (h *GemHandler) handleVersions(w http.ResponseWriter, r *http.Request) {
 				})
 			})
 		if err == nil {
-			serveRewrittenMetadataAs(w, r, m, gemVersionsContentType(entry.ContentType.String))
+			serveRewrittenMetadataIdentityAs(w, r, m, gemVersionsContentType(entry.ContentType.String))
 			return
 		}
 		if r.Context().Err() != nil {
@@ -365,7 +365,7 @@ func (h *GemHandler) handleVersions(w http.ResponseWriter, r *http.Request) {
 	}
 
 	markStale(w, res.stale)
-	serveRewrittenMetadataAs(w, r, m, gemVersionsContentType(res.contentType))
+	serveRewrittenMetadataIdentityAs(w, r, m, gemVersionsContentType(res.contentType))
 }
 
 // cooldownFiltered logs a version a compact index was served without and
