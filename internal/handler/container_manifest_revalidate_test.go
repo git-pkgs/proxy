@@ -566,10 +566,10 @@ func TestContainerHandler_HeadThenDigestWithinTTL(t *testing.T) {
 // no body. A view calls the counter only when that row's digest is selected.
 func observeResolutionReads(t *testing.T, h *ContainerHandler, fn string) {
 	t.Helper()
-	if _, err := h.proxy.DB.Exec(`ALTER TABLE metadata_cache RENAME TO observed_metadata_cache`); err != nil {
+	if _, err := dbOf(h.proxy).Exec(`ALTER TABLE metadata_cache RENAME TO observed_metadata_cache`); err != nil {
 		t.Fatal(err)
 	}
-	_, err := h.proxy.DB.Exec(`CREATE VIEW metadata_cache AS SELECT
+	_, err := dbOf(h.proxy).Exec(`CREATE VIEW metadata_cache AS SELECT
 		id, ecosystem, name, storage_path, etag, link, content_type, content_encoding,
 		CASE WHEN ecosystem = 'oci-manifest-tag' THEN ` + fn + `(content_digest) ELSE content_digest END AS content_digest,
 		upstream_url, size, last_modified, fetched_at, last_accessed_at, created_at, updated_at

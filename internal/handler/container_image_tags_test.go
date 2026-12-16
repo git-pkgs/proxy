@@ -34,7 +34,7 @@ func requestTagManifest(t *testing.T, h *ContainerHandler, method, reference str
 
 func imageTags(t *testing.T, h *ContainerHandler) map[string]database.ImageTag {
 	t.Helper()
-	tags, err := h.proxy.DB.ImageTags(canonicalPackagePURL("oci", imageTagsRepo), 100)
+	tags, err := dbOf(h.proxy).ImageTags(canonicalPackagePURL("oci", imageTagsRepo), 100)
 	if err != nil {
 		t.Fatalf("ImageTags: %v", err)
 	}
@@ -85,7 +85,7 @@ func TestContainerPullOfReferrersTagRecordsNoTag(t *testing.T) {
 func TestContainerStaleManifestKeepsTagTime(t *testing.T) {
 	h, registry, _ := imageTagsHandler(t)
 	requestTagManifest(t, h, http.MethodGet, "multi")
-	db := h.proxy.DB
+	db := dbOf(h.proxy)
 	if _, err := db.Exec(db.Rebind("UPDATE image_tags SET seen_at = ?"), 1000); err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +132,7 @@ func TestContainerPullRecordsWhatImagesContain(t *testing.T) {
 		"unpulled layer": {image.amd64Layer, nil},
 		"unknown":        {"sha256:" + strings.Repeat("0", 64), nil},
 	} {
-		got, err := h.proxy.DB.ImageTagsContaining(canonicalPackagePURL("oci", imageTagsRepo), tt.digest, 10)
+		got, err := dbOf(h.proxy).ImageTagsContaining(canonicalPackagePURL("oci", imageTagsRepo), tt.digest, 10)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -150,7 +150,7 @@ func TestMirrorImageRecordsWhatImagesContain(t *testing.T) {
 	if _, err := h.MirrorImage(context.Background(), ref, nil); err != nil {
 		t.Fatalf("MirrorImage: %v", err)
 	}
-	got, err := h.proxy.DB.ImageTagsContaining(canonicalPackagePURL("oci", imageTagsRepo), image.amd64Layer, 10)
+	got, err := dbOf(h.proxy).ImageTagsContaining(canonicalPackagePURL("oci", imageTagsRepo), image.amd64Layer, 10)
 	if err != nil || !slices.Equal(got, []string{"multi"}) {
 		t.Errorf("tags containing the amd64 layer after a mirror run = %v, %v; want multi", got, err)
 	}
@@ -161,7 +161,7 @@ func TestMirrorImageRecordsWhatImagesContain(t *testing.T) {
 func TestContainerCachedPullWritesNoTag(t *testing.T) {
 	h, _, _ := imageTagsHandler(t)
 	h.proxy.MetadataTTL = time.Hour
-	db := h.proxy.DB
+	db := dbOf(h.proxy)
 	if _, err := db.Exec(`CREATE TABLE tag_writes (n INTEGER)`); err != nil {
 		t.Fatal(err)
 	}

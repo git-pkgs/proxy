@@ -197,7 +197,7 @@ func TestMavenCooldownFiltersMetadata(t *testing.T) {
 	}
 
 	// Times are stored, so the next request makes no .pom requests.
-	ver, err := proxy.DB.GetVersionByPURL(canonicalVersionPURL("maven", "com.example:lib", "2.1"))
+	ver, err := dbOf(proxy).GetVersionByPURL(canonicalVersionPURL("maven", "com.example:lib", "2.1"))
 	if err != nil || ver == nil || !ver.PublishedAt.Valid {
 		t.Fatalf("time of 2.1 not stored: %v %v", ver, err)
 	}
@@ -335,7 +335,7 @@ func TestMavenCooldownPOMDownloadCarriesItsTime(t *testing.T) {
 	if got := u.pomRequests(); got["2.1"] != 1 || got["1.0"] != 1 {
 		t.Errorf("pom requests = %v, want one GET each", got)
 	}
-	ver, _ := proxy.DB.GetVersionByPURL(canonicalVersionPURL("maven", "com.example:lib", "2.1"))
+	ver, _ := dbOf(proxy).GetVersionByPURL(canonicalVersionPURL("maven", "com.example:lib", "2.1"))
 	if ver == nil || !ver.PublishedAt.Valid || !ver.PublishedAt.Time.Equal(u.times["2.1"].Truncate(time.Second)) {
 		t.Errorf("stored time of 2.1 = %v, want %v", ver, u.times["2.1"])
 	}
@@ -443,7 +443,7 @@ func TestMavenCooldownIgnoresNon2xxPOMResponses(t *testing.T) {
 	if got := strings.Join(versions, " "); got != "1.0 1.1 2.1 3.0-SNAPSHOT" {
 		t.Errorf("versions = %s, want 1.0 1.1 2.1 3.0-SNAPSHOT", got)
 	}
-	if ver, _ := proxy.DB.GetVersionByPURL(canonicalVersionPURL("maven", "com.example:lib", "2.1")); ver != nil && ver.PublishedAt.Valid {
+	if ver, _ := dbOf(proxy).GetVersionByPURL(canonicalVersionPURL("maven", "com.example:lib", "2.1")); ver != nil && ver.PublishedAt.Valid {
 		t.Errorf("time of a 404 stored: %v", ver.PublishedAt.Time)
 	}
 
@@ -454,7 +454,7 @@ func TestMavenCooldownIgnoresNon2xxPOMResponses(t *testing.T) {
 			t.Errorf("%s: status = %d, want 502", p, w.Code)
 		}
 	}
-	if ver, _ := proxy.DB.GetVersionByPURL(canonicalVersionPURL("maven", "com.example:lib", "2.1")); ver != nil && ver.PublishedAt.Valid {
+	if ver, _ := dbOf(proxy).GetVersionByPURL(canonicalVersionPURL("maven", "com.example:lib", "2.1")); ver != nil && ver.PublishedAt.Valid {
 		t.Errorf("time of a 429 stored: %v", ver.PublishedAt.Time)
 	}
 }

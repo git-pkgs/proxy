@@ -107,7 +107,7 @@ func restartProxy(proxy *Proxy, clock *testClock) {
 // and storage, as another replica behind the same load balancer would, with
 // its own rewrite cache and its own clock.
 func validatorReplica(proxy *Proxy, clock *testClock) *Proxy {
-	replica := NewProxy(proxy.DB, proxy.Storage, proxy.Fetcher, proxy.Resolver, proxy.Logger)
+	replica := NewProxy(dbOf(proxy), proxy.Storage, proxy.Fetcher, proxy.Resolver, proxy.Logger)
 	replica.HTTPClient = proxy.HTTPClient
 	replica.CacheMetadata = proxy.CacheMetadata
 	replica.MetadataTTL = proxy.MetadataTTL

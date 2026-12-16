@@ -246,7 +246,7 @@ func TestChefCooldownFiltersUniverse(t *testing.T) {
 	if got := s.count("/api/v1/cookbooks/apt/versions/2.0.0"); got != 0 {
 		t.Errorf("apt 2.0.0 read %d times: apt was updated before the cooldown", got)
 	}
-	assertWithheldRecorded(t, proxy.DB, "chef", "nginx", "1.1.0", s.now.Add(-time.Hour))
+	assertWithheldRecorded(t, dbOf(proxy), "chef", "nginx", "1.1.0", s.now.Add(-time.Hour))
 }
 
 func TestChefCooldownReadsTheListingAgainForEachFilter(t *testing.T) {
@@ -449,13 +449,13 @@ func TestChefCooldownStoresTimesAndRecordsRefusals(t *testing.T) {
 	if got := s.count("/api/v1/cookbooks/nginx/versions/1.1.0"); got != 1 {
 		t.Errorf("1.1.0 read %d times, want once: its time is stored", got)
 	}
-	assertWithheldRecorded(t, proxy.DB, "chef", "nginx", "1.1.0", s.now.Add(-time.Hour))
+	assertWithheldRecorded(t, dbOf(proxy), "chef", "nginx", "1.1.0", s.now.Add(-time.Hour))
 
 	// A version out of cooldown has its time stored too.
 	if w := chefGet(t, h, "/api/v1/cookbooks/nginx/versions/1.0.0"); w.Code != http.StatusOK {
 		t.Fatalf("1.0.0 status = %d", w.Code)
 	}
-	ver, err := proxy.DB.GetVersionByPURL("pkg:chef/nginx@1.0.0")
+	ver, err := dbOf(proxy).GetVersionByPURL("pkg:chef/nginx@1.0.0")
 	if err != nil || ver == nil || !ver.PublishedAt.Valid || !ver.PublishedAt.Time.Equal(s.now.Add(-30*24*time.Hour)) {
 		t.Errorf("1.0.0 row = %+v, %v; want its publish time", ver, err)
 	}
@@ -578,11 +578,11 @@ func TestChefCooldownKeepsTimesPerUpstream(t *testing.T) {
 		t.Errorf("1.1.0 read %d times, want once: its time is stored for this upstream", got)
 	}
 	// Nor does the package page get this upstream's times.
-	ver, err := proxy.DB.GetVersionByPURL("pkg:chef/nginx@1.1.0")
+	ver, err := dbOf(proxy).GetVersionByPURL("pkg:chef/nginx@1.1.0")
 	if err != nil || ver == nil || !ver.PublishedAt.Time.Equal(s.now.Add(-300*24*time.Hour)) {
 		t.Errorf("default upstream's row = %+v, %v; want it unchanged", ver, err)
 	}
-	if pkg, err := proxy.DB.GetPackageByEcosystemName("chef", "nginx"); err != nil || pkg != nil {
+	if pkg, err := dbOf(proxy).GetPackageByEcosystemName("chef", "nginx"); err != nil || pkg != nil {
 		t.Errorf("package row = %+v, %v; want none recorded for another upstream", pkg, err)
 	}
 }

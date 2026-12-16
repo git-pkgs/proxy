@@ -286,7 +286,7 @@ func TestComposerServiceIndexMalformedRefreshKeepsLastGood(t *testing.T) {
 				if stored, err = h.proxy.DB.GetMetadataCache("composer", cacheKey); err != nil || stored == nil {
 					t.Fatalf("packages.json not cached: %v, %v", stored, err)
 				}
-				expireMetadata(t, h.proxy.DB, "composer", cacheKey)
+				expireMetadata(t, dbOf(h.proxy), "composer", cacheKey)
 			}
 
 			upstream.malformed.Store(true)

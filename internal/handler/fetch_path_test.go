@@ -169,7 +169,7 @@ func TestDigestMismatchLeavesAnotherFetchsObject(t *testing.T) {
 	})
 	wg.Wait()
 
-	if _, ok := store.files[recordedStoragePath(t, proxy.DB, staleVersionPURL, staleFilename)]; !ok {
+	if _, ok := store.files[recordedStoragePath(t, dbOf(proxy), staleVersionPURL, staleFilename)]; !ok {
 		t.Error("the recorded object was deleted")
 	}
 }

@@ -27,7 +27,7 @@ func pullImageManifest(t *testing.T, h *ContainerHandler, reference string) {
 // newestImageDigests returns what the newest image of the repository needs.
 func newestImageDigests(t *testing.T, h *ContainerHandler) map[string]struct{} {
 	t.Helper()
-	digests, err := h.proxy.DB.NewestImageDigests(canonicalPackagePURL("oci", imageRefsRepo), 1)
+	digests, err := dbOf(h.proxy).NewestImageDigests(canonicalPackagePURL("oci", imageRefsRepo), 1)
 	if err != nil {
 		t.Fatalf("NewestImageDigests: %v", err)
 	}
@@ -36,7 +36,7 @@ func newestImageDigests(t *testing.T, h *ContainerHandler) map[string]struct{} {
 
 func imageTaggedAt(t *testing.T, h *ContainerHandler, digest string) (time.Time, bool) {
 	t.Helper()
-	at, ok, _, err := h.proxy.DB.ImageManifestState(canonicalPackagePURL("oci", imageRefsRepo), digest)
+	at, ok, _, err := dbOf(h.proxy).ImageManifestState(canonicalPackagePURL("oci", imageRefsRepo), digest)
 	if err != nil {
 		t.Fatalf("ImageManifestState: %v", err)
 	}
@@ -114,7 +114,7 @@ func TestContainerPullAgainMovesTagTimeForward(t *testing.T) {
 		t.Run(method, func(t *testing.T) {
 			h, _, image := imageRefsHandler(t)
 			pullImageManifest(t, h, "single")
-			db := h.proxy.DB
+			db := dbOf(h.proxy)
 			if _, err := db.Exec(db.Rebind("UPDATE image_manifests SET tagged_at = ?"), 1000); err != nil {
 				t.Fatal(err)
 			}
@@ -142,7 +142,7 @@ func TestContainerMovedTagMakesTheNewImageNewest(t *testing.T) {
 	if _, ok := newestImageDigests(t, h)[image.singleLayer]; !ok {
 		t.Fatalf("layer of the first image is not kept")
 	}
-	db := h.proxy.DB
+	db := dbOf(h.proxy)
 	if _, err := db.Exec(db.Rebind("UPDATE image_manifests SET tagged_at = ?"), 1000); err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +179,7 @@ func TestMirrorImageRecordsWhatAnImageReferences(t *testing.T) {
 	}
 
 	// A later run that finds the tag unchanged still moves its time forward.
-	db := h.proxy.DB
+	db := dbOf(h.proxy)
 	if _, err := db.Exec(db.Rebind("UPDATE image_manifests SET tagged_at = ? WHERE tagged_at > 0"), 1000); err != nil {
 		t.Fatal(err)
 	}

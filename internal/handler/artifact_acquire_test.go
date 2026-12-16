@@ -22,7 +22,7 @@ func acquireDemo(ctx context.Context, proxy *Proxy, req ArtifactRequest) (*Appro
 
 func hitCount(t *testing.T, proxy *Proxy) int64 {
 	t.Helper()
-	art, err := proxy.DB.GetArtifact(purl.MakePURLString("npm", "demo", "1.0.0"), "demo-1.0.0.tgz")
+	art, err := dbOf(proxy).GetArtifact(purl.MakePURLString("npm", "demo", "1.0.0"), "demo-1.0.0.tgz")
 	if err != nil || art == nil {
 		t.Fatalf("artifact record = %v, %v", art, err)
 	}
@@ -72,7 +72,7 @@ func TestAcquireFetchesOnMissWithoutOpening(t *testing.T) {
 	if store.opens != 0 {
 		t.Errorf("%d opens; Acquire delivers nothing", store.opens)
 	}
-	if got := recordedStoragePath(t, proxy.DB, purl.MakePURLString("npm", "demo", "1.0.0"), "demo-1.0.0.tgz"); got != a.StoragePath {
+	if got := recordedStoragePath(t, dbOf(proxy), purl.MakePURLString("npm", "demo", "1.0.0"), "demo-1.0.0.tgz"); got != a.StoragePath {
 		t.Errorf("recorded at %q, Acquire returned %q", got, a.StoragePath)
 	}
 	if got := openAndRead(t, proxy, a); got != openTestContent {

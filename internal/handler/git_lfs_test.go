@@ -250,7 +250,7 @@ func TestGitLFSKeepsSignedURLsOutOfLogsAndDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	record, err := h.proxy.DB.GetArtifact(versionPURL, u.oid)
+	record, err := dbOf(h.proxy).GetArtifact(versionPURL, u.oid)
 	if err != nil || record == nil {
 		t.Fatalf("artifact record: %v, %v", record, err)
 	}

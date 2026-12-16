@@ -192,7 +192,7 @@ func TestComposerDownloadLookupUpstreamError(t *testing.T) {
 // storedPublishTime returns the publish time recorded for v/p at version.
 func (u *composerLookupUpstream) storedPublishTime(t *testing.T, version string) (time.Time, bool) {
 	t.Helper()
-	ver, err := u.proxy.DB.GetVersionByPURL(canonicalVersionPURL("composer", "v/p", version))
+	ver, err := dbOf(u.proxy).GetVersionByPURL(canonicalVersionPURL("composer", "v/p", version))
 	if err != nil {
 		t.Fatalf("reading versions row: %v", err)
 	}
@@ -287,7 +287,7 @@ func TestComposerCachedReleaseWithoutStoredTime(t *testing.T) {
 	u := setupComposerLookup(t, false, "1.0.0")
 	u.published["1.0.0"] = time.Now().Add(-1 * time.Hour)
 	u.download(t, "1.0.0")
-	if _, err := u.proxy.DB.Exec(`UPDATE versions SET published_at = NULL`); err != nil {
+	if _, err := dbOf(u.proxy).Exec(`UPDATE versions SET published_at = NULL`); err != nil {
 		t.Fatal(err)
 	}
 

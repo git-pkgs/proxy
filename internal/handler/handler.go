@@ -214,7 +214,7 @@ func readLimited(r io.Reader, data []byte, limit int64) ([]byte, error) {
 
 // Proxy provides shared functionality for protocol handlers.
 type Proxy struct {
-	DB       *database.DB
+	DB       Store
 	Storage  storage.Storage
 	Fetcher  fetch.FetcherInterface
 	Resolver *fetch.Resolver
@@ -393,13 +393,13 @@ type CooldownPolicy interface {
 	Enabled() bool
 }
 
-// NewProxy creates a new Proxy with the given dependencies.
+// NewProxy creates a new Proxy with the given dependencies. db may be nil,
+// for a proxy that keeps no records.
 func NewProxy(db *database.DB, store storage.Storage, fetcher fetch.FetcherInterface, resolver *fetch.Resolver, logger *slog.Logger) *Proxy {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Proxy{
-		DB:       db,
+	p := &Proxy{
 		Storage:  store,
 		Fetcher:  fetcher,
 		Resolver: resolver,
@@ -410,6 +410,13 @@ func NewProxy(db *database.DB, store storage.Storage, fetcher fetch.FetcherInter
 		now:     time.Now,
 		started: time.Now(),
 	}
+	// A nil *database.DB held in the interface would not compare equal to
+	// nil, and the checks that skip recording without a database would
+	// miss it.
+	if db != nil {
+		p.DB = db
+	}
+	return p
 }
 
 // CacheResult contains information about a cached or fetched artifact.
@@ -1657,7 +1664,8 @@ var errStale304 = fmt.Errorf("upstream returned 304 but cached file is missing")
 // ForSourceResolution isolates candidate credentials from in-flight requests
 // and keeps the resolver deadline on cache misses.
 func (p *Proxy) ForSourceResolution(client *http.Client) *Proxy {
-	resolver := NewProxy(p.DB, p.Storage, nil, nil, p.Logger)
+	resolver := NewProxy(nil, p.Storage, nil, nil, p.Logger)
+	resolver.DB = p.DB
 	resolver.HTTPClient = client
 	resolver.CacheMetadata = p.CacheMetadata
 	resolver.MetadataTTL = p.MetadataTTL

@@ -164,14 +164,14 @@ func TestRewrittenMetadataAfterMetadataDatesMigration(t *testing.T) {
 // 2.0.0 and migrates. The cached row and stored bytes must survive.
 func upgradeWithCachedMetadata(t *testing.T, proxy *Proxy, u *validatorUpstream, c validatorCase) {
 	t.Helper()
-	rollBackMetadataDates(t, proxy.DB)
+	rollBackMetadataDates(t, dbOf(proxy))
 	if _, _, err := proxy.FetchOrCacheMetadata(context.Background(), c.ecosystem, c.name, u.URL+c.path); err != nil {
 		t.Fatalf("seeding metadata before the upgrade: %v", err)
 	}
 	seeded := readCachedMetadata(t, proxy, c.ecosystem, c.name)
 	u.set(npmV("2.0.0"), composerV("2.0.0"))
 
-	if err := proxy.DB.MigrateSchema(); err != nil {
+	if err := dbOf(proxy).MigrateSchema(); err != nil {
 		t.Fatalf("MigrateSchema() error = %v", err)
 	}
 	if upgraded := readCachedMetadata(t, proxy, c.ecosystem, c.name); upgraded != seeded {

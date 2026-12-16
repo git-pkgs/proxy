@@ -182,7 +182,7 @@ func TestRelayedMetadataRecordsUpstreamURL(t *testing.T) {
 	if got := upstreamURL(); got != rm.upstreamURL {
 		t.Fatalf("upstream_url = %q, want %q", got, rm.upstreamURL)
 	}
-	if _, err := rm.proxy.DB.Exec(`UPDATE metadata_cache SET upstream_url = NULL`); err != nil {
+	if _, err := dbOf(rm.proxy).Exec(`UPDATE metadata_cache SET upstream_url = NULL`); err != nil {
 		t.Fatal(err)
 	}
 	rm.expire(t)

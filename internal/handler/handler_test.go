@@ -1595,7 +1595,7 @@ func TestProxyCachedRecordsUpstreamURLOnNotModified(t *testing.T) {
 	proxy.HTTPClient = upstream.Client()
 
 	proxy.ProxyCached(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/test", nil), upstream.URL+"/test", "test-eco", "url-304-key")
-	if _, err := proxy.DB.Exec("UPDATE metadata_cache SET upstream_url = NULL"); err != nil {
+	if _, err := dbOf(proxy).Exec("UPDATE metadata_cache SET upstream_url = NULL"); err != nil {
 		t.Fatal(err)
 	}
 

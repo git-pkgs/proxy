@@ -165,7 +165,7 @@ func TestHelmHandler_RejectsChartDigestMismatch(t *testing.T) {
 	if requests != 2 {
 		t.Errorf("chart requests = %d, want 2 after invalid cache entry is cleared", requests)
 	}
-	queued, err := proxy.DB.GetDuePendingDeletes(time.Now().Add(time.Hour), 10)
+	queued, err := dbOf(proxy).GetDuePendingDeletes(time.Now().Add(time.Hour), 10)
 	if err != nil {
 		t.Fatalf("listing queued deletes: %v", err)
 	}
