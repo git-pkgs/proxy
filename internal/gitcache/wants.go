@@ -242,7 +242,6 @@ func (c *Cache) recordFailedWants(key string, oids []string, err error) {
 	}
 }
 
-// missingObjects returns the object IDs in oids the repository does not have.
 func (c *Cache) missingObjects(ctx context.Context, dir string, oids []string) ([]string, error) {
 	if len(oids) == 0 {
 		return nil, nil

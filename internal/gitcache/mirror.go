@@ -119,7 +119,6 @@ func (c *Cache) checkTagName(ctx context.Context, name string) error {
 	return nil
 }
 
-// resolveTag returns the commit tag points at.
 func (c *Cache) resolveTag(ctx context.Context, dir, tag string) (string, error) {
 	out, err := c.command(ctx, nil, "-C", dir, "rev-parse", "--verify", "--quiet", "--end-of-options", "refs/tags/"+tag+"^{commit}").Output()
 	var exit *exec.ExitError
