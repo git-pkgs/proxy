@@ -65,9 +65,9 @@ func TestStreamArtifactsFromURLStreamsWithoutStoring(t *testing.T) {
 	if len(store.files) != 0 {
 		t.Errorf("streaming stored %d files, want none", len(store.files))
 	}
-	cached, err := proxy.DB.GetCachedArtifact("pkg:pypi/newpkg", "pkg:pypi/newpkg@1.0.0", "newpkg-1.0.0.tar.gz")
+	cached, err := cachedArtifact(proxy.DB, "pkg:pypi/newpkg", "pkg:pypi/newpkg@1.0.0", "newpkg-1.0.0.tar.gz")
 	if err != nil {
-		t.Fatalf("GetCachedArtifact: %v", err)
+		t.Fatalf("FindArtifact: %v", err)
 	}
 	if cached != nil {
 		t.Error("streaming recorded the artifact in the cache database")

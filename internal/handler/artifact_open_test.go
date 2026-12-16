@@ -3,9 +3,11 @@ package handler
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"io"
 	"testing"
 
+	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/storage"
 	"github.com/git-pkgs/purl"
 )
@@ -18,11 +20,20 @@ func openTestArtifact(t *testing.T) (*Proxy, *mockStorage, *ApprovedArtifact) {
 	t.Helper()
 	proxy, db, store, _ := setupTestProxy(t)
 	seedPackage(t, db, store, "npm", "demo", "1.0.0", "demo-1.0.0.tgz", openTestContent)
-	a, err := proxy.findStored(purl.MakePURLString("npm", "demo", ""), purl.MakePURLString("npm", "demo", "1.0.0"), "demo-1.0.0.tgz")
+	a, _, err := proxy.findStored(purl.MakePURLString("npm", "demo", ""), purl.MakePURLString("npm", "demo", "1.0.0"), "demo-1.0.0.tgz")
 	if err != nil || a == nil {
 		t.Fatalf("findStored = %v, %v; want the seeded artifact", a, err)
 	}
 	return proxy, store, a
+}
+
+// cachedArtifact returns what FindArtifact finds to serve from the cache.
+func cachedArtifact(db *database.DB, packagePURL, versionPURL, filename string) (*database.CachedArtifact, error) {
+	found, err := db.FindArtifact(packagePURL, versionPURL, filename)
+	if err != nil {
+		return nil, err
+	}
+	return found.Cached, nil
 }
 
 func readAll(t *testing.T, r io.ReadCloser) (string, error) {
@@ -37,8 +48,12 @@ func TestFindStored(t *testing.T) {
 	if !a.cached || a.StoragePath != "npm/demo/1.0.0/demo-1.0.0.tgz" || a.Artifact.Filename != "demo-1.0.0.tgz" || a.ecosystem != "npm" {
 		t.Errorf("findStored = %+v", a)
 	}
-	if got, err := proxy.findStored("pkg:npm/missing", "pkg:npm/missing@1.0.0", "missing-1.0.0.tgz"); err != nil || got != nil {
+	got, found, err := proxy.findStored("pkg:npm/missing", "pkg:npm/missing@1.0.0", "missing-1.0.0.tgz")
+	if err != nil || got != nil {
 		t.Errorf("missing artifact = %v, %v; want nil", got, err)
+	}
+	if found == nil || found.Record != nil {
+		t.Errorf("lookup of a missing artifact = %+v; want no record", found)
 	}
 }
 
@@ -55,10 +70,14 @@ func TestFindStoredDiscardsAnUnusableRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got, err := proxy.findStored(purl.MakePURLString("npm", "demo", ""), versionPURL, "demo-1.0.0.tgz"); err != nil || got != nil {
+	got, found, err := proxy.findStored(purl.MakePURLString("npm", "demo", ""), versionPURL, "demo-1.0.0.tgz")
+	if err != nil || got != nil {
 		t.Errorf("findStored = %v, %v; want nil", got, err)
 	}
-	if cached, _ := db.GetCachedArtifact(purl.MakePURLString("npm", "demo", ""), versionPURL, "demo-1.0.0.tgz"); cached != nil {
+	if found != nil {
+		t.Errorf("lookup = %+v; want nil after the record was discarded", found)
+	}
+	if cached, _ := cachedArtifact(db, purl.MakePURLString("npm", "demo", ""), versionPURL, "demo-1.0.0.tgz"); cached != nil {
 		t.Error("unusable record still cached")
 	}
 }
@@ -128,7 +147,7 @@ func TestOpenCorruptObjectIsDiscarded(t *testing.T) {
 	if _, err := readAll(t, res.Reader); err == nil {
 		t.Error("tampered bytes read without an error")
 	}
-	if cached, _ := proxy.DB.GetCachedArtifact(purl.MakePURLString("npm", "demo", ""), a.Artifact.PURL, a.Artifact.Filename); cached != nil {
+	if cached, _ := cachedArtifact(proxy.DB, purl.MakePURLString("npm", "demo", ""), a.Artifact.PURL, a.Artifact.Filename); cached != nil {
 		t.Error("corrupt artifact still cached")
 	}
 }
@@ -145,5 +164,33 @@ func TestOpenFetchedArtifactSkipsCacheDelivery(t *testing.T) {
 	}
 	if got, err := readAll(t, res.Reader); err != nil || got != openTestContent {
 		t.Errorf("read %q, %v", got, err)
+	}
+}
+
+// TestLocalArtifactMissGoesByTheLookup checks that a miss is told apart by
+// the record the cache lookup found, and that the record is looked up again
+// only when the lookup gave none.
+func TestLocalArtifactMissGoesByTheLookup(t *testing.T) {
+	proxy, db, _, _ := setupTestProxy(t)
+	const pkgPURL, versionPURL, filename = "pkg:npm/pushed", "pkg:npm/pushed@1.0.0", "pushed-1.0.0.tgz"
+	pushed := func(path string) *database.FoundArtifact {
+		return &database.FoundArtifact{Record: &database.Artifact{
+			VersionPURL: versionPURL, Filename: filename, Source: database.SourceLocal,
+			StoragePath: sql.NullString{String: path, Valid: path != ""},
+		}}
+	}
+	_ = db.Close()
+
+	if err := proxy.localArtifactMiss(pushed("npm/pushed/1.0.0/pushed-1.0.0.tgz"), pkgPURL, versionPURL, filename); !errors.Is(err, ErrHostedArtifactUnavailable) {
+		t.Errorf("stored pushed artifact: err = %v, want ErrHostedArtifactUnavailable", err)
+	}
+	if err := proxy.localArtifactMiss(pushed(""), pkgPURL, versionPURL, filename); !errors.Is(err, ErrHostedArtifactMissing) {
+		t.Errorf("pushed artifact without its object: err = %v, want ErrHostedArtifactMissing", err)
+	}
+	if err := proxy.localArtifactMiss(&database.FoundArtifact{}, pkgPURL, versionPURL, filename); err != nil {
+		t.Errorf("no record: err = %v, want nil", err)
+	}
+	if err := proxy.localArtifactMiss(nil, pkgPURL, versionPURL, filename); err == nil {
+		t.Error("no lookup: err = nil, want the failed lookup against the closed database")
 	}
 }

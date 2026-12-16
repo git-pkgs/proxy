@@ -405,6 +405,15 @@ func TestPushedArtifactIsNeverReplacedFromUpstream(t *testing.T) {
 					t.Fatalf("DiscardArtifact: %v", err)
 				}
 			}},
+		// The lookup itself discards the record here, so the miss has to
+		// read it again rather than go by what the lookup found.
+		{name: "record discarded by the lookup", wantErr: ErrHostedArtifactMissing,
+			damage: func(t *testing.T, proxy *Proxy) {
+				if _, err := proxy.DB.Exec(proxy.DB.Rebind(`UPDATE artifacts SET content_hash = 'not hex'
+					WHERE version_purl = ? AND filename = ?`), versionPURL, filename); err != nil {
+					t.Fatalf("damaging the content hash: %v", err)
+				}
+			}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -328,17 +328,17 @@ func TestRecordedAt(t *testing.T) {
 	seedPackage(t, db, store, "npm", "kept", "1.0.0", "kept-1.0.0.tgz", "content")
 	path := recordedStoragePath(t, db, "pkg:npm/kept@1.0.0", "kept-1.0.0.tgz")
 
-	if !proxy.recordedAt("pkg:npm/kept@1.0.0", "kept-1.0.0.tgz", path) {
+	if !proxy.recordedAt("pkg:npm/kept", "pkg:npm/kept@1.0.0", "kept-1.0.0.tgz", path) {
 		t.Error("record pointing at the path not seen")
 	}
-	if proxy.recordedAt("pkg:npm/kept@1.0.0", "kept-1.0.0.tgz", "other/path.tgz") {
+	if proxy.recordedAt("pkg:npm/kept", "pkg:npm/kept@1.0.0", "kept-1.0.0.tgz", "other/path.tgz") {
 		t.Error("record pointing elsewhere taken as recorded")
 	}
-	if proxy.recordedAt("pkg:npm/none@1.0.0", "none-1.0.0.tgz", path) {
+	if proxy.recordedAt("pkg:npm/none", "pkg:npm/none@1.0.0", "none-1.0.0.tgz", path) {
 		t.Error("missing record taken as recorded")
 	}
 	_ = db.Close()
-	if proxy.recordedAt("pkg:npm/kept@1.0.0", "kept-1.0.0.tgz", path) {
+	if proxy.recordedAt("pkg:npm/kept", "pkg:npm/kept@1.0.0", "kept-1.0.0.tgz", path) {
 		t.Error("failed lookup taken as recorded")
 	}
 }

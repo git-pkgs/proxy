@@ -251,14 +251,15 @@ func (p *Proxy) rekeyLegacyGoArtifact(pkgPURL, versionPURL, filename string) (bo
 		return false, nil
 	}
 	name := parsed.FullName()
-	_, legacyVersion, err := packagePURLStrings("golang", strings.ToLower(name), parsed.Version)
+	legacyPackage, legacyVersion, err := packagePURLStrings("golang", strings.ToLower(name), parsed.Version)
 	if err != nil {
 		return false, err
 	}
-	record, err := p.DB.GetArtifact(legacyVersion, filename)
+	found, err := p.DB.FindArtifact(legacyPackage, legacyVersion, filename)
 	if err != nil {
 		return false, fmt.Errorf("reading legacy Go artifact: %w", err)
 	}
+	record := found.Record
 	if record == nil || !record.StoragePath.Valid || record.Source != database.SourceUpstream {
 		return false, nil
 	}
@@ -282,12 +283,16 @@ func (p *Proxy) rekeyLegacyGoArtifact(pkgPURL, versionPURL, filename string) (bo
 // URL names a different module is discarded and fetched again. Only the
 // module path is compared, so pointing upstream.go elsewhere keeps the cache.
 func (h *GoHandler) discardOtherModulesZip(module, escapedModule, version, filename string) {
-	_, versionPURL, err := packagePURLStrings("golang", module, version)
+	pkgPURL, versionPURL, err := packagePURLStrings("golang", module, version)
 	if err != nil {
 		return
 	}
-	record, err := h.proxy.DB.GetArtifact(versionPURL, filename)
-	if err != nil || record == nil || !record.StoragePath.Valid || record.Source == database.SourceLocal {
+	found, err := h.proxy.DB.FindArtifact(pkgPURL, versionPURL, filename)
+	if err != nil {
+		return
+	}
+	record := found.Record
+	if record == nil || !record.StoragePath.Valid || record.Source == database.SourceLocal {
 		return
 	}
 	// Only a URL that names another Go module proves the zip is someone

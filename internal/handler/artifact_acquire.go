@@ -244,11 +244,11 @@ func (p *Proxy) Acquire(ctx context.Context, req ArtifactRequest) (*ApprovedArti
 // disagrees with upstreamHash, or whose object is gone or cannot be checked,
 // as a miss.
 func (p *Proxy) findCached(ctx context.Context, pkgPURL, versionPURL, filename, upstreamHash string) (*ApprovedArtifact, error) {
-	a, err := p.findStored(pkgPURL, versionPURL, filename)
+	a, found, err := p.findStored(pkgPURL, versionPURL, filename)
 	if err == nil && a == nil {
 		var moved bool
 		if moved, err = p.rekeyLegacyGoArtifact(pkgPURL, versionPURL, filename); err == nil && moved {
-			a, err = p.findStored(pkgPURL, versionPURL, filename)
+			a, found, err = p.findStored(pkgPURL, versionPURL, filename)
 		}
 	}
 	if err != nil {
@@ -265,5 +265,5 @@ func (p *Proxy) findCached(ctx context.Context, pkgPURL, versionPURL, filename, 
 	} else if a != nil {
 		return nil, nil
 	}
-	return nil, p.localArtifactMiss(versionPURL, filename)
+	return nil, p.localArtifactMiss(found, pkgPURL, versionPURL, filename)
 }

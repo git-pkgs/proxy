@@ -178,7 +178,7 @@ func TestSQLiteReadNotBlockedBySlowRead(t *testing.T) {
 	done := make(chan result, 1)
 	go func() {
 		var r result
-		r.art, r.err = db.GetCachedArtifact("pkg:npm/left-pad", "pkg:npm/left-pad@1.3.0", "left-pad-1.3.0.tgz")
+		r.art, r.err = cachedArtifact(db, "pkg:npm/left-pad", "pkg:npm/left-pad@1.3.0", "left-pad-1.3.0.tgz")
 		if r.err == nil {
 			r.err = db.GetContext(ctx, &r.pending, `SELECT COUNT(*) FROM pending_deletes`)
 		}
@@ -244,9 +244,9 @@ func TestSQLiteMemoryDatabaseSharesOneConnection(t *testing.T) {
 		t.Fatalf("CreateSchema: %v", err)
 	}
 	seedOnePackage(t, db)
-	art, err := db.GetCachedArtifact("pkg:npm/left-pad", "pkg:npm/left-pad@1.3.0", "left-pad-1.3.0.tgz")
+	art, err := cachedArtifact(db, "pkg:npm/left-pad", "pkg:npm/left-pad@1.3.0", "left-pad-1.3.0.tgz")
 	if err != nil || art == nil {
-		t.Fatalf("GetCachedArtifact = %v, %v", art, err)
+		t.Fatalf("FindArtifact = %v, %v", art, err)
 	}
 }
 
@@ -325,9 +325,9 @@ func TestSQLiteExistingRollbackJournalDatabase(t *testing.T) {
 	if err := db.reader.Get(&mode, "PRAGMA journal_mode"); err != nil || mode != "wal" {
 		t.Fatalf("reader journal_mode = %q, %v; want wal", mode, err)
 	}
-	art, err := db.GetCachedArtifact("pkg:npm/left-pad", "pkg:npm/left-pad@1.3.0", "left-pad-1.3.0.tgz")
+	art, err := cachedArtifact(db, "pkg:npm/left-pad", "pkg:npm/left-pad@1.3.0", "left-pad-1.3.0.tgz")
 	if err != nil || art == nil {
-		t.Fatalf("GetCachedArtifact = %v, %v", art, err)
+		t.Fatalf("FindArtifact = %v, %v", art, err)
 	}
 }
 
@@ -371,7 +371,7 @@ func TestSQLiteConcurrentReadsAndWrites(t *testing.T) {
 	run(func(int) error { return db.RecordArtifactHit("pkg:npm/left-pad@1.3.0", "left-pad-1.3.0.tgz") })
 	for range 4 {
 		run(func(int) error {
-			art, err := db.GetCachedArtifact("pkg:npm/left-pad", "pkg:npm/left-pad@1.3.0", "left-pad-1.3.0.tgz")
+			art, err := cachedArtifact(db, "pkg:npm/left-pad", "pkg:npm/left-pad@1.3.0", "left-pad-1.3.0.tgz")
 			if err == nil && art == nil {
 				err = errors.New("seeded artifact not found")
 			}
