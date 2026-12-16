@@ -46,7 +46,6 @@ const (
 // one during an outage.
 var errUpstreamUnanswered = errors.New("upstream did not answer the fetch")
 
-// errClosed is returned for a refresh asked for once the cache is closing.
 var errClosed = errors.New("git cache is closed")
 
 // refreshCall is a refresh in progress, shared by every request for the
@@ -80,7 +79,6 @@ type cachedServe struct {
 	checked time.Time
 }
 
-// servedCached logs and counts s, a request served the cached copy.
 func (c *Cache) servedCached(rp *repo, s *cachedServe) {
 	if s == nil {
 		return
@@ -144,9 +142,6 @@ func (call *refreshCall) markChecked(fetching bool) {
 // check finds new commits, their fetch is waited for, so a clone right after
 // a push gets them. One never cloned, or not checked within StaleMaxAge, is
 // served only once the refresh succeeds.
-// It returns a cachedServe when it lets the request have the cached copy
-// without the refresh, for the caller to report once no refusal stands in
-// the way.
 func (c *Cache) ensureFresh(ctx context.Context, rp *repo, repoURL string) (*cachedServe, error) {
 	call := c.startRefresh(rp, repoURL)
 	checked := time.Unix(0, rp.lastChecked.Load())

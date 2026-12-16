@@ -130,7 +130,6 @@ func (u *fakeUpstream) recordBody(r *http.Request) {
 	u.bodiesMu.Unlock()
 }
 
-// lsRefsBodies returns the ls-refs requests the upstream received.
 func (u *fakeUpstream) lsRefsBodies() []string {
 	u.bodiesMu.Lock()
 	defer u.bodiesMu.Unlock()
@@ -424,7 +423,6 @@ func (tc *testCache) cachedRefs(t *testing.T) string {
 	return runGit(t, filepath.Join(tc.dir, "up", "repo.git"), "for-each-ref", "--format=%(objectname) %(refname)")
 }
 
-// lockedBuffer is a bytes.Buffer safe for concurrent writers.
 type lockedBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
