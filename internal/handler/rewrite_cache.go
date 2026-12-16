@@ -458,11 +458,15 @@ func (p *Proxy) cachedRewrite(ctx context.Context, ecosystem, proxyURL, name str
 //
 // It returns errMetadataNotStored without the rewrite cache, which the
 // result has to be kept in.
-func (p *Proxy) streamedRewrite(ctx context.Context, ecosystem, proxyURL, name string, entry *database.MetadataCacheEntry, rewrite func(open func() (io.ReadCloser, error), w io.Writer) error) (rewrittenMetadata, error) {
+func (p *Proxy) streamedRewrite(ctx context.Context, ecosystem, proxyURL, name string, entry *database.MetadataCacheEntry, variant []string, rewrite func(open func() (io.ReadCloser, error), w io.Writer) error) (rewrittenMetadata, error) {
 	if p.rewrites == nil {
 		return rewrittenMetadata{}, errMetadataNotStored
 	}
-	key, current := p.rewriteKey(ecosystem, proxyURL, name, entry.ContentDigest.String, nil)
+	digest := entry.ContentDigest.String
+	if len(variant) > 0 {
+		digest = variantDigest(digest, nil, variant...)
+	}
+	key, current := p.rewriteKey(ecosystem, proxyURL, name, digest, nil)
 	var expiry func(time.Time) time.Time
 	if p.cooldownEnabled() {
 		rec := p.watchCooldown()
@@ -601,12 +605,23 @@ func serveRewrittenMetadata(w http.ResponseWriter, r *http.Request, m rewrittenM
 // serveRewrittenMetadataAs is serveRewrittenMetadata for a document of
 // another content type.
 func serveRewrittenMetadataAs(w http.ResponseWriter, r *http.Request, m rewrittenMetadata, contentType string) {
+	serveRewrittenMetadataEncoded(w, r, m, contentType, true)
+}
+
+// serveRewrittenMetadataIdentityAs is serveRewrittenMetadataAs without the gzip copy.
+func serveRewrittenMetadataIdentityAs(w http.ResponseWriter, r *http.Request, m rewrittenMetadata, contentType string) {
+	serveRewrittenMetadataEncoded(w, r, m, contentType, false)
+}
+
+func serveRewrittenMetadataEncoded(w http.ResponseWriter, r *http.Request, m rewrittenMetadata, contentType string, allowGzip bool) {
 	etag := m.etag
-	compressed := m.gzipped != nil && acceptsGzip(r)
+	compressed := allowGzip && m.gzipped != nil && acceptsGzip(r)
 	if compressed {
 		etag = gzipETag(m.etag)
 	}
-	ensureVary(w.Header(), headerAcceptEncoding)
+	if allowGzip {
+		ensureVary(w.Header(), headerAcceptEncoding)
+	}
 	w.Header().Set(headerETag, etag)
 	if !m.lastModified.IsZero() {
 		w.Header().Set(headerLastModified, m.lastModified.UTC().Format(http.TimeFormat))
