@@ -8,13 +8,15 @@ name: Fortnightly release
 # upgrade notes. Scheduled runs only report what they would do until the
 # repository variable MONTHLY_RELEASE is "true".
 #
-# GitHub delays scheduled runs under load, most at the start of an hour, and
-# can drop them, so the schedule tries four times a day, off the hour. A run
-# that finds a release published in the last two days does nothing.
+# GitHub delays scheduled runs under load, by up to a day, and drops many of
+# them: on 1 and 15 December only one of four tries ran, each hours late. So
+# the schedule tries every three hours, off the hour, on the first four days
+# of each half of the month, and a run that finds a release published since
+# the 1st or 15th, or in the last two days, does nothing.
 
 on:
   schedule:
-    - cron: "17 6,10,14,18 1,15 * *"
+    - cron: "17 */3 1-4,15-18 * *"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -78,13 +80,22 @@ jobs:
             echo "::warning::$last is still a draft, publish it first"
             exit 0
           fi
-          # An earlier scheduled run of the day may have cut a release, and
-          # a later one must not cut another. A tag has no date of its own,
-          # and a release's createdAt is its commit's, so publishedAt is read.
-          if [ "$EVENT" = schedule ] && [ -n "$published" ] &&
-            [ $(( $(date +%s) - $(date -d "$published" +%s) )) -lt $((2 * 24 * 3600)) ]; then
-            echo "$last was published at $published, less than two days ago"
-            exit 0
+          # An earlier scheduled run of this half month may have cut a
+          # release, and a later one must not cut another. A tag has no date
+          # of its own, and a release's createdAt is its commit's, so
+          # publishedAt is read.
+          if [ "$EVENT" = schedule ] && [ -n "$published" ]; then
+            published_at=$(date -u -d "$published" +%s)
+            if [ "$(date -u +%-d)" -ge 15 ]; then
+              period_start=$(date -u +%Y-%m-15)
+            else
+              period_start=$(date -u +%Y-%m-01)
+            fi
+            if [ "$published_at" -ge "$(date -u -d "$period_start" +%s)" ] ||
+              [ $(( $(date +%s) - published_at )) -lt $((2 * 24 * 3600)) ]; then
+              echo "$last was published at $published, already released since $period_start or in the last two days"
+              exit 0
+            fi
           fi
           merged=$(git rev-list --count "$last..$sha")
           if [ "$merged" -eq 0 ]; then
