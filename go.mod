@@ -23,7 +23,7 @@ require (
 	github.com/git-pkgs/sbom v0.2.0
 	github.com/git-pkgs/spdx v0.3.6
 	github.com/git-pkgs/vers v0.7.2
-	github.com/git-pkgs/vulns v0.2.4
+	github.com/git-pkgs/vulns v0.3.0
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/jmoiron/sqlx v1.4.0
 	github.com/klauspost/compress v1.20.5
