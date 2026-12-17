@@ -911,7 +911,10 @@ func (h *NPMHandler) handleDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result, err := h.getTarball(r, registryURL, packageName, version, filename, metadata)
+	result, done, err := h.getTarball(w, r, registryURL, packageName, version, filename, metadata)
+	if done {
+		return
+	}
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrUpstreamNotFound):
@@ -934,30 +937,35 @@ func (h *NPMHandler) handleDownload(w http.ResponseWriter, r *http.Request) {
 	ServeArtifactRequest(w, r, result)
 }
 
-func (h *NPMHandler) getTarball(r *http.Request, registryURL, packageName, version, filename string, metadata func() (npmVersionData, error)) (*CacheResult, error) {
+func (h *NPMHandler) getTarball(w http.ResponseWriter, r *http.Request, registryURL, packageName, version, filename string, metadata func() (npmVersionData, error)) (*CacheResult, bool, error) {
 	cacheFilename := h.routes.cacheFilename(packageName, filename)
 	if cached, err := h.proxy.GetCachedArtifact(r.Context(), "npm", packageName, version, cacheFilename); err != nil || cached != nil {
-		return cached, err
+		return cached, false, err
 	}
 	// The packument says where the tarball is and what it must hash to.
 	// Without it the tarball could not be verified, and an unverified copy
 	// would be cached and served to everyone, so the download fails instead.
 	data, err := metadata()
 	if err != nil {
-		return nil, fmt.Errorf("fetching npm metadata to verify tarball: %w", err)
+		return nil, false, fmt.Errorf("fetching npm metadata to verify tarball: %w", err)
 	}
 	downloadURL := fmt.Sprintf("%s/%s/-/%s", registryURL, npm.EscapeTarballPackage(packageName), url.PathEscape(filename))
 	if tarball := npmEntryTarball(data.entry); tarball != "" {
 		downloadURL, err = validateTarballURL(tarball, registryURL)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
 	sri := npmEntryIntegrity(data.entry)
-	return h.proxy.StreamAcquire(r.Context(), ArtifactRequest{
+	req := ArtifactRequest{
 		Ecosystem: "npm", Name: packageName, Version: version, Filename: cacheFilename,
 		DownloadURL: downloadURL, Integrity: sri,
-	})
+	}
+	if h.proxy.probeArtifactHead(w, r, req, "failed to fetch package") {
+		return nil, true, nil
+	}
+	result, err := h.proxy.StreamAcquire(r.Context(), req)
+	return result, false, err
 }
 
 // npmEntryIntegrity returns the integrity a version's packument entry

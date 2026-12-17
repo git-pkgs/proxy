@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -1586,4 +1587,52 @@ func TestNPMHeadTarball(t *testing.T) {
 			t.Errorf("HEAD outside cooldown = %d body %d, want 200 empty", w.Code, w.Body.Len())
 		}
 	})
+}
+
+// TestNPMHeadProbesUpstream checks that a cold HEAD with ProbeArtifactHeaders
+// asks the registry with Fetcher.Head only, matching gem/hex filename downloads.
+func TestNPMHeadProbesUpstream(t *testing.T) {
+	now := time.Now()
+	packument := `{
+		"name": "testpkg",
+		"time": {"1.0.0": "` + now.Add(-30*24*time.Hour).Format(time.RFC3339) + `"},
+		"versions": {"1.0.0": {}}
+	}`
+	const tarballBody = "tarball data"
+	const tarballPath = "/testpkg/-/testpkg-1.0.0.tgz"
+
+	var methods []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/-/") {
+			methods = append(methods, r.Method)
+			w.Header().Set(headerContentLength, strconv.Itoa(len(tarballBody)))
+			w.Header().Set(headerContentType, "application/octet-stream")
+			if r.Method == http.MethodGet {
+				_, _ = io.WriteString(w, tarballBody)
+			}
+			return
+		}
+		w.Header().Set("Content-Type", contentTypeJSON)
+		_, _ = io.WriteString(w, packument)
+	}))
+	defer upstream.Close()
+
+	proxy, db, _, _ := setupTestProxy(t)
+	proxy.HTTPClient = upstream.Client()
+	proxy.ProbeArtifactHeaders = true
+	fetcher := fetch.NewFetcher(fetch.WithHTTPClient(upstream.Client()), fetch.WithMaxRetries(0))
+	t.Cleanup(func() { _ = fetcher.Close() })
+	proxy.Fetcher = fetcher
+	h := NewNPMHandler(proxy, "http://proxy.test", upstream.URL)
+
+	head := serveNPMHead(t, h, tarballPath)
+	if head.Code != http.StatusOK || head.Header().Get(headerContentLength) != strconv.Itoa(len(tarballBody)) || head.Body.Len() != 0 {
+		t.Fatalf("HEAD = %d, length %s, body %d", head.Code, head.Header().Get(headerContentLength), head.Body.Len())
+	}
+	if want := []string{http.MethodHead}; !slices.Equal(methods, want) {
+		t.Errorf("tarball upstream methods %v, want %v", methods, want)
+	}
+	if record, err := db.GetArtifact("pkg:npm/testpkg@1.0.0", "testpkg-1.0.0.tgz"); err != nil || record != nil {
+		t.Fatalf("probed HEAD cached archive = %v, err %v; want none", record, err)
+	}
 }
