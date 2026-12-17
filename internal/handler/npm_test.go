@@ -1491,7 +1491,8 @@ func TestNPMHeadPackument(t *testing.T) {
 }
 
 // TestNPMHeadProbesUpstream checks that a cold HEAD with ProbeArtifactHeaders
-// asks the registry with Fetcher.Head only, matching gem/hex filename downloads.
+// asks the registry with Fetcher.Head only, then a cached HEAD answers
+// Content-Length from the store without refetching.
 func TestNPMHeadProbesUpstream(t *testing.T) {
 	now := time.Now()
 	packument := `{
@@ -1535,5 +1536,19 @@ func TestNPMHeadProbesUpstream(t *testing.T) {
 	}
 	if record, err := db.GetArtifact("pkg:npm/testpkg@1.0.0", "testpkg-1.0.0.tgz"); err != nil || record != nil {
 		t.Fatalf("probed HEAD cached archive = %v, err %v; want none", record, err)
+	}
+
+	get := serveNPM(t, h, http.MethodGet, tarballPath, nil, nil)
+	if get.Code != http.StatusOK || get.Body.String() != tarballBody {
+		t.Fatalf("GET = %d body %q, want 200 %q", get.Code, get.Body.String(), tarballBody)
+	}
+	methods = nil
+
+	cached := serveNPMHead(t, h, tarballPath)
+	if cached.Code != http.StatusOK || cached.Header().Get(headerContentLength) != strconv.Itoa(len(tarballBody)) || cached.Body.Len() != 0 {
+		t.Fatalf("cached HEAD = %d, length %s, body %d", cached.Code, cached.Header().Get(headerContentLength), cached.Body.Len())
+	}
+	if len(methods) != 0 {
+		t.Errorf("cached HEAD hit upstream again: %v", methods)
 	}
 }
