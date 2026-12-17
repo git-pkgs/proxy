@@ -193,22 +193,12 @@ func (p *Proxy) fetchTimedMetadata(ctx context.Context, t timedMetadata, listed 
 func (p *Proxy) fetchTimedMetadataFor(ctx context.Context, t timedMetadata, listed func(metadataResult) ([]string, error), refetch bool) (timedDocuments, error) {
 	var res timedDocuments
 	var published publishTimes
-	cache := &p.sharedProxy().timedPublish
 	validate := func(body []byte) error {
-		key := timedPublishKey{
-			ecosystem: t.ecosystem,
-			upstream:  t.timesURL,
-			digest:    sha256.Sum256(body),
-		}
-		if cached, ok := cache.get(key); ok {
-			published = cached
-			return nil
-		}
-		parsed, err := t.parseTimes(body)
+		parsed, err := p.parsePublishTimes(t, body)
 		if err != nil {
 			return err
 		}
-		published = cache.put(key, parsed)
+		published = parsed
 		return nil
 	}
 
@@ -250,6 +240,25 @@ func (p *Proxy) fetchTimedMetadataFor(ctx context.Context, t timedMetadata, list
 	res.published = published
 	res.withholdUnknown = res.times.stale && unknown()
 	return res, nil
+}
+
+// parsePublishTimes reads the publish times from body, t's times document,
+// reusing the times parsed from the same bytes before.
+func (p *Proxy) parsePublishTimes(t timedMetadata, body []byte) (publishTimes, error) {
+	cache := &p.sharedProxy().timedPublish
+	key := timedPublishKey{
+		ecosystem: t.ecosystem,
+		upstream:  t.timesURL,
+		digest:    sha256.Sum256(body),
+	}
+	if cached, ok := cache.get(key); ok {
+		return cached, nil
+	}
+	parsed, err := t.parseTimes(body)
+	if err != nil {
+		return nil, err
+	}
+	return cache.put(key, parsed), nil
 }
 
 // rewriteDigest identifies the inputs of a cooldown rewrite for the rewrite

@@ -570,3 +570,55 @@ func TestExpireMetadataCacheBatches(t *testing.T) {
 		t.Errorf("expired = %v, want both stored names", expired)
 	}
 }
+
+func TestMetadataCacheWithPrefix(t *testing.T) {
+	forEachDialect(t, func(t *testing.T, db *DB) {
+		for _, row := range []struct{ ecosystem, name string }{
+			{"gem", "info/rake"},
+			{"gem", "info/my_gem"},
+			{"gem", "info/100%"},
+			{"gem", "Info/rails"},
+			{"gem", "infox/rails"},
+			{"gem", "api/v1/versions/rake.json"},
+			{"npm", "info/rake"},
+		} {
+			if err := db.UpsertMetadataCache(&MetadataCacheEntry{
+				Ecosystem:   row.ecosystem,
+				Name:        row.name,
+				StoragePath: "_metadata/" + row.ecosystem + "/" + row.name,
+			}); err != nil {
+				t.Fatalf("UpsertMetadataCache(%s %s): %v", row.ecosystem, row.name, err)
+			}
+		}
+
+		names := func(prefix string) []string {
+			t.Helper()
+			entries, err := db.MetadataCacheWithPrefix("gem", prefix)
+			if err != nil {
+				t.Fatalf("MetadataCacheWithPrefix(%q): %v", prefix, err)
+			}
+			var got []string
+			for _, e := range entries {
+				got = append(got, e.Name)
+			}
+			return got
+		}
+
+		if got, want := names("info/"), []string{"info/100%", "info/my_gem", "info/rake"}; !slices.Equal(got, want) {
+			t.Errorf("info/ = %q, want %q", got, want)
+		}
+		// LIKE wildcards in the prefix match only themselves.
+		if got, want := names("info/my_"), []string{"info/my_gem"}; !slices.Equal(got, want) {
+			t.Errorf("info/my_ = %q, want %q", got, want)
+		}
+		if got := names("info/m_"); len(got) != 0 {
+			t.Errorf("info/m_ = %q, want none", got)
+		}
+		if got, want := names("info/100%"), []string{"info/100%"}; !slices.Equal(got, want) {
+			t.Errorf("info/100%% = %q, want %q", got, want)
+		}
+		if got := names("info/1%"); len(got) != 0 {
+			t.Errorf("info/1%% = %q, want none", got)
+		}
+	})
+}

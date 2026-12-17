@@ -486,7 +486,7 @@ func TestGemVersionsCooldownRewritesMD5(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	proxy := testProxy()
+	proxy, _, _, _ := setupTestProxy(t)
 	proxy.CacheMetadata = true
 	proxy.Cooldown = &cooldown.Config{Default: "3d"}
 	h := NewGemHandlerWithUpstream(proxy, "http://proxy.test", upstream.URL)
@@ -567,7 +567,7 @@ func TestGemVersionsServedFromRewriteCache(t *testing.T) {
 	defer upstream.Close()
 
 	logs := &countLogHandler{}
-	proxy := testProxy()
+	proxy, _, _, _ := setupTestProxy(t)
 	proxy.Logger = slog.New(logs)
 	proxy.CacheMetadata = true
 	proxy.Cooldown = &cooldown.Config{Default: "3d"}
@@ -644,24 +644,38 @@ func TestGemVersionsPassthroughWhenUncachedOrTooLarge(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	t.Run("CacheMetadata disabled", func(t *testing.T) {
-		proxy := testProxy()
-		proxy.CacheMetadata = false
+	// The documents /info/foo is filtered from fit within the limit the
+	// last two cases set, and /versions only when compressed.
+	const sizeLimit = 300
+	if len(infoFoo) >= sizeLimit || len(versionsFoo) >= sizeLimit || gzipCompressed.Len() >= sizeLimit || len(rawVersions) <= sizeLimit {
+		t.Fatalf("test documents don't fit the size limit: info %d, versions API %d, /versions %d (%d gzip)",
+			len(infoFoo), len(versionsFoo), len(rawVersions), gzipCompressed.Len())
+	}
+
+	// versionsAfterInfo serves /info/foo, which cooldown filters, and then
+	// /versions, through one handler.
+	versionsAfterInfo := func(t *testing.T, proxy *Proxy) *httptest.ResponseRecorder {
+		t.Helper()
 		proxy.Cooldown = &cooldown.Config{Default: "3d"}
-		h := NewGemHandlerWithUpstream(proxy, "http://proxy.test", upstream.URL)
-		h.setFilteredIndex("foo", filteredGemEntry{
-			index: gem.FilteredIndex{
-				SourceMD5: rawFooMD5,
-				MD5:       "filtered",
-				Withheld:  map[string]struct{}{"2.0.0": {}},
-			},
-			expires: time.Now().Add(time.Hour),
-		})
+		router := NewGemHandlerWithUpstream(proxy, "http://proxy.test", upstream.URL).Routes()
+		info := httptest.NewRecorder()
+		router.ServeHTTP(info, httptest.NewRequest(http.MethodGet, "/info/foo", nil))
+		if info.Code != http.StatusOK || gem.IndexMD5(info.Body.Bytes()) == rawFooMD5 {
+			t.Fatalf("/info/foo = (%d, %q), want it filtered", info.Code, info.Body)
+		}
 		rec := httptest.NewRecorder()
-		h.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/versions", nil))
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/versions", nil))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200", rec.Code)
 		}
+		return rec
+	}
+
+	t.Run("CacheMetadata disabled", func(t *testing.T) {
+		serveGzip.Store(false)
+		proxy, _, _, _ := setupTestProxy(t)
+		proxy.CacheMetadata = false
+		rec := versionsAfterInfo(t, proxy)
 		if !bytes.Equal(rec.Body.Bytes(), rawVersions) {
 			t.Fatalf("expected raw passthrough when CacheMetadata is false")
 		}
@@ -669,24 +683,10 @@ func TestGemVersionsPassthroughWhenUncachedOrTooLarge(t *testing.T) {
 
 	t.Run("identity exceeds MetadataMaxSize", func(t *testing.T) {
 		serveGzip.Store(false)
-		proxy := testProxy()
+		proxy, _, _, _ := setupTestProxy(t)
 		proxy.CacheMetadata = true
-		proxy.MetadataMaxSize = 128
-		proxy.Cooldown = &cooldown.Config{Default: "3d"}
-		h := NewGemHandlerWithUpstream(proxy, "http://proxy.test", upstream.URL)
-		h.setFilteredIndex("foo", filteredGemEntry{
-			index: gem.FilteredIndex{
-				SourceMD5: rawFooMD5,
-				MD5:       "filtered",
-				Withheld:  map[string]struct{}{"2.0.0": {}},
-			},
-			expires: time.Now().Add(time.Hour),
-		})
-		rec := httptest.NewRecorder()
-		h.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/versions", nil))
-		if rec.Code != http.StatusOK {
-			t.Fatalf("status = %d, want 200", rec.Code)
-		}
+		proxy.MetadataMaxSize = sizeLimit
+		rec := versionsAfterInfo(t, proxy)
 		if !bytes.Equal(rec.Body.Bytes(), rawVersions) {
 			t.Fatalf("expected raw streamed passthrough on ErrMetadataTooLarge")
 		}
@@ -694,24 +694,10 @@ func TestGemVersionsPassthroughWhenUncachedOrTooLarge(t *testing.T) {
 
 	t.Run("gzip decoded exceeds MetadataMaxSize", func(t *testing.T) {
 		serveGzip.Store(true)
-		proxy := testProxy()
+		proxy, _, _, _ := setupTestProxy(t)
 		proxy.CacheMetadata = true
-		proxy.MetadataMaxSize = int64(gzipCompressed.Len() + 10)
-		proxy.Cooldown = &cooldown.Config{Default: "3d"}
-		h := NewGemHandlerWithUpstream(proxy, "http://proxy.test", upstream.URL)
-		h.setFilteredIndex("foo", filteredGemEntry{
-			index: gem.FilteredIndex{
-				SourceMD5: rawFooMD5,
-				MD5:       "filtered",
-				Withheld:  map[string]struct{}{"2.0.0": {}},
-			},
-			expires: time.Now().Add(time.Hour),
-		})
-		rec := httptest.NewRecorder()
-		h.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/versions", nil))
-		if rec.Code != http.StatusOK {
-			t.Fatalf("status = %d, want 200", rec.Code)
-		}
+		proxy.MetadataMaxSize = sizeLimit
+		rec := versionsAfterInfo(t, proxy)
 		if !bytes.Equal(rec.Body.Bytes(), gzipCompressed.Bytes()) {
 			t.Fatalf("expected original gzip passthrough when decompressed body exceeds limit")
 		}
@@ -742,7 +728,7 @@ func TestGemVersionsAllMismatchesServedFromRewriteCache(t *testing.T) {
 	defer upstream.Close()
 
 	logs := &countLogHandler{}
-	proxy := testProxy()
+	proxy, _, _, _ := setupTestProxy(t)
 	proxy.Logger = slog.New(logs)
 	proxy.CacheMetadata = true
 	proxy.Cooldown = &cooldown.Config{Default: "3d"}
@@ -801,7 +787,7 @@ func TestGemVersionsDropsExpiredOverrideLazily(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	proxy := testProxy()
+	proxy, _, _, _ := setupTestProxy(t)
 	proxy.CacheMetadata = true
 	proxy.now = func() time.Time { return now }
 	proxy.Cooldown = &cooldown.Config{Default: "3d"}
@@ -867,7 +853,7 @@ func TestGemVersionsSkipsOnlyMismatchedGemOnChecksumDrift(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	proxy := testProxy()
+	proxy, _, _, _ := setupTestProxy(t)
 	proxy.CacheMetadata = true
 	proxy.Cooldown = &cooldown.Config{Default: "3d"}
 	h := NewGemHandlerWithUpstream(proxy, "http://proxy.test", upstream.URL)
