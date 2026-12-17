@@ -21,7 +21,7 @@ require (
 	github.com/git-pkgs/purl v0.3.0
 	github.com/git-pkgs/registries v0.16.0
 	github.com/git-pkgs/sbom v0.2.0
-	github.com/git-pkgs/spdx v0.3.6
+	github.com/git-pkgs/spdx v0.3.7
 	github.com/git-pkgs/vers v0.7.2
 	github.com/git-pkgs/vulns v0.3.0
 	github.com/go-chi/chi/v5 v5.5.0
