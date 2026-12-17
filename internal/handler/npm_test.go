@@ -1532,8 +1532,8 @@ func TestNPMHeadTarball(t *testing.T) {
 		if !fetcher.fetchCalled {
 			t.Error("uncached HEAD did not fetch the tarball")
 		}
-		if cl := head.Header().Get("Content-Length"); cl != "" && cl != strconv.Itoa(len(tarballBody)) {
-			t.Errorf("HEAD miss Content-Length = %q, want %d or empty", cl, len(tarballBody))
+		if cl := head.Header().Get("Content-Length"); cl != strconv.Itoa(len(tarballBody)) {
+			t.Errorf("HEAD miss Content-Length = %q, want %d", cl, len(tarballBody))
 		}
 	})
 
@@ -1562,8 +1562,8 @@ func TestNPMHeadTarball(t *testing.T) {
 		if fetcher.fetchCalled {
 			t.Error("cached HEAD fetched upstream again")
 		}
-		if cl := head.Header().Get("Content-Length"); cl != "" && cl != strconv.Itoa(len(tarballBody)) && cl != strconv.Itoa(get.Body.Len()) {
-			t.Errorf("HEAD hit Content-Length = %q, want matching GET size or empty", cl)
+		if cl := head.Header().Get("Content-Length"); cl != strconv.Itoa(len(tarballBody)) {
+			t.Errorf("HEAD hit Content-Length = %q, want %d", cl, len(tarballBody))
 		}
 	})
 
