@@ -33,6 +33,10 @@ const (
 	pypiExactSpecificity = 2
 	minPyPIPathParts     = 3 // hash_prefix + hash + filename
 
+	// pypiRewriteVersion is part of what a stored simple-page rewrite is keyed
+	// by; raise it when the rewrite changes what it produces.
+	pypiRewriteVersion = "rewrite-v2"
+
 	// PyPIMetadataSuffix is the PEP 658 core-metadata sidecar suffix; see
 	// pypi.MetadataSuffix.
 	PyPIMetadataSuffix = pypi.MetadataSuffix
@@ -68,6 +72,13 @@ func NewPyPIHandlerWithUpstreams(proxy *Proxy, proxyURL, upstreamURL, downloadUR
 		upstreamURL: configuredUpstreamURL(upstreamURL, pypiUpstream),
 		downloadURL: configuredUpstreamURL(downloadURL, pypiDownloadUpstream),
 		proxyURL:    strings.TrimSuffix(proxyURL, "/"),
+	}
+	if h.upstreamURL != pypiUpstream && h.downloadURL == pypiDownloadUpstream {
+		// Files the custom upstream links on its own host are served only from
+		// the download base, and the default one is public PyPI's.
+		proxy.Logger.Warn("pypi: custom upstream with the default download URL; links to the upstream's own files "+
+			"are not rewritten. Set upstream.pypi_download to the upstream's file base to serve them",
+			"upstream", h.upstreamURL, "download", h.downloadURL)
 	}
 	return h
 }
@@ -160,11 +171,15 @@ func (h *PyPIHandler) handleSimplePackage(w http.ResponseWriter, r *http.Request
 	digest := variantDigest(upstream.digest, upstream.body, h.simpleRewriteVariant(name, contentType, filteredVersions)...)
 	rewritten, err := h.proxy.cachedRewrite(r.Context(), "pypi", h.proxyURL, cacheKey, upstream.body, digest, func(body []byte) ([]byte, []string, error) {
 		if isJSON {
-			out, err := h.rewriteSimpleJSON(name, body, filteredVersions)
+			o := h.simpleOptions(name)
+			o.PageURL = upstreamURL
+			out, err := pypi.RewriteSimpleJSON(body, filteredVersions, o)
 			return out, nil, err
 		}
 		body = h.filterSimpleHTMLLinks(name, body, filteredVersions)
-		return h.rewriteSimpleHTML(name, body, filteredVersions), nil, nil
+		o := h.simpleOptions(name)
+		o.PageURL = upstreamURL
+		return pypi.RewriteSimpleHTML(body, filteredVersions, o), nil, nil
 	})
 	if err != nil {
 		if r.Context().Err() != nil {
@@ -195,7 +210,7 @@ func (h *PyPIHandler) handleSimplePackage(w http.ResponseWriter, r *http.Request
 // the rewrite reads. Without the rewrite cache the page's ETag comes from
 // these, so a reload that changes which versions are denied changes it too.
 func (h *PyPIHandler) simpleRewriteVariant(name, contentType string, filtered map[string]bool) []string {
-	parts := append([]string{contentType}, slices.Sorted(maps.Keys(filtered))...)
+	parts := append([]string{contentType, pypiRewriteVersion}, slices.Sorted(maps.Keys(filtered))...)
 	if h.proxy.Denylist.Covers(canonicalPackagePURL("pypi", name)) {
 		parts = append(parts, "denylist:"+h.proxy.Denylist.Fingerprint())
 	}
@@ -366,15 +381,26 @@ var pypiNameSeparators = regexp.MustCompile(`[-_.]+`)
 
 func (h *PyPIHandler) simpleDigest(r *http.Request, name, filename string) string {
 	normalized := strings.ToLower(pypiNameSeparators.ReplaceAllString(name, "-"))
+	target := h.downloadURL + "/" + r.PathValue("path")
 	for _, project := range slices.Compact([]string{normalized, name}) {
-		key := h.scope.key(pypiSimpleCacheKey(project, pypiSimpleJSON))
-		entry, hit := h.proxy.cachedMetadataState(r.Context(), "pypi", key, nil)
-		if hit == nil || entry.UpstreamURL.String != h.upstreamURL+"/simple/"+project+"/" {
-			continue
-		}
-		target := h.downloadURL + "/" + r.PathValue("path")
-		if sum := pypi.SimpleFileSHA256(hit.body, filename, target, entry.UpstreamURL.String); sum != "" {
-			return "sha256:" + sum
+		// The JSON page carries the digest, and the HTML page its #sha256=
+		// fragment. An HTML-only upstream, such as an Artifactory repository,
+		// has only the latter.
+		for _, mediaType := range []string{pypiSimpleJSON, pypiLegacyHTML, pypiSimpleHTML} {
+			key := h.scope.key(pypiSimpleCacheKey(project, mediaType))
+			entry, hit := h.proxy.cachedMetadataState(r.Context(), "pypi", key, nil)
+			if hit == nil || entry.UpstreamURL.String != h.upstreamURL+"/simple/"+project+"/" {
+				continue
+			}
+			sum := ""
+			if mediaType == pypiSimpleJSON {
+				sum = pypi.SimpleFileSHA256(hit.body, filename, target, entry.UpstreamURL.String)
+			} else {
+				sum = pypi.SimpleHTMLFileSHA256(hit.body, filename, target, entry.UpstreamURL.String)
+			}
+			if sum != "" {
+				return "sha256:" + sum
+			}
 		}
 	}
 	return ""
@@ -395,13 +421,33 @@ func (h *PyPIHandler) declaredDigest(r *http.Request, name, version, filename st
 	}
 	res := h.proxy.fetchMetadataDocument(r.Context(), "pypi", h.jsonKey(name), h.jsonURL(name), contentTypeJSON, nil)
 	if res.err != nil || res.stale {
-		if err := cmp.Or(res.err, res.upstreamErr); !errors.Is(err, ErrUpstreamNotFound) {
-			h.proxy.Logger.Warn("pypi: could not read the JSON API, serving the file unchecked",
-				"name", name, "filename", filename, "error", err)
+		err := cmp.Or(res.err, res.upstreamErr)
+		if errors.Is(err, ErrUpstreamNotFound) {
+			// No JSON API, as on an Artifactory repository: the HTML page is the
+			// only source of the digest.
+			return h.simpleIndexDigest(r, name, filename)
 		}
+		h.proxy.Logger.Warn("pypi: could not read the JSON API, serving the file unchecked",
+			"name", name, "filename", filename, "error", err)
 		return ""
 	}
 	return pypiDigest(res.body, filename)
+}
+
+// simpleIndexDigest reads the file's digest from the upstream's HTML page. The
+// page is fetched when no cached copy of it is usable: metadata caching can be
+// off, the TTL can have passed, or the entry can be evicted.
+func (h *PyPIHandler) simpleIndexDigest(r *http.Request, name, filename string) string {
+	pageURL := fmt.Sprintf("%s/simple/%s/", h.upstreamURL, name)
+	res := h.proxy.fetchMetadataDocument(r.Context(), "pypi", h.scope.key(pypiSimpleCacheKey(name, pypiLegacyHTML)), pageURL, pypiLegacyHTML, nil)
+	if res.err != nil || res.stale {
+		return ""
+	}
+	target := h.downloadURL + "/" + r.PathValue("path")
+	if sum := pypi.SimpleHTMLFileSHA256(res.body, filename, target, pageURL); sum != "" {
+		return "sha256:" + sum
+	}
+	return ""
 }
 
 // pypiDigest returns the SHA-256 a JSON API document lists for a file as a
@@ -525,7 +571,11 @@ func (h *PyPIHandler) proxyAndRewriteJSON(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	rewritten, err := h.proxy.cachedRewrite(r.Context(), "pypi", h.proxyURL, cacheKey, upstream.body, upstream.digest, h.rewriteJSONMetadata)
+	rewritten, err := h.proxy.cachedRewrite(r.Context(), "pypi", h.proxyURL, cacheKey, upstream.body, upstream.digest, func(body []byte) ([]byte, []string, error) {
+		o := h.metadataOptions()
+		o.PageURL = upstreamURL
+		return pypi.RewriteJSON(body, o)
+	})
 	if err != nil {
 		if r.Context().Err() != nil {
 			return // the client left while waiting on a shared rewrite
@@ -681,6 +731,16 @@ func (h *PyPIHandler) handleDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A custom download base serves whatever layout lies below it, such as
+	// {name}/{version}/{filename}. The path must stay below the base on its
+	// origin, whatever the rewrite did.
+	escaped := strings.ToLower(r.URL.EscapedPath())
+	upstreamURL, ok := pypi.DownloadURL(h.downloadURL, path)
+	if !ok || strings.Contains(escaped, "%2f") || strings.Contains(escaped, "%5c") {
+		http.Error(w, "invalid path", http.StatusBadRequest)
+		return
+	}
+
 	filename := parts[len(parts)-1]
 	name, version := h.parseFilename(filename)
 
@@ -723,10 +783,6 @@ func (h *PyPIHandler) handleDownload(w http.ResponseWriter, r *http.Request) {
 
 	h.proxy.Logger.Debug("pypi download request",
 		"name", name, "version", version, "filename", filename)
-
-	// The path value starts with 'packages/' (no leading slash), so add
-	// the separator here.
-	upstreamURL := fmt.Sprintf("%s/%s", h.downloadURL, path)
 
 	result, err := h.proxy.StreamAcquire(r.Context(), ArtifactRequest{
 		Ecosystem: "pypi", Name: name, Version: version, Filename: h.scope.filename(filename), DownloadURL: upstreamURL,

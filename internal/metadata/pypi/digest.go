@@ -1,11 +1,15 @@
 package pypi
 
 import (
+	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/url"
+	"path"
 	"strings"
+
+	"golang.org/x/net/html"
 )
 
 const sha256HexLen = 64
@@ -105,4 +109,69 @@ func SimpleFileSHA256(body []byte, filename, target, pageURL string) string {
 		}
 	}
 	return ""
+}
+
+// SimpleHTMLFileSHA256 reads the archive or sidecar digest from a PEP 503 page
+// for a file link that resolves to target, as SimpleFileSHA256 does for the
+// JSON API. Archives take the digest from the link's #sha256= fragment and
+// sidecars from data-core-metadata or data-dist-info-metadata, so an HTML-only
+// upstream such as an Artifactory repository is still checked.
+func SimpleHTMLFileSHA256(body []byte, filename, target, pageURL string) string {
+	base, err := url.Parse(pageURL)
+	if err != nil {
+		return ""
+	}
+	archive := strings.TrimSuffix(filename, MetadataSuffix)
+	z := html.NewTokenizer(bytes.NewReader(body))
+	for {
+		switch z.Next() {
+		case html.ErrorToken:
+			return ""
+		case html.StartTagToken, html.SelfClosingTagToken:
+		default:
+			continue
+		}
+		tok := z.Token()
+		if tok.Data != "a" {
+			continue
+		}
+		var href, meta string
+		for _, attr := range tok.Attr {
+			switch attr.Key {
+			case "href":
+				href = attr.Val
+			case "data-core-metadata", "data-dist-info-metadata":
+				if meta == "" {
+					meta = attr.Val
+				}
+			}
+		}
+		ref, err := url.Parse(href)
+		if err != nil {
+			continue
+		}
+		u := base.ResolveReference(ref)
+		if u.User != nil || u.RawQuery != "" {
+			continue
+		}
+		if path.Base(u.Path) != archive {
+			continue
+		}
+		sidecar := filename != archive
+		if sidecar {
+			u.Path += MetadataSuffix
+		}
+		if u.Scheme+"://"+u.Host+u.Path != target {
+			continue
+		}
+		sum := ""
+		if sidecar {
+			sum, _ = strings.CutPrefix(meta, "sha256=")
+		} else {
+			sum, _ = strings.CutPrefix(u.Fragment, "sha256=")
+		}
+		if _, err := hex.DecodeString(sum); err == nil && len(sum) == sha256HexLen {
+			return strings.ToLower(sum)
+		}
+	}
 }

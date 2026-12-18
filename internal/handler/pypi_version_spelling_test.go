@@ -24,7 +24,7 @@ var pypiWheelSpellings = []string{
 
 func pypiSpellingRequest(t *testing.T, proxy *Proxy, upstreamURL, filename string) int {
 	t.Helper()
-	h := &PyPIHandler{proxy: proxy, upstreamURL: upstreamURL, proxyURL: "http://localhost"}
+	h := &PyPIHandler{proxy: proxy, upstreamURL: upstreamURL, downloadURL: pypiDownloadUpstream, proxyURL: "http://localhost"}
 	w := httptest.NewRecorder()
 	h.Routes().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/packages/packages/ab/cd/ef0123456789/"+url.PathEscape(filename), nil))
 	return w.Code

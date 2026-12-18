@@ -581,8 +581,8 @@ func TestPyPIDownloadCooldown(t *testing.T) {
 
 			h := &PyPIHandler{
 				proxy:       proxy,
-				upstreamURL: upstream.URL,
-				proxyURL:    "http://localhost",
+				upstreamURL: upstream.URL, downloadURL: pypiDownloadUpstream,
+				proxyURL: "http://localhost",
 			}
 			srv := httptest.NewServer(h.Routes())
 			defer srv.Close()
@@ -638,8 +638,8 @@ func TestPyPIDownloadCooldownMetadataCache(t *testing.T) {
 
 	h := &PyPIHandler{
 		proxy:       proxy,
-		upstreamURL: upstream.URL,
-		proxyURL:    "http://localhost",
+		upstreamURL: upstream.URL, downloadURL: pypiDownloadUpstream,
+		proxyURL: "http://localhost",
 	}
 	srv := httptest.NewServer(h.Routes())
 	defer srv.Close()

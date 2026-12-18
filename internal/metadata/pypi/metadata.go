@@ -35,8 +35,13 @@ type CooldownPolicy interface {
 type Options struct {
 	// ProxyURL is the proxy's public URL; DownloadURL is the host files are
 	// served from upstream, such as https://files.pythonhosted.org.
-	ProxyURL    string
+	ProxyURL string
+	// DownloadURL may include a path prefix, such as a repository of
+	// https://host/artifactory/api/pypi/repo; ArtifactPath serves files below it.
 	DownloadURL string
+	// PageURL is the URL of the document being rewritten. Links relative to it
+	// resolve against it. Without it only absolute links are rewritten.
+	PageURL     string
 	Cooldown    CooldownPolicy
 	EvaluatedAt time.Time
 	// Denied reports whether the denylist names a version of a package.
@@ -92,7 +97,7 @@ func RewriteSimpleHTML(body []byte, filteredVersions map[string]bool, o Options)
 			})
 		}
 	}
-	return RewriteDownloadHrefs(body, o)
+	return rewriteResolvedHrefs(RewriteDownloadHrefs(body, o), o)
 }
 
 // The href filter usually removes all withheld files before this pass.
@@ -472,23 +477,23 @@ func (d *simpleDocument) writeFiles(out *bytes.Buffer, o Options) {
 		switch {
 		case f.url.ValEnd == 0:
 			out.Write(body[f.start:f.end])
-		case bytes.IndexByte(raw, '\\') < 0:
-			if !bytes.HasPrefix(raw, rawFrom) {
-				out.Write(body[f.start:f.end])
-				continue
-			}
+		case bytes.IndexByte(raw, '\\') < 0 && bytes.HasPrefix(raw, rawFrom):
 			out.Write(body[f.start:f.url.ValStart])
 			out.Write(to)
 			out.Write(raw[1+len(o.DownloadURL):])
 			out.Write(body[f.url.ValEnd:f.end])
 		default:
 			target, ok := jsonString(body, f.url)
-			if !ok || !strings.HasPrefix(target, from) {
+			proxied, served := "", false
+			if ok {
+				proxied, served = o.proxiedFileURL(target)
+			}
+			if !served {
 				out.Write(body[f.start:f.end])
 				continue
 			}
 			out.Write(body[f.start:f.url.ValStart])
-			writeJSONString(out, o.ProxyURL+"/pypi/packages"+strings.TrimPrefix(target, o.DownloadURL))
+			writeJSONString(out, proxied)
 			out.Write(body[f.url.ValEnd:f.end])
 		}
 	}
@@ -696,9 +701,22 @@ func rewriteURLEntry(entry map[string]any, o Options) {
 	if !ok {
 		return
 	}
-	if strings.HasPrefix(urlStr, o.DownloadURL+"/packages/") {
-		entry["url"] = o.ProxyURL + "/pypi/packages" + strings.TrimPrefix(urlStr, o.DownloadURL)
+	if proxied, served := o.proxiedFileURL(urlStr); served {
+		entry["url"] = proxied
 	}
+}
+
+// proxiedFileURL is the proxy URL for a file link the proxy serves: one on the
+// download host below /packages/, as PyPI.org links them, or one ArtifactPath
+// resolves below a custom download base. Other links are not served.
+func (o Options) proxiedFileURL(target string) (string, bool) {
+	if strings.HasPrefix(target, o.DownloadURL+"/packages/") {
+		return o.ProxyURL + "/pypi/packages" + strings.TrimPrefix(target, o.DownloadURL), true
+	}
+	if path, fragment, ok := o.ArtifactPath(target); ok {
+		return o.proxyArtifactURL(path, fragment), true
+	}
+	return "", false
 }
 
 // ReleaseTimes returns each release's newest upload time from a JSON API
