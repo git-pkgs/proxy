@@ -43,13 +43,14 @@ func FuzzMavenUpstreamNestingSpellings(f *testing.F) {
 		if spell&1 != 0 {
 			h += ":443"
 		}
-		p := "/" + base + "/" + child
+		sep := "/"
 		if spell&(1<<3) != 0 {
-			p = "/" + base + "/./" + child
+			sep = "/./"
 		}
 		if spell&(1<<4) != 0 {
-			p = "/" + base + "//" + child
+			sep += "/"
 		}
+		p := "/" + base + sep + child
 		if spell&(1<<5) != 0 {
 			p = "/zz/.." + p
 		}
