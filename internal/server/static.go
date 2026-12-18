@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"io/fs"
 	"net/http"
+	"strings"
 )
 
 //go:embed static/*
@@ -60,11 +61,44 @@ func faviconHandler() http.Handler {
 		w.Header().Set("Cache-Control", "no-cache")
 		if etag != "" {
 			w.Header().Set("ETag", etag)
-			if r.Header.Get("If-None-Match") == etag {
+			if ifNoneMatchMatches(r.Header.Values("If-None-Match"), etag) {
 				w.WriteHeader(http.StatusNotModified)
 				return
 			}
 		}
 		_, _ = w.Write(data)
 	})
+}
+
+// ifNoneMatchMatches reports whether any If-None-Match header value matches
+// etag under the weak comparison of RFC 9110 §13.1.2: a list of entity-tags
+// (weak validators included) or "*" for any current representation. Commas
+// inside a quoted entity-tag do not separate list entries.
+func ifNoneMatchMatches(values []string, etag string) bool {
+	for _, value := range values {
+		for _, entry := range splitEntityTagList(value) {
+			entry = strings.TrimSpace(entry)
+			if entry == "*" || strings.TrimPrefix(entry, "W/") == etag {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func splitEntityTagList(value string) []string {
+	var entries []string
+	start, quoted := 0, false
+	for i := 0; i < len(value); i++ {
+		switch value[i] {
+		case '"':
+			quoted = !quoted
+		case ',':
+			if !quoted {
+				entries = append(entries, value[start:i])
+				start = i + 1
+			}
+		}
+	}
+	return append(entries, value[start:])
 }
