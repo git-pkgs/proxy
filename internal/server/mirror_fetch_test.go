@@ -118,6 +118,72 @@ func TestMirrorFetchesRoutedNPMPackagesFromTheirRoute(t *testing.T) {
 	}
 }
 
+func TestMirrorFetchesRoutedMavenFromTheirRepository(t *testing.T) {
+	const jarPath = "/com/example/foo/1.0/foo-1.0.jar"
+	public, publicHits := newTarballUpstream(t, jarPath, "public")
+	private, privateHits := newTarballUpstream(t, jarPath, "private")
+	cfg := config.Default()
+	cfg.Upstream.Maven = public.URL
+	cfg.Upstream.GradlePluginPortal = public.URL
+	cfg.Upstream.MavenRepositories = map[string]string{"internal": private.URL}
+	cfg.Upstream.MavenRoutes = map[string]string{"com.example": "internal"}
+
+	progress, proxy := mirrorWithConfig(t, cfg, "pkg:maven/com.example/foo@1.0")
+
+	if progress.Completed != 1 || privateHits.Load() != 1 {
+		t.Errorf("completed = %d, route hits = %d, errors = %v; want the jar from the route", progress.Completed, privateHits.Load(), progress.Errors)
+	}
+	if publicHits.Load() != 0 {
+		t.Error("a routed package was mirrored from upstream.maven")
+	}
+
+	// A client gets the mirrored jar from the cache once the route is down.
+	private.Close()
+	maven := handler.NewMavenHandler(proxy, "http://proxy.test", public.URL, public.URL).
+		WithRepositories(cfg.Upstream.MavenRepositories).WithRoutes(cfg.Upstream.MavenRoutes)
+	rec := httptest.NewRecorder()
+	maven.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, jarPath, nil))
+	if rec.Code != http.StatusOK || rec.Body.String() != "private" {
+		t.Errorf("jar from cache: status = %d, body = %q, want 200 and the mirrored jar", rec.Code, rec.Body)
+	}
+}
+
+func TestMirrorRefusesDeniedMaven(t *testing.T) {
+	// Both serve every path, so any request counts.
+	anything := func() (*httptest.Server, *atomic.Int32) {
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			hits.Add(1)
+			_, _ = io.WriteString(w, "jar")
+		}))
+		t.Cleanup(srv.Close)
+		return srv, &hits
+	}
+	public, publicHits := anything()
+	private, privateHits := anything()
+	cfg := config.Default()
+	cfg.Upstream.Maven = public.URL
+	cfg.Upstream.GradlePluginPortal = public.URL
+	cfg.Upstream.MavenRepositories = map[string]string{"internal": private.URL}
+	cfg.Upstream.MavenRoutes = map[string]string{"com.example": "internal", "com.example.foo": "deny", "org.example": "deny"}
+
+	// Routes match the artifact too, as on a client's path
+	// /com/example/foo/..., and the group spelled as the resolver puts it
+	// in a URL.
+	// A version climbing out of an unrouted group into a routed one would
+	// reach the public upstream as .../org/other/x/../../../com/example/...
+	for _, p := range []string{"pkg:maven/com.example/foo@1.0", "pkg:maven/org/example@1.0", "pkg:maven/org%2Fexample/foo@1.0",
+		"pkg:maven/org.other/x@..%2F..%2F..%2Fcom%2Fexample%2Fbar%2F1.0", "pkg:maven/org.other/x@1.0%5C..%5Cy"} {
+		progress, _ := mirrorWithConfig(t, cfg, p)
+		if progress.Completed != 0 || len(progress.Errors) != 1 || strings.Contains(progress.Errors[0].Error, "panic") {
+			t.Errorf("%s: completed = %d, errors = %v, want the denied package refused", p, progress.Completed, progress.Errors)
+		}
+	}
+	if n := publicHits.Load() + privateHits.Load(); n != 0 {
+		t.Errorf("%d upstream requests for a denied package", n)
+	}
+}
+
 func TestMirrorResolverBaseURLs(t *testing.T) {
 	u := config.Default().Upstream
 	u.NPM = "https://npm.example.com/"

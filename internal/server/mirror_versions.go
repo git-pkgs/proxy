@@ -78,6 +78,13 @@ func mirrorVersionsURL(u config.UpstreamConfig, purlType, name string) (string, 
 	case "pypi":
 		return upstreamOr(u.PyPI, d.PyPI), nil
 	case "maven":
+		if target, ok := mavenRoute(u, name, ""); ok {
+			repositoryURL, found := u.MavenRepositories[target]
+			if !found {
+				return "", errors.New("the group is denied by upstream.maven_routes")
+			}
+			return strings.TrimSuffix(repositoryURL, "/"), nil
+		}
 		return upstreamOr(u.Maven, d.Maven), nil
 	case "nuget":
 		return upstreamOr(u.NuGet, d.NuGet) + "/v3", nil

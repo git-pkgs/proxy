@@ -51,6 +51,7 @@ type MavenHandler struct {
 	pluginPortalUpstreamURL string
 	proxyURL                string
 	repositories            map[string]mavenSource
+	routes                  map[string]string
 	// timeLookups holds reads of versions' times from upstream, timeRunning
 	// counts those running; noWaitUntil is when requests wait for them
 	// again after one timed out.
@@ -77,15 +78,61 @@ type mavenSource struct {
 func (h *MavenHandler) WithRepositories(repositories map[string]string) *MavenHandler {
 	h.repositories = make(map[string]mavenSource, len(repositories))
 	for name, upstreamURL := range repositories {
-		upstreamURL = strings.TrimSuffix(upstreamURL, "/")
-		digest := sha256.Sum256([]byte(upstreamURL))
 		h.repositories[name] = mavenSource{
 			name:        name,
-			upstreamURL: upstreamURL,
-			cachePrefix: name + "/" + hex.EncodeToString(digest[:mavenUpstreamHashBytes]) + "/",
+			upstreamURL: strings.TrimSuffix(upstreamURL, "/"),
+			cachePrefix: MavenRepositoryPrefix(name, upstreamURL),
 		}
 	}
 	return h
+}
+
+// WithRoutes serves the groups under each groupId prefix from the named
+// repository it maps to, or answers 404 for "deny".
+// Example: {"com.example": "internal"}.
+func (h *MavenHandler) WithRoutes(routes map[string]string) *MavenHandler {
+	h.routes = routes
+	return h
+}
+
+// mavenRouteDeny is the route that refuses a group.
+const mavenRouteDeny = "deny"
+
+// MavenRoute returns the route of the longest groupId prefix that a
+// repository path, or a package spelled group/artifact, is under. Segments
+// are split on '/' and '.', so com/example/x, com.example/x and
+// com//example/x all match "com.example".
+// With routes set, '%', '\', ';', ".." and anything but printable ASCII
+// are denied: com%2Fexample, com;x=1/example, x/../com/example and
+// com\xc0\xafexample (overlong UTF-8 for '/') could reach an upstream as
+// com/example without matching here.
+func MavenRoute(routes map[string]string, groupOrPath string) (string, bool) {
+	if len(routes) == 0 {
+		return "", false
+	}
+	notPrintableASCII := func(r rune) bool { return r < ' ' || r > '~' }
+	if strings.ContainsAny(groupOrPath, `%\;`) || strings.ContainsFunc(groupOrPath, notPrintableASCII) || hasDotDotSegment(groupOrPath) {
+		return mavenRouteDeny, true
+	}
+	// No prefix deeper than the deepest route can match.
+	depth := 0
+	for prefix := range routes {
+		depth = max(depth, strings.Count(prefix, ".")+1)
+	}
+	segments := strings.FieldsFunc(groupOrPath, func(r rune) bool { return r == '/' || r == '.' })
+	for n := min(len(segments), depth); n > 0; n-- {
+		if target, ok := routes[strings.Join(segments[:n], ".")]; ok {
+			return target, true
+		}
+	}
+	return "", false
+}
+
+// MavenRepositoryPrefix is what a named repository puts in front of the
+// filenames it caches: {name}/{hash of upstreamURL}/.
+func MavenRepositoryPrefix(name, upstreamURL string) string {
+	digest := sha256.Sum256([]byte(strings.TrimSuffix(upstreamURL, "/")))
+	return name + "/" + hex.EncodeToString(digest[:mavenUpstreamHashBytes]) + "/"
 }
 
 // NewMavenHandler creates a new Maven repository handler.
@@ -137,6 +184,16 @@ func (h *MavenHandler) handleRequest(w http.ResponseWriter, r *http.Request) {
 	if urlPath == "" {
 		http.NotFound(w, r)
 		return
+	}
+	// A routed group is served by its repository alone, whichever
+	// repository was asked. "deny" is no repository.
+	if target, ok := MavenRoute(h.routes, urlPath); ok {
+		named, found := h.repositories[target]
+		if !found || (source.name != "" && source.name != target) {
+			http.NotFound(w, r)
+			return
+		}
+		source = named
 	}
 
 	filename := path.Base(urlPath)

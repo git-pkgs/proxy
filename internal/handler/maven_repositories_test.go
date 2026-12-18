@@ -14,7 +14,7 @@ import (
 
 // mavenRepoUpstream serves label-specific bytes for every path it knows and
 // counts its requests.
-func mavenRepoUpstream(t *testing.T, label string, known ...string) (*httptest.Server, *atomic.Int32) {
+func mavenRepoUpstream(t testing.TB, label string, known ...string) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
 	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

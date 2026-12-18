@@ -2367,3 +2367,120 @@ func TestValidateRejectsNegativeTTLs(t *testing.T) {
 		t.Error("Validate() accepted storage.direct_serve_ttl -5m")
 	}
 }
+
+func TestMavenRoutesValidation(t *testing.T) {
+	repos := map[string]string{"internal": "https://internal.example.com/maven", "acme": "https://acme.example.com/maven"}
+	for _, tt := range []struct {
+		key, target string
+		wantErr     bool
+	}{
+		{"com.example", "internal", false},
+		{"com.example.legacy", "deny", false},
+		{"com.my_co-x.A1", "internal", false},
+		{"com", "internal", false},
+		{"com.example", "missing", true},
+		{"com.example", "", true},
+		{"com.example", "https://internal.example.com/maven", true},
+		{"", "internal", true},
+		{".com.example", "internal", true},
+		{"com.example.", "internal", true},
+		{"com..example", "internal", true},
+		{"com/example", "internal", true},
+		{"com.example.*", "internal", true},
+		{"com.ex ample", "internal", true},
+		{"acme.tools", "internal", true},  // /maven/acme/ hides the group
+		{"com.example", "dotted", true},   // repository com.example.x
+		{"com", "dotted", true},           // repository com.x
+		{"com.example", "same", true},     // repository com.example
+		{"com.example", "mirror", false},  // com.mirror hides neither
+		{"com.example", "emptyseg", true}, // repository com..example
+	} {
+		cfg := Default()
+		cfg.Upstream.MavenRepositories = repos
+		if tt.target == "same" {
+			cfg.Upstream.MavenRepositories = map[string]string{"internal": repos["internal"], tt.key: repos["acme"]}
+			tt.target = "internal"
+		}
+		if tt.target == "mirror" {
+			cfg.Upstream.MavenRepositories = map[string]string{"internal": repos["internal"], "com.mirror": repos["acme"]}
+			tt.target = "internal"
+		}
+		if tt.target == "emptyseg" {
+			// The handler splits com..example as com.example.
+			cfg.Upstream.MavenRepositories = map[string]string{"internal": repos["internal"], strings.Replace(tt.key, ".", "..", 1): repos["acme"]}
+			tt.target = "internal"
+		}
+		if tt.target == "dotted" {
+			// /maven/{key}.x/ is a repository, never under the route.
+			cfg.Upstream.MavenRepositories = map[string]string{"internal": repos["internal"], tt.key + ".x": repos["acme"]}
+			tt.target = "internal"
+		}
+		cfg.Upstream.MavenRoutes = map[string]string{tt.key: tt.target}
+		err := cfg.Validate()
+		if (err != nil) != tt.wantErr {
+			t.Errorf("maven_routes %q: %q: error = %v, want error %v", tt.key, tt.target, err, tt.wantErr)
+		}
+		if err != nil && !strings.Contains(err.Error(), "upstream.maven_routes") && !strings.Contains(err.Error(), "upstream.maven_repositories") {
+			t.Errorf("maven_routes %q: error %q does not name the field", tt.key, err)
+		}
+	}
+
+	cfg := Default()
+	cfg.Upstream.MavenRepositories = map[string]string{"deny": "https://deny.example.com/maven"}
+	if err := cfg.Validate(); err != nil {
+		t.Errorf("maven_repositories named deny without routes: %v", err)
+	}
+	cfg.Upstream.MavenRoutes = map[string]string{"org.example": "deny"}
+	if err := cfg.Validate(); err == nil {
+		t.Error("maven_repositories named deny with routes: want an error")
+	}
+}
+
+// TestMavenRoutesRefuseNestedUpstreams checks that with routes set no Maven
+// upstream URL lies under another: /maven/releases/com/example/... through
+// https://nexus.example.com/repository would fetch the routed group from
+// .../repository/releases without matching its route.
+func TestMavenRoutesRefuseNestedUpstreams(t *testing.T) {
+	for _, tt := range []struct {
+		maven, portal, internal string
+		wantErr                 bool
+	}{
+		{"https://nexus.example.com/repository", "https://plugins.gradle.org/m2", "https://nexus.example.com/repository/releases/", true},
+		{"https://repo.example.com/maven2", "https://repo.example.com/maven2/portal", "https://internal.example.com/maven", true},
+		{"https://nexus.example.com/repository/central", "https://plugins.gradle.org/m2", "https://nexus.example.com/repository/releases", false},
+		{"https://nexus.example.com/repo", "https://plugins.gradle.org/m2", "https://nexus.example.com/repository", false},
+		// Spellings of the same place: default ports, dot segments, '//',
+		// a fully qualified host.
+		{"https://nexus.example.com/repository", "https://plugins.gradle.org/m2", "https://nexus.example.com:443/repository/releases", true},
+		{"https://nexus.example.com:443/repository", "https://plugins.gradle.org/m2", "https://nexus.example.com/repository/releases", true},
+		{"http://nexus.example.com/repository", "https://plugins.gradle.org/m2", "http://nexus.example.com:80/repository/releases", true},
+		{"https://nexus.example.com/repository", "https://plugins.gradle.org/m2", "https://nexus.example.com/repository/./releases", true},
+		{"https://nexus.example.com/repository", "https://plugins.gradle.org/m2", "https://nexus.example.com/other/../repository/releases", true},
+		{"https://nexus.example.com/repository//", "https://plugins.gradle.org/m2", "https://nexus.example.com/repository/releases", true},
+		{"https://nexus.example.com/repository", "https://plugins.gradle.org/m2", "https://nexus.example.com./repository/releases", true},
+		{"https://Nexus.Example.com/repository", "https://plugins.gradle.org/m2", "https://nexus.example.com/repository/releases", true},
+		{"https://nexus.example.com/repository", "https://plugins.gradle.org/m2", "https://nexus.example.com/repository/%72eleases", true},
+		{"https://nexus.example.com", "https://plugins.gradle.org/m2", "https://nexus.example.com/repository", true},
+		// An empty upstream.maven is Maven Central.
+		{"", "https://plugins.gradle.org/m2", "https://repo1.maven.org/maven2/com/example-mirror", true},
+		{"", "", "https://internal.example.com/maven", false},
+		// A URL the check can't read is refused, not skipped.
+		{"nexus.example.com/repository", "https://plugins.gradle.org/m2", "https://nexus.example.com/repository/releases", true},
+		// The same URL twice reaches nothing a route guards.
+		{"https://nexus.example.com/repository/releases", "https://plugins.gradle.org/m2", "https://nexus.example.com/repository/releases/", false},
+		{"https://nexus.example.com", "https://plugins.gradle.org/m2", "https://nexus.example.com/", false},
+		{"https://nexus.example.com/repository", "https://plugins.gradle.org/m2", "https://nexus.example.com:8443/repository/releases", false},
+	} {
+		cfg := Default()
+		cfg.Upstream.Maven, cfg.Upstream.GradlePluginPortal = tt.maven, tt.portal
+		cfg.Upstream.MavenRepositories = map[string]string{"internal": tt.internal}
+		cfg.Upstream.MavenRoutes = map[string]string{"com.example": "internal"}
+		if err := cfg.Validate(); (err != nil) != tt.wantErr {
+			t.Errorf("maven %s, portal %s, internal %s: error = %v, want error %v", tt.maven, tt.portal, tt.internal, err, tt.wantErr)
+		}
+		cfg.Upstream.MavenRoutes = nil
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("without routes: %v", err)
+		}
+	}
+}

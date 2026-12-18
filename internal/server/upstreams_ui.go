@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"maps"
 	"net/http"
 	"net/url"
@@ -110,6 +111,9 @@ type upstreamSetting struct {
 	path  string
 	url   string
 	named map[string]string
+	// count, when set, replaces the entries with one row naming how
+	// many there are.
+	count int
 }
 
 // upstreamEcosystems lists the upstreams u configures, per ecosystem.
@@ -138,6 +142,11 @@ func upstreamEcosystems(baseURL string, u *config.UpstreamConfig) []UpstreamEcos
 	named := func(key, path string, m map[string]string) upstreamSetting {
 		return upstreamSetting{key: key, path: path, named: m}
 	}
+	// The page has no auth, and Maven route prefixes name internal
+	// packages: show only how many there are, like cooldown overrides.
+	counted := func(key, path string, n int) upstreamSetting {
+		return upstreamSetting{key: key, path: path, count: n}
+	}
 	groups := []struct {
 		name, key string
 		settings  []upstreamSetting
@@ -156,6 +165,7 @@ func upstreamEcosystems(baseURL string, u *config.UpstreamConfig) []UpstreamEcos
 		{"Maven", "maven", []upstreamSetting{
 			single("upstream.maven", "/maven/", u.Maven),
 			named("upstream.maven_repositories", "/maven/{name}/", u.MavenRepositories),
+			counted("upstream.maven_routes", "/maven/", len(u.MavenRoutes)),
 			single("upstream.gradle_plugin_portal", "/maven/", u.GradlePluginPortal),
 		}},
 		{"NuGet", "nuget", []upstreamSetting{single("upstream.nuget", "/nuget/", u.NuGet), single("upstream.nuget_search", "/nuget/", u.NuGetSearch)}},
@@ -218,6 +228,12 @@ func (s upstreamSetting) rows(base string) []UpstreamRow {
 			// characters in them path-escaped.
 			Path: base + strings.ReplaceAll(s.path, "{name}", url.PathEscape(name)),
 		}
+	}
+	if s.count > 0 {
+		if s.count == 1 {
+			return []UpstreamRow{row("1 route")}
+		}
+		return []UpstreamRow{row(fmt.Sprintf("%d routes", s.count))}
 	}
 	if s.named == nil {
 		if s.url == "" {

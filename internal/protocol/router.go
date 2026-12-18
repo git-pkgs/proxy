@@ -69,7 +69,7 @@ var registries = []registry{
 			b.baseURL,
 			b.cfg.Upstream.Maven,
 			b.cfg.Upstream.GradlePluginPortal,
-		).WithRepositories(b.cfg.Upstream.MavenRepositories).Routes()
+		).WithRepositories(b.cfg.Upstream.MavenRepositories).WithRoutes(b.cfg.Upstream.MavenRoutes).Routes()
 	}},
 	{"gradle", "/gradle", func(b bindings) http.Handler {
 		return handler.NewGradleBuildCacheHandler(b.proxy).Routes()
