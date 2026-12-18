@@ -9,6 +9,7 @@ import (
 
 	"github.com/git-pkgs/artifacts"
 	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/purl"
 	"github.com/git-pkgs/registries/fetch"
 )
 
@@ -261,6 +262,9 @@ func (p *Proxy) findCached(ctx context.Context, pkgPURL, versionPURL, filename, 
 		}
 		// A failed check is a miss, as a failed open is: S3 answers 403
 		// for a missing key when the policy lacks s3:ListBucket.
+		if err == nil {
+			metrics.RecordMissingObject(purl.NormalizeEcosystem(a.ecosystem))
+		}
 		p.Logger.Warn("cached artifact missing from storage, will refetch", "path", a.StoragePath, "error", err)
 	} else if a != nil {
 		return nil, nil

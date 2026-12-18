@@ -524,6 +524,7 @@ func (s *Server) mountProtocolHandlers(r chi.Router, proxy *handler.Proxy) *hand
 	r.Use(protocol.DecodeDoubleEscapedPath)
 	git := s.mountProtocolHandlersAt(r, proxy, s.cfg.BaseURL)
 	protocol.MountOSV(r, handler.NewOSVHandler(proxy, s.cfg.Upstream.OSV))
+	s.mountURLProxy(r, proxy)
 	return git
 }
 
@@ -535,6 +536,66 @@ func (s *Server) mountProtocolHandlersAt(r chi.Router, proxy *handler.Proxy, bas
 	protocol.Mount(r, proxy, s.cfg, baseURL, git)
 	s.mountRepositories(r, proxy, baseURL)
 	return git
+}
+
+// mountURLProxy mounts the open /url/ route when url_proxy.enabled. It is
+// mounted once, at the base URL: cooldown profiles and named repositories
+// don't serve it again, since cooldown doesn't apply to it.
+func (s *Server) mountURLProxy(r chi.Router, proxy *handler.Proxy) {
+	if !s.cfg.URLProxy.Enabled {
+		return
+	}
+	protocol.MountURL(r, handler.NewURLHandler(s.newURLProxy(proxy), s.cfg.URLProxy.DirectServe))
+}
+
+// newURLProxy returns a view of proxy sharing its cache and policies, but
+// fetching through a client fit for arbitrary hosts: the safehttp dial gate
+// with loopback and private hosts refused whatever upstream.allow_loopback
+// and upstream.allow_private_hosts say (checked on every redirect hop), no
+// configured upstream credentials or OCI token exchange, and no environment
+// HTTP proxy, which would take the dial out of the gate's hands. Like the
+// other artifact fetches it records upstream activity, honours and sets
+// rate-limit holds, is bounded by artifact_timeout and artifact_max_size,
+// and has a circuit breaker.
+func (s *Server) newURLProxy(proxy *handler.Proxy) *handler.Proxy {
+	return s.newURLProxyWith(proxy, safehttp.Options{})
+}
+
+// newURLProxyWith is newURLProxy with the dial gate's options, for tests.
+func (s *Server) newURLProxyWith(proxy *handler.Proxy, opts safehttp.Options) *handler.Proxy {
+	client := safehttp.New(nil, opts)
+	// The first request is always https on port 443; hold redirects to the
+	// same, so an origin can't downgrade an unpinned download to plain http
+	// or point it at another port.
+	checkRedirect := client.CheckRedirect
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if err := checkURLProxyRedirect(req.URL); err != nil {
+			return err
+		}
+		return checkRedirect(req, via)
+	}
+	if transport, ok := client.Transport.(*http.Transport); ok {
+		transport.Proxy = nil
+		transport.MaxIdleConnsPerHost = upstreamMaxIdleConnsPerHost
+		transport.ResponseHeaderTimeout = upstreamResponseHeaderTimeout
+	}
+	base := s.activity.Transport(client.Transport)
+	if s.accessLog != nil {
+		base = upstreamhttp.NewAccessLogTransport(base, s.accessLog, s.logger)
+	}
+	client.Transport = s.newRateLimitGate(base)
+	client.Timeout = s.cfg.ParseArtifactTimeout()
+	fetcher := fetch.NewFetcher(fetch.WithHTTPClient(client), fetch.WithMaxArtifactSize(s.cfg.ParseArtifactMaxSize()))
+	return proxy.WithFetcher(fetch.NewCircuitBreakerFetcher(fetcher))
+}
+
+// checkURLProxyRedirect refuses a /url/ redirect hop to anything but https
+// on port 443.
+func checkURLProxyRedirect(u *url.URL) error {
+	if u.Scheme != "https" || (u.Port() != "" && u.Port() != "443") {
+		return fmt.Errorf("url proxy: refusing redirect to %s://%s", u.Scheme, u.Host)
+	}
+	return nil
 }
 
 // configureScanning builds the scanner group from cfg and wires it into
@@ -553,7 +614,20 @@ func (s *Server) newUpstreamClients(artifactTimeout time.Duration) (metadataClie
 	}
 	// The gate sits under the auth transport so it sees every final upstream
 	// answer, including the retry after a bearer challenge.
-	gate := registryclient.NewRateLimitGate(baseTransport)
+	s.rateLimits = s.newRateLimitGate(baseTransport)
+	s.setCredentials(s.cfg.Upstream.Auth)
+	metadata := *safeClient
+	metadata.Timeout = s.cfg.ParseHTTPTimeout()
+	metadata.Transport = &s.authTransport
+	artifact := metadata
+	artifact.Timeout = artifactTimeout
+	return &metadata, &artifact
+}
+
+// newRateLimitGate wraps base in a rate-limit gate whose holds are logged,
+// counted and, with a database, shared with the other instances using it.
+func (s *Server) newRateLimitGate(base http.RoundTripper) *upstreamhttp.SharedRateLimitGate {
+	gate := registryclient.NewRateLimitGate(base)
 	gate.OnHold = func(event registryclient.HoldEvent) {
 		prom.RecordUpstreamRateLimitHold(event.Host)
 		if s.logger != nil {
@@ -577,14 +651,7 @@ func (s *Server) newUpstreamClients(artifactTimeout time.Duration) (metadataClie
 	if s.db != nil {
 		holdStore = s.db
 	}
-	s.rateLimits = upstreamhttp.NewSharedRateLimitGate(gate, holdStore, s.logger)
-	s.setCredentials(s.cfg.Upstream.Auth)
-	metadata := *safeClient
-	metadata.Timeout = s.cfg.ParseHTTPTimeout()
-	metadata.Transport = &s.authTransport
-	artifact := metadata
-	artifact.Timeout = artifactTimeout
-	return &metadata, &artifact
+	return upstreamhttp.NewSharedRateLimitGate(gate, holdStore, s.logger)
 }
 
 // NewMirrorProxy builds the proxy for the mirror command with the same
@@ -651,6 +718,7 @@ func configureArtifacts(proxy *handler.Proxy, cfg *config.Config) {
 	proxy.DirectServe = cfg.Storage.DirectServe
 	proxy.DirectServeTTL = cfg.ParseDirectServeTTL()
 	proxy.StreamArtifacts = !cfg.Storage.CacheArtifacts
+	proxy.DirectServePublicURL = cfg.Storage.DirectServePublicURL
 }
 
 func configureScanning(proxy *handler.Proxy, cfg config.ScanningConfig, baseURL string, logger *slog.Logger) (*scanner.Group, error) {

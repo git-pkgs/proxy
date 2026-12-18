@@ -95,9 +95,9 @@ func (p *Proxy) Open(ctx context.Context, a *ApprovedArtifact) (*CacheResult, er
 	}
 
 	if p.DirectServe {
-		signed, err := p.Storage.SignedURL(ctx, a.StoragePath, p.DirectServeTTL)
+		redirect, err := p.directServeURL(ctx, a.StoragePath)
 		if err == nil {
-			result.RedirectURL = signed
+			result.RedirectURL = redirect
 			return result, nil
 		}
 		if !errors.Is(err, storage.ErrSignedURLUnsupported) {
@@ -113,6 +113,9 @@ func (p *Proxy) Open(ctx context.Context, a *ApprovedArtifact) (*CacheResult, er
 	if err != nil {
 		metrics.RecordStorageError("read", metrics.FailureDetail{
 			PURL: versionPURL, Filename: filename, Path: a.StoragePath, Err: err})
+		if errors.Is(err, storage.ErrNotFound) {
+			metrics.RecordMissingObject(purl.NormalizeEcosystem(a.ecosystem))
+		}
 		p.Logger.Warn("cached artifact missing from storage, will refetch",
 			"path", a.StoragePath, "error", err)
 		return nil, nil
@@ -135,6 +138,17 @@ func (p *Proxy) Open(ctx context.Context, a *ApprovedArtifact) (*CacheResult, er
 		return nil, nil
 	}
 	return result, nil
+}
+
+// directServeURL returns an address clients can download storagePath from
+// directly: under DirectServePublicURL when the bucket serves it anonymously,
+// otherwise a presigned URL. It returns storage.ErrSignedURLUnsupported when
+// the backend can do neither.
+func (p *Proxy) directServeURL(ctx context.Context, storagePath string) (string, error) {
+	if p.DirectServePublicURL != "" {
+		return storage.PublicObjectURL(p.DirectServePublicURL, storagePath), nil
+	}
+	return p.Storage.SignedURL(ctx, storagePath, p.DirectServeTTL)
 }
 
 // openFetched gives one caller its own reader over just-committed bytes.

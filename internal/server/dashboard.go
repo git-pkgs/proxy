@@ -176,6 +176,7 @@ func supportedEcosystems() []string {
 		"rpm",
 		"swift",
 		"terraform",
+		"url",
 	}
 }
 

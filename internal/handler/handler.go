@@ -273,6 +273,9 @@ type Proxy struct {
 	// pushed packages alone, without asking the upstream.
 	HostedNPMScopes       []string
 	HostedComposerVendors []string
+	// DirectServePublicURL, if set, is where the bucket serves objects
+	// anonymously; redirects point under it instead of at presigned URLs.
+	DirectServePublicURL string
 
 	// StreamArtifacts streams artifacts from upstream without storing them.
 	// Each request fetches its own copy: there is no cache to check and

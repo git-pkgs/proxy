@@ -73,6 +73,7 @@ The proxy never uploads artifact bytes to a scanner. Each scanner is notified wi
 | Terraform/OpenTofu providers and modules | Terraform/OpenTofu | | ✓ |
 | Generic | Any | | ✓ |
 | Git | Any | | ✓ |
+| URL (open, immutable) | Any | | ✓ |
 | Helm | Kubernetes | Yes | ✓ |
 | Vagrant | Vagrant | | ✗ |
 
@@ -1446,6 +1447,7 @@ Recently cached:
 | `GET /terraform/modules/*` | Terraform/OpenTofu module registry protocol |
 | `GET /generic/{name}/*` | Generic HTTP download proxy (GitHub release assets, mise/aqua) |
 | `GET /git/{name}/{repo}/info/refs`, `POST /git/{name}/{repo}/git-upload-pack` | Git smart HTTP protocol, read-only |
+| `GET /url/[sha256/{hex}/]{host}/*` | Open cache of immutable https downloads, opt-in via `url_proxy.enabled` |
 | `GET /debian/*` | Debian/APT repository protocol (main archive) |
 | `GET /debian/{repository}/*` | Debian/APT repository protocol (named archive, e.g. security) |
 | `GET /rpm/*` | RPM/Yum repository protocol |

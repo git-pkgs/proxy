@@ -47,6 +47,7 @@ type Recorder interface {
 	RecordStorageOperation(operation string, duration time.Duration)
 	RecordStorageError(operation string, detail FailureDetail)
 	RecordIntegrityFailure(ecosystem string, detail FailureDetail)
+	RecordMissingObject(ecosystem string)
 	RecordArtifactServedUncached(ecosystem string, detail FailureDetail)
 	RecordArtifactEvicted(reason, ecosystem string)
 	RecordMetadataEvicted(ecosystem string)
@@ -140,6 +141,13 @@ func RecordIntegrityFailure(ecosystem string, detail FailureDetail) {
 	current().RecordIntegrityFailure(ecosystem, detail)
 }
 
+// RecordMissingObject counts a cache record found without its stored object
+// (removed behind the proxy's back, e.g. by a bucket lifecycle rule), so the
+// artifact is fetched again.
+func RecordMissingObject(ecosystem string) {
+	current().RecordMissingObject(ecosystem)
+}
+
 // RecordArtifactServedUncached counts an artifact a client got on a cache
 // miss although storing it failed.
 func RecordArtifactServedUncached(ecosystem string, detail FailureDetail) {
@@ -200,6 +208,7 @@ func (discard) RecordUpstreamError(string, string, FailureDetail)     {}
 func (discard) RecordStorageOperation(string, time.Duration)          {}
 func (discard) RecordStorageError(string, FailureDetail)              {}
 func (discard) RecordIntegrityFailure(string, FailureDetail)          {}
+func (discard) RecordMissingObject(string)                            {}
 func (discard) RecordArtifactServedUncached(string, FailureDetail)    {}
 func (discard) RecordArtifactEvicted(string, string)                  {}
 func (discard) RecordMetadataEvicted(string)                          {}

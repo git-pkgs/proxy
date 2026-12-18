@@ -40,6 +40,7 @@ func TestWithCooldownCopiesProxyFields(t *testing.T) {
 	p.ProbeArtifactHeaders = true
 	p.DirectServe = true
 	p.DirectServeTTL = time.Minute
+	p.DirectServePublicURL = "http://rgw.example:7480/bucket"
 	p.RateLimits = registryclient.NewRateLimitGate(http.DefaultTransport)
 	p.HexSigning = &HexSigning{}
 	p.HostedNPMScopes = []string{"@example"}
@@ -240,5 +241,21 @@ func TestProfileExpiryReleasesVersionsIndependently(t *testing.T) {
 	}
 	if n, _ := u.counts(gemInfoPath); n != 1 {
 		t.Errorf("expiry refetched raw metadata %d times", n)
+	}
+}
+
+func TestWithFetcherReplacesOnlyTheFetcher(t *testing.T) {
+	p, _, _, _ := setupTestProxy(t)
+	p.DirectServePublicURL = "http://rgw.example:7480/bucket"
+	fetcher := &mockFetcher{}
+	view := p.WithFetcher(fetcher)
+	if view.Fetcher != fetcher {
+		t.Error("view does not use the new fetcher")
+	}
+	if p.Fetcher == fetcher {
+		t.Error("the original proxy's fetcher was replaced")
+	}
+	if view.DB != p.DB || view.Storage != p.Storage || view.DirectServePublicURL != p.DirectServePublicURL {
+		t.Error("view does not share the proxy's cache and settings")
 	}
 }
