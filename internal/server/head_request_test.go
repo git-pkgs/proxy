@@ -57,7 +57,7 @@ func TestMarkRequestContextHeadSkipsStorageOpen(t *testing.T) {
 	store := &openCountingBlob{Blob: blob}
 	fetcher := fetch.NewFetcher(fetch.WithHTTPClient(upstream.Client()), fetch.WithMaxRetries(0))
 	t.Cleanup(func() { _ = fetcher.Close() })
-	proxy := handler.NewProxy(db, store, fetcher, fetch.NewResolver(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	proxy := handler.NewProxy(db.Records(), store, fetcher, fetch.NewResolver(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	routes := markRequestContext(handler.NewArchHandler(proxy, "http://proxy.example",
 		map[string]string{"archlinux": upstream.URL}).Routes())
 

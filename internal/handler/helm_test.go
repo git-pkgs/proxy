@@ -212,7 +212,7 @@ func TestHelmHandler_IndexCacheChangesWithUpstreamURL(t *testing.T) {
 
 	// Model a restarted server with the same database and storage but a changed
 	// repository URL. Its cache key must not reuse the previous index or ETag.
-	restartedProxy := NewProxy(db, store, &mockFetcher{}, fetch.NewResolver(), nil)
+	restartedProxy := NewProxy(db.Records(), store, &mockFetcher{}, fetch.NewResolver(), nil)
 	restartedProxy.CacheMetadata = true
 	restartedProxy.MetadataTTL = time.Hour
 	restartedProxy.HTTPClient = second.Client()

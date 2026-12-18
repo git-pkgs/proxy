@@ -208,7 +208,7 @@ func TestNewProxyWithoutDatabase(t *testing.T) {
 		t.Errorf("NewProxy(nil).DB = %#v, want nil", p.DB)
 	}
 	var db *database.DB
-	if p := NewProxy(db, nil, nil, nil, nil); p.DB != nil {
+	if p := NewProxy(db.Records(), nil, nil, nil, nil); p.DB != nil {
 		t.Errorf("NewProxy with a nil *database.DB: DB = %#v, want nil", p.DB)
 	}
 }

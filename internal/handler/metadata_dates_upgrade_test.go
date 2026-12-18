@@ -91,7 +91,7 @@ func rollBackMetadataDates(t *testing.T, db *database.DB) {
 // moves, a second after the process start it models.
 func upgradeProxy(t *testing.T, db *database.DB, u *validatorUpstream) (*Proxy, *testClock) {
 	t.Helper()
-	proxy := NewProxy(db, newMockStorage(), &mockFetcher{}, fetch.NewResolver(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	proxy := NewProxy(db.Records(), newMockStorage(), &mockFetcher{}, fetch.NewResolver(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	proxy.HTTPClient = u.Client()
 	proxy.CacheMetadata = true
 	proxy.MetadataTTL = time.Hour

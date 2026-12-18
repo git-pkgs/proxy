@@ -43,7 +43,7 @@ func setupTestMirror(t *testing.T, workers int) *Mirror {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	fetcher := fetch.NewFetcher()
 	resolver := fetch.NewResolver()
-	proxy := handler.NewProxy(db, store, fetcher, resolver, logger)
+	proxy := handler.NewProxy(db.Records(), store, fetcher, resolver, logger)
 
 	return New(proxy, db, store, logger, workers)
 }

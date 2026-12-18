@@ -41,7 +41,7 @@ func setupMirrorAPI(t *testing.T) *MirrorAPIHandler {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	fetcher := fetch.NewFetcher()
 	resolver := fetch.NewResolver()
-	proxy := handler.NewProxy(db, store, fetcher, resolver, logger)
+	proxy := handler.NewProxy(db.Records(), store, fetcher, resolver, logger)
 
 	m := mirror.New(proxy, db, store, logger, 1)
 	// Jobs are stopped and waited for before the database and directories

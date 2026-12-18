@@ -21,7 +21,6 @@ import (
 	"github.com/git-pkgs/artifacts"
 	"github.com/git-pkgs/cooldown"
 	"github.com/git-pkgs/integrity"
-	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/denylist"
 	"github.com/git-pkgs/proxy/internal/metrics"
 	"github.com/git-pkgs/proxy/internal/packageurl"
@@ -394,12 +393,14 @@ type CooldownPolicy interface {
 }
 
 // NewProxy creates a new Proxy with the given dependencies. db may be nil,
-// for a proxy that keeps no records.
-func NewProxy(db *database.DB, store storage.Storage, fetcher fetch.FetcherInterface, resolver *fetch.Resolver, logger *slog.Logger) *Proxy {
+// for a proxy that keeps no records; pass a *database.DB as its Records(),
+// which is nil for a nil one.
+func NewProxy(db records.Store, store storage.Storage, fetcher fetch.FetcherInterface, resolver *fetch.Resolver, logger *slog.Logger) *Proxy {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	p := &Proxy{
+	return &Proxy{
+		DB:       db,
 		Storage:  store,
 		Fetcher:  fetcher,
 		Resolver: resolver,
@@ -410,13 +411,6 @@ func NewProxy(db *database.DB, store storage.Storage, fetcher fetch.FetcherInter
 		now:     time.Now,
 		started: time.Now(),
 	}
-	// A nil *database.DB held in the interface would not compare equal to
-	// nil, and the checks that skip recording without a database would
-	// miss it.
-	if db != nil {
-		p.DB = database.NewRecordStore(db)
-	}
-	return p
 }
 
 // CacheResult contains information about a cached or fetched artifact.

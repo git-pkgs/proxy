@@ -2,6 +2,7 @@
 package packageurl
 
 import (
+	"net/url"
 	"strings"
 
 	"github.com/git-pkgs/purl"
@@ -64,4 +65,39 @@ func swiftRegistryIdentity(name string) (string, bool) {
 		return "", false
 	}
 	return strings.ToLower(scope) + "." + strings.ToLower(packageName), true
+}
+
+// VersionFromPURL extracts the decoded version string from a PURL.
+//
+// PURL percent-encodes characters that are not safe in a path component, so a
+// Debian version like "7.91+dfsg1-2ubuntu0.1" is stored as
+// "pkg:deb/nmap@7.91%2Bdfsg1-2ubuntu0.1". The raw substring after "@" is
+// therefore not the version: it must be percent-decoded before being displayed
+// or used to build a URL, otherwise "%2B" leaks into the UI and round-tripping
+// the value back into a PURL double-encodes it.
+//
+// e.g., "pkg:npm/lodash@4.17.21" -> "4.17.21"
+func VersionFromPURL(p string) string {
+	// Qualifiers ("?key=value") and subpath ("#path") follow the version.
+	if i := strings.IndexAny(p, "?#"); i >= 0 {
+		p = p[:i]
+	}
+	idx := strings.LastIndex(p, "@")
+	if idx < 0 {
+		return ""
+	}
+	return DecodeComponent(p[idx+1:])
+}
+
+// DecodeComponent percent-decodes a single PURL path component, returning the
+// input unchanged if it is not valid percent-encoding.
+func DecodeComponent(s string) string {
+	if !strings.Contains(s, "%") {
+		return s
+	}
+	decoded, err := url.PathUnescape(s)
+	if err != nil {
+		return s
+	}
+	return decoded
 }

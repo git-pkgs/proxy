@@ -19,6 +19,16 @@ func NewRecordStore(db *DB) *RecordStore {
 	return &RecordStore{db: db}
 }
 
+// Records returns db as a records.Store, or nil for a nil db. A nil
+// *RecordStore held in the interface would not compare equal to nil, and the
+// checks that skip recording without a database would miss it.
+func (db *DB) Records() records.Store { //nolint:ireturn // nil for no database, as a typed nil would not be
+	if db == nil {
+		return nil
+	}
+	return NewRecordStore(db)
+}
+
 // DB returns the database behind the store.
 func (s *RecordStore) DB() *DB {
 	return s.db

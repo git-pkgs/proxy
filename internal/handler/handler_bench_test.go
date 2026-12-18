@@ -247,7 +247,7 @@ func newBenchmarkNPMServer(b *testing.B) *benchmarkNPMServer {
 	}
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	proxy := NewProxy(db, store, &mockFetcher{}, fetch.NewResolver(), logger)
+	proxy := NewProxy(db.Records(), store, &mockFetcher{}, fetch.NewResolver(), logger)
 	handler := NewNPMHandler(proxy, "http://proxy.example", "https://registry.npmjs.org")
 	server := httptest.NewServer(handler.Routes())
 	b.Cleanup(server.Close)

@@ -638,7 +638,7 @@ func TestContainerHandler_CachedImagePullSurvivesRegistryAndTokenOutages(t *test
 		fetch.WithMaxRetries(0),
 	)
 	t.Cleanup(func() { _ = offlineFetcher.Close() })
-	offlineProxy := NewProxy(db, store, offlineFetcher, fetch.NewResolver(), warmProxy.Logger)
+	offlineProxy := NewProxy(db.Records(), store, offlineFetcher, fetch.NewResolver(), warmProxy.Logger)
 	offlineProxy.HTTPClient = offlineClient
 	offlineProxy.MetadataTTL = time.Hour
 	offlineHandler := (&ContainerHandler{

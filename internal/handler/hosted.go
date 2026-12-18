@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/metrics"
 	"github.com/git-pkgs/proxy/internal/packageurl"
 	"github.com/git-pkgs/proxy/internal/records"
@@ -394,7 +393,7 @@ func (p *Proxy) LocalArtifacts(ecosystem, name string) ([]HostedArtifact, error)
 	listed := make([]HostedArtifact, 0, len(rows))
 	for _, row := range rows {
 		listed = append(listed, HostedArtifact{
-			Version:  database.VersionFromPURL(row.VersionPURL),
+			Version:  packageurl.VersionFromPURL(row.VersionPURL),
 			Filename: row.Filename,
 			SHA256:   row.ContentHash,
 			Size:     row.Size,
@@ -450,7 +449,7 @@ func (p *Proxy) localVersions(ecosystem, name string) ([]localVersion, error) {
 	}
 	versions := make([]localVersion, 0, len(rows))
 	for _, row := range rows {
-		version := database.VersionFromPURL(row.VersionPURL)
+		version := packageurl.VersionFromPURL(row.VersionPURL)
 		if row.Manifest == nil || p.versionDenied(ecosystem, name, version) {
 			continue
 		}

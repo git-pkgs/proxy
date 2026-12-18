@@ -68,7 +68,7 @@ func newTestServer(t *testing.T) *testServer {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	fetcher := fetch.NewFetcher()
 	resolver := fetch.NewResolver()
-	proxy := handler.NewProxy(db, store, fetcher, resolver, logger)
+	proxy := handler.NewProxy(db.Records(), store, fetcher, resolver, logger)
 
 	cfg := &config.Config{
 		BaseURL:  "http://localhost:8080",

@@ -63,7 +63,7 @@ func fileStorageProxy(t *testing.T, client *http.Client) (*Proxy, *database.DB) 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	proxy := NewProxy(db, store, &mockFetcher{}, fetch.NewResolver(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	proxy := NewProxy(db.Records(), store, &mockFetcher{}, fetch.NewResolver(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	proxy.HTTPClient = client
 	proxy.CacheMetadata = true
 	proxy.MetadataTTL = time.Hour
