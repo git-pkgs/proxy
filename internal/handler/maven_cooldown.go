@@ -136,8 +136,9 @@ func (h *MavenHandler) publishTime(ctx context.Context, source mavenSource, arti
 // version from the download of its .pom or Gradle .module, the time already
 // stored, and whether the cooldown check is to run after the download. It
 // does so only for those files of a version whose time is not stored yet;
-// for anything else the check runs before. Both files are deployed with the version, and
-// whichever a client fetches first gives its time, also with cooldown off.
+// for anything else the check runs before. Both files are deployed with the
+// version, and whichever a client fetches first gives its time, also with
+// cooldown off.
 func (h *MavenHandler) cooldownFromDownload(ctx context.Context, source mavenSource, urlPath, version string) (context.Context, time.Time, bool) {
 	group, artifact, ok := publishFile(urlPath, version)
 	if !ok {

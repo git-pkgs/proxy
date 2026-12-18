@@ -519,12 +519,14 @@ func TestMavenPomTimeRunningBounded(t *testing.T) {
 	}
 	hang.Store(false)
 	free()
-	time.Sleep(100 * time.Millisecond)
 	// Requests don't wait after the timed-out waits above, so the lookup
-	// this one starts gives its time to the next.
-	pomAt(h, http.MethodGet, pom(n-1))
-	time.Sleep(100 * time.Millisecond)
-	if lm := pomAt(h, http.MethodGet, pom(n-1)).Header().Get("Last-Modified"); lm != pomDate {
+	// one request starts gives its time to a later one.
+	var lm string
+	for deadline := time.Now().Add(2 * time.Second); lm != pomDate && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+		lm = pomAt(h, http.MethodGet, pom(n-1)).Header().Get("Last-Modified")
+	}
+	if lm != pomDate {
 		t.Errorf("after slots freed: Last-Modified %q, want %q", lm, pomDate)
 	}
 }
