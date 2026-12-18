@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+	"github.com/git-pkgs/proxy/internal/records"
 	"github.com/git-pkgs/proxy/internal/retention"
 )
 
@@ -166,7 +167,7 @@ func (h *JuliaHandler) handlePackage(w http.ResponseWriter, r *http.Request) {
 // tree hash alone, provided the Store is an ArtifactIndex. The registry and
 // artifact tarballs cached under the same file name are skipped.
 func (h *JuliaHandler) cachedPackage(ctx context.Context, hash string) *CacheResult {
-	index, ok := h.proxy.DB.(ArtifactIndex)
+	index, ok := h.proxy.DB.(records.ArtifactIndex)
 	if !ok {
 		return nil
 	}

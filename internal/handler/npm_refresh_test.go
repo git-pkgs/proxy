@@ -387,8 +387,8 @@ func TestNPMRefreshReadsReplacedDocument(t *testing.T) {
 		t.Fatal(err)
 	}
 	current := *res.entry
-	current.ContentDigest.String = sha256Digest([]byte(body))
-	current.Size.Int64 = int64(len(body))
+	current.ContentDigest = sha256Digest([]byte(body))
+	current.Size = int64(len(body))
 	if err := p.DB.UpsertMetadataCache(&current); err != nil {
 		t.Fatal(err)
 	}

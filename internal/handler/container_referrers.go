@@ -120,14 +120,14 @@ func (h *ContainerHandler) loadContainerReferrers(ctx context.Context, cacheKey 
 	}
 	referrers := &cachedContainerTags{
 		body:        body,
-		contentType: cmp.Or(entry.ContentType.String, containerReferrersMediaType),
-		etag:        entry.ETag.String,
-		link:        entry.Link.String,
+		contentType: cmp.Or(entry.ContentType, containerReferrersMediaType),
+		etag:        entry.ETag,
+		link:        entry.Link,
 		size:        int64(len(body)),
-		fetchedAt:   entry.FetchedAt.Time,
+		fetchedAt:   entry.FetchedAt,
 	}
-	if entry.Size.Valid {
-		referrers.size = entry.Size.Int64
+	if entry.Size >= 0 {
+		referrers.size = entry.Size
 	}
 	return referrers, nil
 }

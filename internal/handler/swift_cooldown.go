@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/metadata/swift"
+	"github.com/git-pkgs/proxy/internal/records"
 	"github.com/git-pkgs/purl"
 )
 
@@ -114,6 +114,7 @@ func (h *SwiftHandler) recordWithheld(scope, name, version string, published tim
 	if h.proxy.DB == nil || err != nil || published.IsZero() {
 		return
 	}
-	pkg := &database.Package{PURL: key.packagePURL, Ecosystem: "swift", Name: key.packageName}
-	h.proxy.writeWithheld(pkg, key.versionPURL, published, false)
+	h.proxy.writeWithheld(&records.WithheldVersion{
+		Ecosystem: "swift", Name: key.packageName, PackagePURL: key.packagePURL, VersionPURL: key.versionPURL, PublishedAt: published,
+	}, false)
 }

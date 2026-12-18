@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"io"
 	"net/http"
@@ -13,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/git-pkgs/proxy/internal/database"
+	"github.com/git-pkgs/proxy/internal/records"
 )
 
 // apkSnapshotDateLayout is the date format of a snapshot path segment.
@@ -32,14 +31,14 @@ func (h *APKHandler) WithSnapshots(keep time.Duration) *APKHandler {
 // need the metadata cache, which stores the documents they are copied from,
 // and a Store that keeps them.
 func (h *APKHandler) snapshotsEnabled() bool {
-	_, kept := h.proxy.DB.(MetadataSnapshots)
+	_, kept := h.proxy.DB.(records.MetadataSnapshots)
 	return h.snapshots > 0 && h.proxy.CacheMetadata && kept && h.proxy.Storage != nil
 }
 
 // snapshotStore returns the Store as what keeps the snapshots. Only call it
 // once snapshotsEnabled has said it is.
-func (h *APKHandler) snapshotStore() MetadataSnapshots {
-	return h.proxy.DB.(MetadataSnapshots)
+func (h *APKHandler) snapshotStore() records.MetadataSnapshots { //nolint:ireturn // the Store as one of its optional interfaces
+	return h.proxy.DB.(records.MetadataSnapshots)
 }
 
 // resolveRepository maps the first path segment to a configured repository.
@@ -88,7 +87,7 @@ func (h *APKHandler) serveSnapshot(w http.ResponseWriter, r *http.Request, repos
 		return
 	}
 
-	if writeMetadataValidators(w, r, cachedMeta{etag: `"` + snap.ContentDigest + `"`, lastModified: snap.ValidFrom()}) {
+	if writeMetadataValidators(w, r, cachedMeta{etag: `"` + snap.ContentDigest + `"`, lastModified: snap.ValidFrom}) {
 		return
 	}
 	body, err := h.proxy.Storage.Open(r.Context(), snap.StoragePath)
@@ -100,12 +99,12 @@ func (h *APKHandler) serveSnapshot(w http.ResponseWriter, r *http.Request, repos
 	}
 	defer func() { _ = body.Close() }()
 
-	if snap.ContentType.String != "" {
-		w.Header().Set(headerContentType, snap.ContentType.String)
+	if snap.ContentType != "" {
+		w.Header().Set(headerContentType, snap.ContentType)
 	}
 	w.Header().Set(headerContentLength, strconv.FormatInt(snap.Size, 10))
-	if snap.ContentEncoding.String != "" {
-		w.Header().Set(headerContentEncoding, snap.ContentEncoding.String)
+	if snap.ContentEncoding != "" {
+		w.Header().Set(headerContentEncoding, snap.ContentEncoding)
 	}
 	w.WriteHeader(http.StatusOK)
 	if r.Method != http.MethodHead {
@@ -117,7 +116,7 @@ func (h *APKHandler) serveSnapshot(w http.ResponseWriter, r *http.Request, repos
 func (h *APKHandler) serveMetadataWithSnapshot(w http.ResponseWriter, r *http.Request, upstream, cacheKey string) {
 	ctx := context.WithoutCancel(r.Context())
 	h.proxy.proxyCachedWithEncoding(w, r, upstream, apkEcosystem, cacheKey, "identity", &metadataHooks{
-		hit: func(entry *database.MetadataCacheEntry, seen time.Time) {
+		hit: func(entry *records.MetadataEntry, seen time.Time) {
 			h.recordStoredSnapshot(ctx, cacheKey, entry, seen)
 		},
 		fetched: func(body []byte, contentType, contentEncoding string) {
@@ -141,23 +140,23 @@ func (h *APKHandler) recordServedSnapshot(ctx context.Context, cacheKey string, 
 		h.discardSnapshotBlob(ctx, storagePath)
 		return
 	}
-	h.addSnapshot(ctx, &database.MetadataSnapshot{
+	h.addSnapshot(ctx, &records.MetadataSnapshot{
 		Ecosystem:       apkEcosystem,
 		Name:            cacheKey,
 		StoragePath:     storagePath,
-		ContentType:     sql.NullString{String: contentType, Valid: contentType != ""},
-		ContentEncoding: sql.NullString{String: contentEncoding, Valid: contentEncoding != ""},
+		ContentType:     contentType,
+		ContentEncoding: contentEncoding,
 		ContentDigest:   digest,
 		Size:            int64(len(body)),
-		ValidFromMS:     observed.UnixMilli(),
+		ValidFrom:       observed,
 	})
 }
 
 // recordStoredSnapshot keeps the cached document entry describes as the
 // version current from observed, unless the version current then already
 // has its digest.
-func (h *APKHandler) recordStoredSnapshot(ctx context.Context, cacheKey string, entry *database.MetadataCacheEntry, observed time.Time) {
-	if !entry.ContentDigest.Valid || !h.snapshotNeeded(cacheKey, entry.ContentDigest.String, observed) {
+func (h *APKHandler) recordStoredSnapshot(ctx context.Context, cacheKey string, entry *records.MetadataEntry, observed time.Time) {
+	if entry.ContentDigest == "" || !h.snapshotNeeded(cacheKey, entry.ContentDigest, observed) {
 		return
 	}
 	h.storeSnapshot(ctx, cacheKey, entry, observed)
@@ -175,14 +174,14 @@ func (h *APKHandler) snapshotNeeded(cacheKey, digest string, observed time.Time)
 // from validFrom. Concurrent requests can both get here for the same
 // version; each copies to a path of its own, so the one whose row is not
 // added only deletes its own copy.
-func (h *APKHandler) storeSnapshot(ctx context.Context, cacheKey string, entry *database.MetadataCacheEntry, validFrom time.Time) {
-	digest := entry.ContentDigest.String
+func (h *APKHandler) storeSnapshot(ctx context.Context, cacheKey string, entry *records.MetadataEntry, validFrom time.Time) {
+	digest := entry.ContentDigest
 	storagePath := apkSnapshotStoragePath(cacheKey, digest, validFrom)
 	size, ok := h.copySnapshotBlob(ctx, entry.StoragePath, storagePath, digest)
 	if !ok {
 		return
 	}
-	h.addSnapshot(ctx, &database.MetadataSnapshot{
+	h.addSnapshot(ctx, &records.MetadataSnapshot{
 		Ecosystem:       apkEcosystem,
 		Name:            cacheKey,
 		StoragePath:     storagePath,
@@ -190,14 +189,14 @@ func (h *APKHandler) storeSnapshot(ctx context.Context, cacheKey string, entry *
 		ContentEncoding: entry.ContentEncoding,
 		ContentDigest:   digest,
 		Size:            size,
-		ValidFromMS:     validFrom.UnixMilli(),
+		ValidFrom:       validFrom,
 	})
 }
 
 // addSnapshot adds the row for a snapshot whose blob is stored, and deletes
 // the blob when the row isn't added, as when another request recorded the
 // same version first.
-func (h *APKHandler) addSnapshot(ctx context.Context, snap *database.MetadataSnapshot) {
+func (h *APKHandler) addSnapshot(ctx context.Context, snap *records.MetadataSnapshot) {
 	added, err := h.snapshotStore().AddMetadataSnapshot(snap)
 	if err != nil {
 		h.proxy.Logger.Warn("failed to record apk snapshot", "key", snap.Name, "error", err)

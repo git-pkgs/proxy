@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/proxy/internal/records"
 	"golang.org/x/mod/module"
 	"golang.org/x/mod/semver"
 	"golang.org/x/mod/sumdb/tlog"
@@ -233,15 +233,15 @@ func (h *GoHandler) cachedTreeServes(ctx context.Context, cacheKey string, check
 }
 
 // treeFresh reports whether a cached tree is within the metadata TTL.
-func (h *GoHandler) treeFresh(entry *database.MetadataCacheEntry) bool {
+func (h *GoHandler) treeFresh(entry *records.MetadataEntry) bool {
 	ttl := h.proxy.MetadataTTL
-	return ttl > 0 && entry.FetchedAt.Valid && time.Since(entry.FetchedAt.Time) < ttl
+	return ttl > 0 && !entry.FetchedAt.IsZero() && time.Since(entry.FetchedAt) < ttl
 }
 
 // readCachedSumDB reads a checksum database response from the metadata
 // cache regardless of its age. It reports false when nothing usable is
 // cached.
-func (h *GoHandler) readCachedSumDB(ctx context.Context, cacheKey string, check func([]byte) error) (entry *database.MetadataCacheEntry, body []byte, contentType string, ok bool) {
+func (h *GoHandler) readCachedSumDB(ctx context.Context, cacheKey string, check func([]byte) error) (entry *records.MetadataEntry, body []byte, contentType string, ok bool) {
 	p := h.proxy
 	if !p.CacheMetadata || p.DB == nil {
 		return nil, nil, "", false
@@ -356,17 +356,17 @@ func (h *GoHandler) serveCachedSumDBTile(w http.ResponseWriter, r *http.Request,
 	}
 	metrics.RecordMetadataCacheHit(goEcosystem, len(body))
 
-	if entry.ETag.Valid {
-		w.Header().Set(headerETag, entry.ETag.String)
-		if ifNoneMatchHits(r.Header.Get("If-None-Match"), entry.ETag.String) {
+	if entry.ETag != "" {
+		w.Header().Set(headerETag, entry.ETag)
+		if ifNoneMatchHits(r.Header.Get("If-None-Match"), entry.ETag) {
 			w.WriteHeader(http.StatusNotModified)
 			return true, false
 		}
 	}
 	w.Header().Set(headerContentType, contentType)
 	w.Header().Set(headerContentLength, strconv.Itoa(len(body)))
-	if entry.ContentEncoding.Valid && entry.ContentEncoding.String != "" {
-		w.Header().Set(headerContentEncoding, entry.ContentEncoding.String)
+	if entry.ContentEncoding != "" {
+		w.Header().Set(headerContentEncoding, entry.ContentEncoding)
 	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(body)
@@ -391,7 +391,7 @@ func (h *GoHandler) proxySumDB(w http.ResponseWriter, r *http.Request, name, ups
 		if entry, body, contentType, ok := h.readCachedSumDB(r.Context(), cacheKey, check); ok {
 			cm := p.cachedMetaFor(entry)
 			cm.stale = true // upstream was not asked
-			writeMetadataBody(w, r, cm, body, contentType, entry.ContentEncoding.String)
+			writeMetadataBody(w, r, cm, body, contentType, entry.ContentEncoding)
 			return
 		}
 	}

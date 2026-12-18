@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/git-pkgs/proxy/internal/database"
+	"github.com/git-pkgs/proxy/internal/records"
 	"github.com/git-pkgs/proxy/internal/storage"
 	"github.com/git-pkgs/purl"
 )
@@ -173,10 +174,9 @@ func TestOpenFetchedArtifactSkipsCacheDelivery(t *testing.T) {
 func TestLocalArtifactMissGoesByTheLookup(t *testing.T) {
 	proxy, db, _, _ := setupTestProxy(t)
 	const pkgPURL, versionPURL, filename = "pkg:npm/pushed", "pkg:npm/pushed@1.0.0", "pushed-1.0.0.tgz"
-	pushed := func(path string) *database.FoundArtifact {
-		return &database.FoundArtifact{Record: &database.Artifact{
-			VersionPURL: versionPURL, Filename: filename, Source: database.SourceLocal,
-			StoragePath: sql.NullString{String: path, Valid: path != ""},
+	pushed := func(path string) *records.FoundArtifact {
+		return &records.FoundArtifact{Record: &records.Artifact{
+			VersionPURL: versionPURL, Filename: filename, Source: records.SourceLocal, StoragePath: path,
 		}}
 	}
 	_ = db.Close()
@@ -187,7 +187,7 @@ func TestLocalArtifactMissGoesByTheLookup(t *testing.T) {
 	if err := proxy.localArtifactMiss(pushed(""), pkgPURL, versionPURL, filename); !errors.Is(err, ErrHostedArtifactMissing) {
 		t.Errorf("pushed artifact without its object: err = %v, want ErrHostedArtifactMissing", err)
 	}
-	if err := proxy.localArtifactMiss(&database.FoundArtifact{}, pkgPURL, versionPURL, filename); err != nil {
+	if err := proxy.localArtifactMiss(&records.FoundArtifact{}, pkgPURL, versionPURL, filename); err != nil {
 		t.Errorf("no record: err = %v, want nil", err)
 	}
 	if err := proxy.localArtifactMiss(nil, pkgPURL, versionPURL, filename); err == nil {
@@ -198,7 +198,7 @@ func TestLocalArtifactMissGoesByTheLookup(t *testing.T) {
 // dbOf returns the database behind a test proxy, for what a test reads or
 // writes beyond the Store the handlers use.
 func dbOf(p *Proxy) *database.DB {
-	return p.DB.(*database.DB)
+	return p.DB.(*database.RecordStore).DB()
 }
 
 // A proxy built without a database has a nil DB, so the checks that skip

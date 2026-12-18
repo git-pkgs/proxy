@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/git-pkgs/proxy/internal/records"
 )
 
 const (
@@ -345,7 +347,7 @@ func (h *GitHandler) cacheLFSObject(ctx context.Context, repo gitRepository, obj
 	// they expire, so only the URL without its query is logged and
 	// recorded. The object must have the size the client asked for.
 	ctx, recorded := withSignedDownload(ctx, download.Href, object.Size)
-	if index, ok := h.proxy.DB.(ArtifactIndex); ok && !h.proxy.StreamArtifacts {
+	if index, ok := h.proxy.DB.(records.ArtifactIndex); ok && !h.proxy.StreamArtifacts {
 		stored, err := index.FindStoredContent(object.OID)
 		if err != nil {
 			h.proxy.Logger.Warn("git: looking up a stored copy of an LFS object failed", "oid", object.OID, "error", err)

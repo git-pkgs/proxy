@@ -161,7 +161,7 @@ func ageLatest(t *testing.T, h *ContainerHandler) {
 	if err != nil || entry == nil {
 		t.Fatalf("cached tag row = %v, %v, want one", entry, err)
 	}
-	entry.FetchedAt.Time = time.Now().Add(-2 * time.Hour)
+	entry.FetchedAt = time.Now().Add(-2 * time.Hour)
 	if err := h.proxy.DB.UpsertMetadataCache(entry); err != nil {
 		t.Fatalf("ageing cached tag: %v", err)
 	}
@@ -623,7 +623,7 @@ func TestContainerHandler_HeadResolutionHasNoStoredBody(t *testing.T) {
 	if err != nil || entry == nil {
 		t.Fatalf("resolution row = %v, %v", entry, err)
 	}
-	if entry.ContentDigest.String != digest || entry.StoragePath != "" || entry.Size.Int64 != 0 {
+	if entry.ContentDigest != digest || entry.StoragePath != "" || entry.Size != 0 {
 		t.Fatalf("resolution should be bodiless: %+v", entry)
 	}
 	if exists, err := h.proxy.Storage.Exists(context.Background(), metadataStoragePath(containerManifestTagEcosystem, key)); err != nil || exists {

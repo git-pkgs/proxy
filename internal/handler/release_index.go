@@ -40,7 +40,7 @@ func (p *Proxy) readCachedRelease(ctx context.Context, ecosystem, cacheKey strin
 		return nil
 	}
 	entry, err := p.DB.GetMetadataCache(ecosystem, cacheKey)
-	if err != nil || entry == nil || entry.ContentEncoding.String != "" {
+	if err != nil || entry == nil || entry.ContentEncoding != "" {
 		return nil
 	}
 	body, _, err := p.readCachedMetadata(ctx, entry, nil)
@@ -49,7 +49,7 @@ func (p *Proxy) readCachedRelease(ctx context.Context, ecosystem, cacheKey strin
 	if err != nil || !matchesEntryDigest(entry, body) {
 		return nil
 	}
-	return &cachedRelease{ecosystem: ecosystem, cacheKey: cacheKey, body: body, fetchedAt: entry.FetchedAt.Time}
+	return &cachedRelease{ecosystem: ecosystem, cacheKey: cacheKey, body: body, fetchedAt: entry.FetchedAt}
 }
 
 // proxyListedIndex serves an index file that release lists with the sha256
@@ -60,7 +60,7 @@ func (p *Proxy) proxyListedIndex(w http.ResponseWriter, r *http.Request, upstrea
 		return
 	}
 	if entry, _ := p.DB.GetMetadataCache(ecosystem, cacheKey); entry != nil && p.streamableMetadata(entry) &&
-		entry.ContentDigest.String == "sha256:"+want && entry.ContentEncoding.String == "" {
+		entry.ContentDigest == "sha256:"+want && entry.ContentEncoding == "" {
 		if p.serveMetadataEntry(w, r, ecosystem, cacheKey, entry, true) {
 			return
 		}
@@ -166,6 +166,6 @@ func (p *Proxy) signaturePredatesRelease(ecosystem, cacheKey, releaseKey string)
 	}
 	signature, _ := p.DB.GetMetadataCache(ecosystem, cacheKey)
 	release, _ := p.DB.GetMetadataCache(ecosystem, releaseKey)
-	return signature != nil && release != nil && signature.FetchedAt.Valid &&
-		release.FetchedAt.Time.After(signature.FetchedAt.Time)
+	return signature != nil && release != nil && !signature.FetchedAt.IsZero() &&
+		release.FetchedAt.After(signature.FetchedAt)
 }

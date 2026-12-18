@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/git-pkgs/proxy/internal/database"
+	"github.com/git-pkgs/proxy/internal/records"
 	"github.com/git-pkgs/registries/fetch"
 )
 
@@ -102,7 +103,7 @@ func upgradeProxy(t *testing.T, db *database.DB, u *validatorUpstream) (*Proxy, 
 
 // cachedMetadata is a metadata cache row and the bytes stored for it.
 type cachedMetadata struct {
-	entry database.MetadataCacheEntry
+	entry records.MetadataEntry
 	body  string
 }
 

@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/git-pkgs/proxy/internal/database"
+	"github.com/git-pkgs/proxy/internal/records"
 )
 
 // recordWithheld stores the publish time of a version a cooldown filter held
@@ -32,16 +32,17 @@ func (p *Proxy) recordWithheldWith(ecosystem, name, version string, publishedAt 
 	if err != nil {
 		return
 	}
-	pkg := &database.Package{PURL: packagePURL, Ecosystem: ecosystem, Name: name}
-	p.writeWithheld(pkg, versionPURL, publishedAt, newest)
+	p.writeWithheld(&records.WithheldVersion{
+		Ecosystem: ecosystem, Name: name, PackagePURL: packagePURL, VersionPURL: versionPURL, PublishedAt: publishedAt,
+	}, newest)
 }
 
 // writeWithheld stores a withheld version unless this process stored it with
 // the same publish time lately: a filter that isn't behind the rewrite cache
 // reports every version it holds back on every request.
-func (p *Proxy) writeWithheld(pkg *database.Package, versionPURL string, publishedAt time.Time, newest bool) {
+func (p *Proxy) writeWithheld(v *records.WithheldVersion, newest bool) {
 	recorded := &p.sharedProxy().recordedWithheld
-	key := versionPURL + "\x00" + publishedAt.UTC().Format(time.RFC3339Nano)
+	key := v.VersionPURL + "\x00" + v.PublishedAt.UTC().Format(time.RFC3339Nano)
 	record := p.DB.RecordWithheldVersion
 	if newest {
 		record = p.DB.RecordWithheldVersionNewest
@@ -50,9 +51,9 @@ func (p *Proxy) writeWithheld(pkg *database.Package, versionPURL string, publish
 	if recorded.has(key, p.clock()) {
 		return
 	}
-	if err := record(pkg, versionPURL, publishedAt); err != nil {
+	if err := record(v); err != nil {
 		p.Logger.Warn("cooldown: failed to record withheld version",
-			"ecosystem", pkg.Ecosystem, "name", pkg.Name, "purl", versionPURL, "error", err)
+			"ecosystem", v.Ecosystem, "name", v.Name, "purl", v.VersionPURL, "error", err)
 		return
 	}
 	// Remembered only once stored, so a request that arrives while a write

@@ -12,8 +12,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/proxy/internal/records"
 )
 
 // A metadata document can be rewritten from storage instead of from memory:
@@ -47,7 +47,7 @@ func (p *Proxy) storedMetadata(ctx context.Context, ecosystem, cacheKey, upstrea
 	}
 	entry, fresh := p.storedMetadataEntryState(ctx, ecosystem, cacheKey, acceptEncoding, gone)
 	if fresh {
-		metrics.RecordMetadataCacheHit(ecosystem, int(entry.Size.Int64))
+		metrics.RecordMetadataCacheHit(ecosystem, metadataHitBytes(entry))
 		p.recordMetadataRead(entry)
 		return metadataResult{entry: entry, fromCache: true}
 	}
@@ -73,10 +73,10 @@ func storedMetadataKey(ecosystem, cacheKey, upstreamURL, accept, acceptEncoding 
 // of, sharing the fetch among concurrent callers with the same key. A forced
 // refresh waits for the cached row to change, including a 304 that only
 // advances fetched_at.
-func (p *Proxy) storedMetadataMiss(ctx context.Context, key, ecosystem, cacheKey, upstreamURL, accept, acceptEncoding string, validate func(io.Reader) error, gone string, revalidate *database.MetadataCacheEntry) metadataResult {
-	state := func(ctx context.Context) (*database.MetadataCacheEntry, bool) {
+func (p *Proxy) storedMetadataMiss(ctx context.Context, key, ecosystem, cacheKey, upstreamURL, accept, acceptEncoding string, validate func(io.Reader) error, gone string, revalidate *records.MetadataEntry) metadataResult {
+	state := func(ctx context.Context) (*records.MetadataEntry, bool) {
 		entry, fresh := p.storedMetadataEntryState(ctx, ecosystem, cacheKey, acceptEncoding, gone)
-		if fresh && revalidate != nil && entry.ContentDigest == revalidate.ContentDigest && entry.FetchedAt.Time.Equal(revalidate.FetchedAt.Time) {
+		if fresh && revalidate != nil && entry.ContentDigest == revalidate.ContentDigest && entry.FetchedAt.Equal(revalidate.FetchedAt) {
 			return entry, false
 		}
 		return entry, fresh
@@ -116,34 +116,34 @@ func (p *Proxy) storedMetadataMiss(ctx context.Context, key, ecosystem, cacheKey
 // storedMetadataEntryState reads the cache row of a document and reports
 // whether it is within its TTL and usable by storedMetadata. A row
 // with the digest gone is returned as nil.
-func (p *Proxy) storedMetadataEntryState(ctx context.Context, ecosystem, cacheKey, acceptEncoding, gone string) (*database.MetadataCacheEntry, bool) {
+func (p *Proxy) storedMetadataEntryState(ctx context.Context, ecosystem, cacheKey, acceptEncoding, gone string) (*records.MetadataEntry, bool) {
 	entry, _ := p.DB.GetMetadataCache(ecosystem, cacheKey)
 	entry = p.migrateLegacyMetadataEntry(ctx, ecosystem, cacheKey, entry)
-	if gone != "" && entry != nil && entry.ContentDigest.String == gone {
+	if gone != "" && entry != nil && entry.ContentDigest == gone {
 		return nil, false
 	}
-	fresh := usableStoredMetadataFor(entry, acceptEncoding) && entry.FetchedAt.Valid && time.Since(entry.FetchedAt.Time) < p.MetadataTTL
+	fresh := usableStoredMetadataFor(entry, acceptEncoding) && !entry.FetchedAt.IsZero() && time.Since(entry.FetchedAt) < p.MetadataTTL
 	return entry, fresh
 }
 
 // usableStoredMetadata reports whether entry describes a document stored
 // uncompressed with its digest, which a rewrite can read back and check.
-func usableStoredMetadata(entry *database.MetadataCacheEntry) bool {
+func usableStoredMetadata(entry *records.MetadataEntry) bool {
 	return usableStoredMetadataFor(entry, "")
 }
 
 // usableStoredMetadataFor is usableStoredMetadata for a document fetched
 // with acceptEncoding: one fetched with it set is relayed as stored, so any
 // Content-Encoding will do.
-func usableStoredMetadataFor(entry *database.MetadataCacheEntry, acceptEncoding string) bool {
-	return entry != nil && entry.ContentDigest.Valid && (acceptEncoding != "" || entry.ContentEncoding.String == "")
+func usableStoredMetadataFor(entry *records.MetadataEntry, acceptEncoding string) bool {
+	return entry != nil && entry.ContentDigest != "" && (acceptEncoding != "" || entry.ContentEncoding == "")
 }
 
 // fetchStoredMetadata fetches a document from upstream into storage,
 // revalidating entry when there is one, and falls back to entry when
 // upstream fails or validate rejects what it sent. A failure to store is
 // returned as it is, for the caller to read the document into memory.
-func (p *Proxy) fetchStoredMetadata(ctx context.Context, ecosystem, cacheKey, upstreamURL, accept, acceptEncoding string, validate func(io.Reader) error, entry *database.MetadataCacheEntry) metadataResult {
+func (p *Proxy) fetchStoredMetadata(ctx context.Context, ecosystem, cacheKey, upstreamURL, accept, acceptEncoding string, validate func(io.Reader) error, entry *records.MetadataEntry) metadataResult {
 	revalidate := entry
 	if !usableStoredMetadataFor(entry, acceptEncoding) {
 		revalidate = nil
@@ -165,7 +165,7 @@ func (p *Proxy) fetchStoredMetadata(ctx context.Context, ecosystem, cacheKey, up
 
 // staleStoredMetadata falls back to the stored document entry describes after
 // the upstream fetch failed with err.
-func (p *Proxy) staleStoredMetadata(ecosystem, cacheKey, acceptEncoding string, entry *database.MetadataCacheEntry, err error) metadataResult {
+func (p *Proxy) staleStoredMetadata(ecosystem, cacheKey, acceptEncoding string, entry *records.MetadataEntry, err error) metadataResult {
 	p.Logger.Warn("upstream metadata fetch failed, serving cached copy",
 		"ecosystem", ecosystem, "key", cacheKey, "error", err)
 	entry = p.currentMetadataEntry(ecosystem, cacheKey, entry)
@@ -182,7 +182,7 @@ func (p *Proxy) staleStoredMetadata(ecosystem, cacheKey, acceptEncoding string, 
 //
 // With validate, the document is staged under a path of its own and checked
 // there first, so one validate rejects never replaces the stored copy.
-func (p *Proxy) storeUpstreamMetadata(ctx context.Context, ecosystem, cacheKey, upstreamURL, accept, acceptEncoding string, validate func(io.Reader) error, entry *database.MetadataCacheEntry) (*database.MetadataCacheEntry, error) {
+func (p *Proxy) storeUpstreamMetadata(ctx context.Context, ecosystem, cacheKey, upstreamURL, accept, acceptEncoding string, validate func(io.Reader) error, entry *records.MetadataEntry) (*records.MetadataEntry, error) {
 	resp, err := p.requestUpstreamMetadata(ctx, upstreamURL, entry, accept, acceptEncoding)
 	if err != nil {
 		return nil, err
@@ -193,7 +193,7 @@ func (p *Proxy) storeUpstreamMetadata(ctx context.Context, ecosystem, cacheKey, 
 		if !p.storedCopyConfirmed(ctx, entry, acceptEncoding != "") {
 			return nil, errStale304
 		}
-		confirmed, err := p.DB.ConfirmMetadataCache(ecosystem, cacheKey, entry.ContentDigest.String, upstreamURL, time.Now())
+		confirmed, err := p.DB.ConfirmMetadataCache(ecosystem, cacheKey, entry.ContentDigest, upstreamURL, time.Now())
 		if err != nil || confirmed == nil {
 			return nil, errStale304
 		}
@@ -249,7 +249,7 @@ func (p *Proxy) storeUpstreamMetadata(ctx context.Context, ecosystem, cacheKey, 
 // than reading it into memory, since another instance may have replaced it
 // and it is sent before a mismatch could show. One that is rewritten is
 // checked as the rewrite reads it (see openStoredMetadata).
-func (p *Proxy) storedCopyConfirmed(ctx context.Context, entry *database.MetadataCacheEntry, relayed bool) bool {
+func (p *Proxy) storedCopyConfirmed(ctx context.Context, entry *records.MetadataEntry, relayed bool) bool {
 	if !relayed {
 		ok, err := p.Storage.Exists(ctx, entry.StoragePath)
 		return err == nil && ok
@@ -326,12 +326,12 @@ func (s *stagedReader) Close() error {
 // openStoredMetadata opens the document entry describes. Reading it to the
 // end fails with errStoredMetadataChanged when its bytes don't have the
 // digest entry records.
-func (p *Proxy) openStoredMetadata(ctx context.Context, entry *database.MetadataCacheEntry) (io.ReadCloser, error) {
+func (p *Proxy) openStoredMetadata(ctx context.Context, entry *records.MetadataEntry) (io.ReadCloser, error) {
 	r, err := p.Storage.Open(ctx, entry.StoragePath)
 	if err != nil {
 		return nil, err
 	}
-	return &digestReader{r: r, h: sha256.New(), want: entry.ContentDigest.String}, nil
+	return &digestReader{r: r, h: sha256.New(), want: entry.ContentDigest}, nil
 }
 
 // digestReader checks at the end of its reader that what it read has the

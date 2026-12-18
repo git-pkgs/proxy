@@ -17,31 +17,32 @@ func (db *DB) RekeyCachedArtifact(old *Artifact, pkg *Package, version *Version)
 		return false, err
 	}
 	now := time.Now()
+	// The record is found by its key and the columns that show it is
+	// unchanged, so any implementation of the move can do without row ids.
 	result, err := tx.Exec(db.Rebind(`UPDATE artifacts SET version_purl = ?, updated_at = ?
-		WHERE id = ? AND version_purl = ? AND storage_path = ? AND upstream_url = ? AND source = ?
+		WHERE version_purl = ? AND filename = ? AND storage_path = ? AND upstream_url = ? AND source = ?
 		AND NOT EXISTS (SELECT 1 FROM artifacts WHERE version_purl = ? AND filename = ?)`),
-		version.PURL, now, old.ID, old.VersionPURL, old.StoragePath, old.UpstreamURL, SourceUpstream,
+		version.PURL, now, old.VersionPURL, old.Filename, old.StoragePath, old.UpstreamURL, SourceUpstream,
 		version.PURL, old.Filename)
 	if err != nil {
 		return false, fmt.Errorf("moving cached artifact: %w", err)
 	}
+	if count, err := result.RowsAffected(); err != nil || count == 0 {
+		return false, err
+	}
 	// The package and version are created only if the move applied.
-	const moved = `EXISTS (SELECT 1 FROM artifacts WHERE id = ? AND version_purl = ?)`
 	_, err = tx.Exec(db.Rebind(`INSERT INTO packages (purl, ecosystem, name, created_at, updated_at)
-		SELECT CAST(? AS TEXT), CAST(? AS TEXT), CAST(? AS TEXT), ?, ? WHERE `+moved+`
-		ON CONFLICT(purl) DO NOTHING`), pkg.PURL, pkg.Ecosystem, pkg.Name, now, now, old.ID, version.PURL)
+		VALUES (?, ?, ?, ?, ?) ON CONFLICT(purl) DO NOTHING`), pkg.PURL, pkg.Ecosystem, pkg.Name, now, now)
 	if err != nil {
 		return false, fmt.Errorf("creating artifact package: %w", err)
 	}
 	_, err = tx.Exec(db.Rebind(`INSERT INTO versions (purl, package_purl, created_at, updated_at)
-		SELECT CAST(? AS TEXT), CAST(? AS TEXT), ?, ? WHERE `+moved+`
-		ON CONFLICT(purl) DO NOTHING`), version.PURL, version.PackagePURL, now, now, old.ID, version.PURL)
+		VALUES (?, ?, ?, ?) ON CONFLICT(purl) DO NOTHING`), version.PURL, version.PackagePURL, now, now)
 	if err != nil {
 		return false, fmt.Errorf("creating artifact version: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
-	count, err := result.RowsAffected()
-	return count > 0, err
+	return true, nil
 }

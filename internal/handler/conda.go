@@ -257,7 +257,7 @@ func (h *CondaHandler) repodata(ctx context.Context, key, url string, refresh bo
 		res = p.storedMetadata(ctx, "conda", key, url, "*/*", "gzip", nil, "")
 	}
 	if res.entry != nil {
-		res.digest = res.entry.ContentDigest.String
+		res.digest = res.entry.ContentDigest
 	}
 	return res
 }
@@ -272,17 +272,17 @@ func (h *CondaHandler) openRepodata(ctx context.Context, key, url string, res *m
 	p := h.proxy
 	body, err := p.openMetadataEntry(ctx, "conda", key, res.entry)
 	if err != nil {
-		*res = p.storedMetadata(ctx, "conda", key, url, "*/*", "gzip", nil, res.entry.ContentDigest.String)
+		*res = p.storedMetadata(ctx, "conda", key, url, "*/*", "gzip", nil, res.entry.ContentDigest)
 		if res.err != nil {
 			return nil, "", res.err
 		}
-		res.digest = res.entry.ContentDigest.String
+		res.digest = res.entry.ContentDigest
 		body, err = p.openMetadataEntry(ctx, "conda", key, res.entry)
 		if err != nil {
 			return nil, "", notStored("opening repodata: ", err)
 		}
 	}
-	return body, res.entry.ContentEncoding.String, nil
+	return body, res.entry.ContentEncoding, nil
 }
 
 // streamRepodata filters repodata.json as it streams from upstream, without

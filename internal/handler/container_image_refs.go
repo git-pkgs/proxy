@@ -4,8 +4,8 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/metadata/oci"
+	"github.com/git-pkgs/proxy/internal/records"
 )
 
 // imageSubjectTagPattern matches the tags that hold what refers to an image
@@ -44,7 +44,7 @@ func (h *ContainerHandler) recordImageManifest(cacheName, reference string, mani
 	// The answer to a HEAD for a manifest that is not cached has no body to
 	// read references from. A tag seen that way is recorded without them,
 	// and the pull of the manifest by digest that follows fills them in.
-	record := database.ImageManifest{PackagePURL: packagePURL, Digest: digest, Refs: imageManifestRefs(manifest.body), TaggedAt: tagged}
+	record := records.ImageManifest{PackagePURL: packagePURL, Digest: digest, Refs: imageManifestRefs(manifest.body), TaggedAt: tagged}
 	if err := h.proxy.DB.NoteImageManifest(record); err != nil {
 		h.proxy.Logger.Warn("failed to record image manifest", "package_purl", packagePURL, "digest", digest, "error", err)
 	}

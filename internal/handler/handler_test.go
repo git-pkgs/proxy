@@ -1571,8 +1571,8 @@ func TestProxyCachedRecordsUpstreamURL(t *testing.T) {
 	if err != nil || entry == nil {
 		t.Fatalf("GetMetadataCache: %+v, %v", entry, err)
 	}
-	if entry.UpstreamURL.String != upstream.URL+"/test" {
-		t.Errorf("upstream_url = %q, want %q", entry.UpstreamURL.String, upstream.URL+"/test")
+	if entry.UpstreamURL != upstream.URL+"/test" {
+		t.Errorf("upstream_url = %q, want %q", entry.UpstreamURL, upstream.URL+"/test")
 	}
 }
 
@@ -1608,7 +1608,7 @@ func TestProxyCachedRecordsUpstreamURLOnNotModified(t *testing.T) {
 	if err != nil || entry == nil {
 		t.Fatalf("GetMetadataCache: %+v, %v", entry, err)
 	}
-	if entry.UpstreamURL.String != upstream.URL+"/test" {
-		t.Errorf("upstream_url after a 304 = %q, want %q", entry.UpstreamURL.String, upstream.URL+"/test")
+	if entry.UpstreamURL != upstream.URL+"/test" {
+		t.Errorf("upstream_url after a 304 = %q, want %q", entry.UpstreamURL, upstream.URL+"/test")
 	}
 }

@@ -315,7 +315,7 @@ func (h *GemHandler) handleVersions(w http.ResponseWriter, r *http.Request) {
 					}
 					body, err := h.proxy.decodedMetadataBody(metadataResult{
 						body:            raw,
-						contentEncoding: entry.ContentEncoding.String,
+						contentEncoding: entry.ContentEncoding,
 					})
 					if err != nil {
 						return err
@@ -325,7 +325,7 @@ func (h *GemHandler) handleVersions(w http.ResponseWriter, r *http.Request) {
 				})
 			})
 		if err == nil {
-			serveRewrittenMetadataIdentityAs(w, r, m, gemVersionsContentType(entry.ContentType.String))
+			serveRewrittenMetadataIdentityAs(w, r, m, gemVersionsContentType(entry.ContentType))
 			return
 		}
 		if r.Context().Err() != nil {

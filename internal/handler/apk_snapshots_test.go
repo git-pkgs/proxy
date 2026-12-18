@@ -180,7 +180,7 @@ func TestAPKSnapshots_SameVersionRecordedTwice(t *testing.T) {
 	expectAPKResponse(t, h, "/alpine"+apkSnapshotIndexPath, http.StatusOK, "index v1")
 
 	key := h.metadataCacheKey("alpine", u.server.URL, apkSnapshotIndexPath[1:])
-	entry, err := db.GetMetadataCache(apkEcosystem, key)
+	entry, err := h.proxy.DB.GetMetadataCache(apkEcosystem, key)
 	if err != nil || entry == nil {
 		t.Fatalf("cached index row = %v, %v", entry, err)
 	}
@@ -298,7 +298,7 @@ func TestAPKSnapshots_ConcurrentReplicas(t *testing.T) {
 	expectAPKResponse(t, handlers[0], "/alpine"+apkSnapshotIndexPath, http.StatusOK, "index v1")
 
 	key := handlers[0].metadataCacheKey("alpine", u.server.URL, apkSnapshotIndexPath[1:])
-	entry, err := db.GetMetadataCache(apkEcosystem, key)
+	entry, err := handlers[0].proxy.DB.GetMetadataCache(apkEcosystem, key)
 	if err != nil || entry == nil {
 		t.Fatalf("cached index row = %v, %v", entry, err)
 	}

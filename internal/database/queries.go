@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/git-pkgs/proxy/internal/records"
+
 	"github.com/git-pkgs/purl"
 )
 
@@ -431,7 +433,7 @@ func notPushed(a *Artifact) *writeGuard {
 
 // ErrLocalArtifactExists is returned when an artifact would replace one that
 // was pushed to the proxy. Pushed artifacts are only removed by deleting them.
-var ErrLocalArtifactExists = errors.New("a pushed artifact already exists")
+var ErrLocalArtifactExists = records.ErrLocalArtifactExists
 
 // RecordCachedArtifact records an artifact fetched from an upstream together
 // with its package and version, in one transaction. If the artifact was

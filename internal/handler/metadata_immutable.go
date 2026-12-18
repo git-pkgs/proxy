@@ -88,10 +88,10 @@ func (p *Proxy) storedImmutable(ctx context.Context, ecosystem, cacheKey string)
 		return nil
 	}
 	entry = p.migrateLegacyMetadataEntry(ctx, ecosystem, cacheKey, entry)
-	if entry == nil || !entry.ContentDigest.Valid {
+	if entry == nil || entry.ContentDigest == "" {
 		return nil
 	}
-	want := entry.ContentDigest.String
+	want := entry.ContentDigest
 	body, contentType, err := p.readCachedMetadata(ctx, entry, func(b []byte) error {
 		sum := sha256.Sum256(b)
 		if "sha256:"+hex.EncodeToString(sum[:]) != want {
@@ -110,6 +110,6 @@ func (p *Proxy) storedImmutable(ctx context.Context, ecosystem, cacheKey string)
 	if err != nil {
 		return nil
 	}
-	res := metadataResult{body: body, contentType: contentType, contentEncoding: entry.ContentEncoding.String}.describedBy(entry)
+	res := metadataResult{body: body, contentType: contentType, contentEncoding: entry.ContentEncoding}.describedBy(entry)
 	return &res
 }

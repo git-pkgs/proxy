@@ -3,7 +3,6 @@ package handler
 import (
 	"context"
 	"crypto/sha512"
-	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -16,6 +15,7 @@ import (
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/metrics"
 	"github.com/git-pkgs/proxy/internal/packageurl"
+	"github.com/git-pkgs/proxy/internal/records"
 	"github.com/git-pkgs/proxy/internal/storage"
 )
 
@@ -46,8 +46,8 @@ var (
 )
 
 // pushedArtifacts returns the Store's records of pushed packages.
-func (p *Proxy) pushedArtifacts() (PushedArtifacts, error) {
-	pushed, ok := p.DB.(PushedArtifacts)
+func (p *Proxy) pushedArtifacts() (records.PushedArtifacts, error) { //nolint:ireturn // the Store as one of its optional interfaces
+	pushed, ok := p.DB.(records.PushedArtifacts)
 	if !ok {
 		return nil, errHostedNoStore
 	}
@@ -287,7 +287,7 @@ func (p *Proxy) CheckPush(ecosystem string, target HostedTarget) error {
 		if err != nil {
 			return fmt.Errorf("checking existing artifact: %w", err)
 		}
-		if found.Record != nil && found.Record.Source == database.SourceLocal {
+		if found.Record != nil && found.Record.Source == records.SourceLocal {
 			return ErrHostedExists
 		}
 		return nil
@@ -353,26 +353,22 @@ func (p *Proxy) recordLocalArtifact(ecosystem string, target HostedTarget, pkgPU
 	if err != nil {
 		return err
 	}
-	oneFilePerVersion := !hostedEcosystems[ecosystem].multiFile()
-	err = pushed.RecordLocalArtifact(
-		&database.Package{PURL: pkgPURL, Ecosystem: ecosystem, Name: target.Name},
-		&database.Version{
-			PURL:        versionPURL,
-			PackagePURL: pkgPURL,
-			Integrity:   sql.NullString{String: push.integrity, Valid: oneFilePerVersion},
-		},
-		oneFilePerVersion,
-		&database.Artifact{
-			VersionPURL: versionPURL,
-			Filename:    target.Filename,
-			StoragePath: sql.NullString{String: push.storagePath, Valid: true},
-			ContentHash: sql.NullString{String: push.sha256, Valid: true},
-			Size:        sql.NullInt64{Int64: push.size, Valid: true},
-			ContentType: sql.NullString{String: push.contentType, Valid: push.contentType != ""},
-			FetchedAt:   sql.NullTime{Time: push.pushedAt, Valid: true},
-			Manifest:    sql.NullString{String: string(push.manifest), Valid: push.manifest != nil},
-		})
-	if errors.Is(err, database.ErrLocalArtifactExists) {
+	err = pushed.RecordLocalArtifact(&records.PushedArtifact{
+		Ecosystem:         ecosystem,
+		Name:              target.Name,
+		PackagePURL:       pkgPURL,
+		VersionPURL:       versionPURL,
+		Filename:          target.Filename,
+		StoragePath:       push.storagePath,
+		ContentHash:       push.sha256,
+		Size:              push.size,
+		ContentType:       push.contentType,
+		Manifest:          push.manifest,
+		PushedAt:          push.pushedAt,
+		OneFilePerVersion: !hostedEcosystems[ecosystem].multiFile(),
+		Integrity:         push.integrity,
+	})
+	if errors.Is(err, records.ErrLocalArtifactExists) {
 		return ErrHostedExists
 	}
 	if err != nil {
@@ -400,9 +396,9 @@ func (p *Proxy) LocalArtifacts(ecosystem, name string) ([]HostedArtifact, error)
 		listed = append(listed, HostedArtifact{
 			Version:  database.VersionFromPURL(row.VersionPURL),
 			Filename: row.Filename,
-			SHA256:   row.ContentHash.String,
-			Size:     row.Size.Int64,
-			PushedAt: row.FetchedAt.Time.UTC(),
+			SHA256:   row.ContentHash,
+			Size:     row.Size,
+			PushedAt: row.FetchedAt.UTC(),
 		})
 	}
 	return listed, nil
@@ -444,7 +440,7 @@ func (p *Proxy) localVersions(ecosystem, name string) ([]localVersion, error) {
 	if pkgPURL == "" {
 		return nil, nil
 	}
-	pushed, ok := p.DB.(PushedArtifacts)
+	pushed, ok := p.DB.(records.PushedArtifacts)
 	if !ok {
 		return nil, nil
 	}
@@ -455,16 +451,16 @@ func (p *Proxy) localVersions(ecosystem, name string) ([]localVersion, error) {
 	versions := make([]localVersion, 0, len(rows))
 	for _, row := range rows {
 		version := database.VersionFromPURL(row.VersionPURL)
-		if !row.Manifest.Valid || p.versionDenied(ecosystem, name, version) {
+		if row.Manifest == nil || p.versionDenied(ecosystem, name, version) {
 			continue
 		}
 		versions = append(versions, localVersion{
 			Version:   version,
 			Filename:  row.Filename,
-			SHA256:    row.ContentHash.String,
-			Integrity: row.Integrity.String,
-			Manifest:  json.RawMessage(row.Manifest.String),
-			PushedAt:  row.FetchedAt.Time.UTC(),
+			SHA256:    row.ContentHash,
+			Integrity: row.Integrity,
+			Manifest:  json.RawMessage(row.Manifest),
+			PushedAt:  row.FetchedAt.UTC(),
 		})
 	}
 	return versions, nil
@@ -521,7 +517,7 @@ func (p *Proxy) GetLocalArtifact(ctx context.Context, ecosystem, name, version, 
 	if err != nil {
 		return nil, fmt.Errorf("checking artifact source: %w", err)
 	}
-	if found.Record == nil || found.Record.Source != database.SourceLocal {
+	if found.Record == nil || found.Record.Source != records.SourceLocal {
 		return nil, nil
 	}
 	if err := p.denial(versionPURL); err != nil {

@@ -8,18 +8,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/git-pkgs/proxy/internal/database"
+	"github.com/git-pkgs/proxy/internal/records"
 	"github.com/git-pkgs/registries/fetch"
 )
 
 // coreStore is a Store with none of the optional interfaces, as a key-value
 // store might be.
-type coreStore struct{ Store }
+type coreStore struct{ records.Store }
 
 // The features that need more than a Store turn off without its optional
 // interfaces, and everything else keeps working.
 func TestStoreWithoutOptionalInterfaces(t *testing.T) {
 	proxy, db, _, fetcher := setupTestProxy(t)
-	proxy.DB = coreStore{db}
+	proxy.DB = coreStore{database.NewRecordStore(db)}
 	proxy.HostedEnabled = true
 	ctx := context.Background()
 
@@ -62,6 +64,12 @@ func TestStoreWithoutOptionalInterfaces(t *testing.T) {
 	h := NewAPKHandler(proxy, "http://proxy.example", map[string]string{"alpine": "http://upstream.example"}).
 		WithSnapshots(time.Hour)
 	proxy.CacheMetadata = true
+	if moved, err := proxy.rekeyLegacyGoArtifact("pkg:golang/example.com/Mod", "pkg:golang/example.com/Mod@v1.0.0", "Mod@v1.0.0~0123456789abcdef.zip"); moved || err != nil {
+		t.Errorf("rekeyLegacyGoArtifact = %v, %v; want nothing looked for", moved, err)
+	}
+	if proxy.fetchLeasesEnabled() {
+		t.Error("fetch leases are enabled without a Store that keeps them")
+	}
 	if h.snapshotsEnabled() {
 		t.Error("APK snapshots are enabled without a Store that keeps them")
 	}
