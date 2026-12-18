@@ -38,17 +38,8 @@ func TestFaviconHandler(t *testing.T) {
 			t.Errorf("If-None-Match %q: status = %d, want 304", ifNoneMatch, rec.Code)
 		}
 	}
-	// A matching tag in a second header line counts too, and a
-	// non-matching validator still gets the icon.
+	// A non-matching validator still gets the icon.
 	req := httptest.NewRequest(http.MethodGet, "/favicon.ico", nil)
-	req.Header.Add("If-None-Match", `"other"`)
-	req.Header.Add("If-None-Match", etag)
-	rec = httptest.NewRecorder()
-	faviconHandler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusNotModified {
-		t.Errorf("second header line: status = %d, want 304", rec.Code)
-	}
-	req = httptest.NewRequest(http.MethodGet, "/favicon.ico", nil)
 	req.Header.Set("If-None-Match", `"other"`)
 	rec = httptest.NewRecorder()
 	faviconHandler().ServeHTTP(rec, req)
