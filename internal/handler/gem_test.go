@@ -377,7 +377,7 @@ func TestGemParseVersions(t *testing.T) {
 	docs := timedDocuments{published: times}
 	h := &GemHandler{proxy: proxy}
 	index := []byte("1.0.0 deps\n2.0.0 deps\n2.0.0-java deps\n3.0.0 deps\n4.0.0 deps\n")
-	_, kept := h.computeFilteredIndex(index, "testgem", docs)
+	_, kept := h.computeFilteredIndex(context.Background(), index, "testgem", docs)
 	if !slices.Equal(kept, []string{"1.0.0", "3.0.0", "4.0.0"}) {
 		t.Errorf("kept versions = %v", kept)
 	}
@@ -649,7 +649,7 @@ func TestGemVersionsPassthroughWhenUncachedOrTooLarge(t *testing.T) {
 		proxy.CacheMetadata = false
 		proxy.Cooldown = &cooldown.Config{Default: "3d"}
 		h := NewGemHandlerWithUpstream(proxy, "http://proxy.test", upstream.URL)
-		h.setFilteredIndex("foo", filteredGemEntry{
+		h.setFilteredIndex(context.Background(), "foo", filteredGemEntry{
 			index: gem.FilteredIndex{
 				SourceMD5: rawFooMD5,
 				MD5:       "filtered",
@@ -674,7 +674,7 @@ func TestGemVersionsPassthroughWhenUncachedOrTooLarge(t *testing.T) {
 		proxy.MetadataMaxSize = 128
 		proxy.Cooldown = &cooldown.Config{Default: "3d"}
 		h := NewGemHandlerWithUpstream(proxy, "http://proxy.test", upstream.URL)
-		h.setFilteredIndex("foo", filteredGemEntry{
+		h.setFilteredIndex(context.Background(), "foo", filteredGemEntry{
 			index: gem.FilteredIndex{
 				SourceMD5: rawFooMD5,
 				MD5:       "filtered",
@@ -699,7 +699,7 @@ func TestGemVersionsPassthroughWhenUncachedOrTooLarge(t *testing.T) {
 		proxy.MetadataMaxSize = int64(gzipCompressed.Len() + 10)
 		proxy.Cooldown = &cooldown.Config{Default: "3d"}
 		h := NewGemHandlerWithUpstream(proxy, "http://proxy.test", upstream.URL)
-		h.setFilteredIndex("foo", filteredGemEntry{
+		h.setFilteredIndex(context.Background(), "foo", filteredGemEntry{
 			index: gem.FilteredIndex{
 				SourceMD5: rawFooMD5,
 				MD5:       "filtered",
@@ -1067,5 +1067,59 @@ func TestGemVersionsAlwaysIdentityWithGzipAcceptEncoding(t *testing.T) {
 	}
 	if got := stored.Header().Get("ETag"); got != identityETag {
 		t.Fatalf("stored fetch ETag = %q, want identity ETag %q", got, identityETag)
+	}
+}
+
+func TestGemVersionsETagIsSharedBetweenHandlers(t *testing.T) {
+	now := time.Now()
+	infoFoo := []byte("---\n1.0.0 |checksum:a\n2.0.0 |checksum:b\n")
+	rawFooMD5 := gem.IndexMD5(infoFoo)
+	versionsFoo, _ := json.Marshal([]gemVersion{
+		{Number: "1.0.0", Platform: "ruby", CreatedAt: now.Add(-10 * 24 * time.Hour).Format(time.RFC3339)},
+		{Number: "2.0.0", Platform: "ruby", CreatedAt: now.Add(-time.Hour).Format(time.RFC3339)},
+	})
+	rawVersions := []byte("created_at: 2026-01-01T00:00:00Z\n---\n" +
+		"foo 1.0.0,2.0.0 " + rawFooMD5 + "\n")
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/info/foo":
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			_, _ = w.Write(infoFoo)
+		case "/api/v1/versions/foo.json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(versionsFoo)
+		case "/versions":
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			_, _ = w.Write(rawVersions)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	proxy, _, _, _ := setupTestProxy(t)
+	proxy.CacheMetadata = true
+	proxy.MetadataTTL = time.Hour
+	proxy.Cooldown = &cooldown.Config{Default: "3d"}
+	proxy.rewrites = newRewriteCache(1 << 20)
+
+	warm := NewGemHandlerWithUpstream(proxy, "http://proxy.test", upstream.URL)
+	cold := NewGemHandlerWithUpstream(proxy, "http://proxy.test", upstream.URL)
+
+	infoRec := httptest.NewRecorder()
+	warm.Routes().ServeHTTP(infoRec, httptest.NewRequest(http.MethodGet, "/info/foo", nil))
+	if infoRec.Code != http.StatusOK {
+		t.Fatalf("/info/foo status = %d, want 200", infoRec.Code)
+	}
+
+	warmRec := httptest.NewRecorder()
+	warm.Routes().ServeHTTP(warmRec, httptest.NewRequest(http.MethodGet, "/versions", nil))
+	coldRec := httptest.NewRecorder()
+	cold.Routes().ServeHTTP(coldRec, httptest.NewRequest(http.MethodGet, "/versions", nil))
+
+	warmETag, coldETag := warmRec.Header().Get("ETag"), coldRec.Header().Get("ETag")
+	if warmETag == "" || warmETag != coldETag {
+		t.Fatalf("ETags differ between replicas: warm %q, cold %q", warmETag, coldETag)
 	}
 }

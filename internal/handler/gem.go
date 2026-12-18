@@ -150,7 +150,7 @@ func (h *GemHandler) handleCompactIndex(w http.ResponseWriter, r *http.Request) 
 			if err != nil {
 				return nil, nil, err
 			}
-			out, kept := h.computeFilteredIndex(body, name, docs)
+			out, kept := h.computeFilteredIndex(r.Context(), body, name, docs)
 			return out, kept, nil
 		})
 	if err != nil {
@@ -196,7 +196,7 @@ func (h *GemHandler) indexVersions(doc metadataResult) ([]string, error) {
 
 // computeFilteredIndex filters body against docs's publish times and
 // stores the resulting withheld version set and MD5s when any version was held back.
-func (h *GemHandler) computeFilteredIndex(body []byte, name string, docs timedDocuments) ([]byte, []string) {
+func (h *GemHandler) computeFilteredIndex(ctx context.Context, body []byte, name string, docs timedDocuments) ([]byte, []string) {
 	start := h.proxy.clock()
 	rec := h.proxy.watchCooldown()
 	defer h.proxy.unwatchCooldown(rec)
@@ -217,7 +217,7 @@ func (h *GemHandler) computeFilteredIndex(body []byte, name string, docs timedDo
 		h.clearFilteredIndex(name)
 		return out, kept
 	}
-	h.setFilteredIndex(name, filteredGemEntry{
+	h.setFilteredIndex(ctx, name, filteredGemEntry{
 		index: gem.FilteredIndex{
 			SourceMD5: gem.IndexMD5(body),
 			MD5:       gem.IndexMD5(out),
@@ -228,7 +228,7 @@ func (h *GemHandler) computeFilteredIndex(body []byte, name string, docs timedDo
 	return out, kept
 }
 
-func (h *GemHandler) setFilteredIndex(name string, entry filteredGemEntry) {
+func (h *GemHandler) setFilteredIndex(ctx context.Context, name string, entry filteredGemEntry) {
 	now := h.proxy.clock()
 	h.filteredMu.Lock()
 	defer h.filteredMu.Unlock()
@@ -241,6 +241,7 @@ func (h *GemHandler) setFilteredIndex(name string, entry filteredGemEntry) {
 		}
 	}
 	h.filtered[name] = entry
+	h.saveFilteredOverrides(ctx, overridesSnapshot(h.filtered))
 }
 
 func (h *GemHandler) clearFilteredIndex(name string) {
@@ -253,7 +254,16 @@ func (h *GemHandler) clearFilteredIndex(name string) {
 // index and when it stops applying.
 type filteredOverridesEntry struct {
 	Index   gem.FilteredIndex `json:"index"`
-	Expires time.Time        `json:"expires"`
+	Expires time.Time         `json:"expires"`
+}
+
+// overridesSnapshot converts the in-memory entries to their stored form.
+func overridesSnapshot(entries map[string]filteredGemEntry) map[string]filteredOverridesEntry {
+	out := make(map[string]filteredOverridesEntry, len(entries))
+	for name, entry := range entries {
+		out[name] = filteredOverridesEntry{Index: entry.index, Expires: entry.expires}
+	}
+	return out
 }
 
 // loadFilteredOverrides reads the override snapshot shared by every replica,
@@ -305,12 +315,16 @@ func (h *GemHandler) activeFilteredIndexes(ctx context.Context) map[string]gem.F
 	now := h.proxy.clock()
 	h.filteredMu.Lock()
 	defer h.filteredMu.Unlock()
-	shared := h.loadFilteredOverrides(ctx)
-	if h.filtered == nil && len(shared) > 0 {
-		h.filtered = make(map[string]filteredGemEntry, len(shared))
-	}
-	for name, entry := range shared {
-		if _, ok := h.filtered[name]; !ok && now.Before(entry.Expires) {
+	if len(h.filtered) == 0 {
+		// A restarted process or a second replica rebuilds the set from the
+		// shared cache; a warm one never opens storage here.
+		for name, entry := range h.loadFilteredOverrides(ctx) {
+			if !now.Before(entry.Expires) {
+				continue
+			}
+			if h.filtered == nil {
+				h.filtered = make(map[string]filteredGemEntry)
+			}
 			h.filtered[name] = filteredGemEntry{index: entry.Index, expires: entry.Expires}
 		}
 	}
@@ -318,37 +332,17 @@ func (h *GemHandler) activeFilteredIndexes(ctx context.Context) map[string]gem.F
 		return nil
 	}
 	out := make(map[string]gem.FilteredIndex, len(h.filtered))
-	snapshot := make(map[string]filteredOverridesEntry, len(h.filtered))
 	for name, entry := range h.filtered {
 		if !h.proxy.cooldownApplies("gem", name) || !now.Before(entry.expires) {
 			delete(h.filtered, name)
 			continue
 		}
 		out[name] = entry.index
-		snapshot[name] = filteredOverridesEntry{Index: entry.index, Expires: entry.expires}
 	}
 	if len(out) == 0 {
 		return nil
 	}
-	if overridesChanged(shared, snapshot) {
-		h.saveFilteredOverrides(ctx, snapshot)
-	}
 	return out
-}
-
-// overridesChanged reports whether snapshot differs from what was loaded, so
-// a request that changes nothing does not rewrite the cache.
-func overridesChanged(shared, snapshot map[string]filteredOverridesEntry) bool {
-	if len(shared) != len(snapshot) {
-		return true
-	}
-	for name, entry := range snapshot {
-		previous, ok := shared[name]
-		if !ok || previous.Expires != entry.Expires || previous.Index.MD5 != entry.Index.MD5 || previous.Index.SourceMD5 != entry.Index.SourceMD5 {
-			return true
-		}
-	}
-	return false
 }
 
 func versionsOverrideParts(overrides map[string]gem.FilteredIndex) []string {
