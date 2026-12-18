@@ -67,14 +67,19 @@ func TestUIShowsUptime(t *testing.T) {
 	defer ts.close()
 	ts.server.started = time.Date(2026, 12, 15, 8, 0, 0, 0, time.UTC)
 
-	for _, path := range []string{"/ui/", "/ui/analytics"} {
+	// The footer alone satisfies the first two on every page; only the
+	// Runtime card renders "since".
+	for path, wants := range map[string][]string{
+		"/ui/":          {"Running for ", "2026-12-15 08:00 UTC"},
+		"/ui/analytics": {"Running for ", "2026-12-15 08:00 UTC", "since 2026-12-15 08:00 UTC"},
+	} {
 		w := httptest.NewRecorder()
 		ts.handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
 		if w.Code != http.StatusOK {
 			t.Fatalf("%s: status = %d", path, w.Code)
 		}
 		body := w.Body.String()
-		for _, want := range []string{"Running for ", "2026-12-15 08:00 UTC"} {
+		for _, want := range wants {
 			if !strings.Contains(body, want) {
 				t.Errorf("%s: page missing %q", path, want)
 			}
