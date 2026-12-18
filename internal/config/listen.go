@@ -66,7 +66,7 @@ func (c *Config) validateListen() error {
 		return fmt.Errorf("invalid listen %q: a Unix socket needs a filesystem path, such as unix:/run/proxy/proxy.sock", c.Listen)
 	}
 	if c.BaseURL == DefaultBaseURL {
-		return errors.New("base_url is required when listening on a Unix socket: set it to the URL clients reach the proxy at")
+		return fmt.Errorf("base_url must be changed from the default %s when listening on a Unix socket: set it to the URL clients reach the proxy at", DefaultBaseURL)
 	}
 	return nil
 }

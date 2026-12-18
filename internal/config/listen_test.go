@@ -24,7 +24,7 @@ func TestValidateListen(t *testing.T) {
 		{name: "empty", listen: "", wantErr: "listen address is required"},
 		{name: "unix without path", listen: "unix:", wantErr: "filesystem path"},
 		{name: "abstract socket", listen: "unix:@proxy", wantErr: "filesystem path"},
-		{name: "unix default base_url", listen: "unix:/run/proxy/proxy.sock", baseURL: DefaultBaseURL, wantErr: "base_url is required when listening on a Unix socket"},
+		{name: "unix default base_url", listen: "unix:/run/proxy/proxy.sock", baseURL: DefaultBaseURL, wantErr: "base_url must be changed from the default"},
 		{name: "mode not octal", listen: "unix:/run/proxy/proxy.sock", mode: "0990", wantErr: "invalid listen_mode"},
 		{name: "mode with special bits", listen: "unix:/run/proxy/proxy.sock", mode: "01777", wantErr: "invalid listen_mode"},
 		{name: "mode not a number", listen: "unix:/run/proxy/proxy.sock", mode: "rw", wantErr: "invalid listen_mode"},

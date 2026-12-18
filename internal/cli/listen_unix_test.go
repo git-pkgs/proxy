@@ -14,9 +14,6 @@ import (
 	"time"
 )
 
-// TestServeOnUnixSocket checks that serve replaces a stale socket file,
-// serves on the socket with the default mode, refuses a second server on
-// the same path, reports the path in status and removes the socket on exit.
 func TestServeOnUnixSocket(t *testing.T) {
 	dir, path, env := operationDir(t)
 	if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
@@ -102,7 +99,7 @@ func TestServeOnUnixSocket(t *testing.T) {
 func TestServeOnUnixSocketNeedsBaseURL(t *testing.T) {
 	socket := filepath.Join(t.TempDir(), "proxy.sock")
 	r := runCLI(t, nil, "serve", "--listen", "unix:"+socket)
-	if r.code != 1 || !strings.Contains(r.stderr, "base_url is required") {
+	if r.code != 1 || !strings.Contains(r.stderr, "base_url must be changed from the default") {
 		t.Fatal(r.output())
 	}
 	if _, err := os.Stat(socket); !os.IsNotExist(err) {
