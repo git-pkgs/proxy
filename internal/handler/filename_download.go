@@ -49,7 +49,7 @@ func (p *Proxy) handleFilenameDownload(w http.ResponseWriter, r *http.Request, d
 	req := ArtifactRequest{
 		Ecosystem: d.ecosystem, Name: name, Version: version, Filename: filename, DownloadURL: downloadURL,
 	}
-	if r.Method == http.MethodHead && p.ProbeArtifactHeaders && !p.DirectServe && (p.Scanners == nil || !p.Scanners.Enabled()) && p.probeFilename(w, r, req, d.fetchErr) {
+	if p.probeArtifactHead(w, r, req, d.fetchErr) {
 		return
 	}
 	result, err := p.StreamAcquire(r.Context(), req)
@@ -59,6 +59,13 @@ func (p *Proxy) handleFilenameDownload(w http.ResponseWriter, r *http.Request, d
 	}
 
 	ServeArtifactRequest(w, r, result)
+}
+
+func (p *Proxy) probeArtifactHead(w http.ResponseWriter, r *http.Request, req ArtifactRequest, fetchErr string) bool {
+	if r.Method != http.MethodHead || !p.ProbeArtifactHeaders || p.DirectServe || (p.Scanners != nil && p.Scanners.Enabled()) {
+		return false
+	}
+	return p.probeFilename(w, r, req, fetchErr)
 }
 
 func (p *Proxy) probeFilename(w http.ResponseWriter, r *http.Request, req ArtifactRequest, fetchErr string) bool {
