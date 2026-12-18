@@ -121,7 +121,10 @@ const (
 
 // Server is the main proxy server.
 type Server struct {
-	cfg         *config.Config
+	cfg *config.Config
+	// started is when New made the server; the UI and /health report how
+	// long it has been running from it.
+	started     time.Time
 	db          *database.DB
 	storage     storage.Storage
 	logger      *slog.Logger
@@ -166,6 +169,9 @@ type Server struct {
 }
 
 func (s *Server) Ready() bool { return s.proxy.Load() != nil }
+
+// Started reports when the server was created.
+func (s *Server) Started() time.Time { return s.started }
 
 func (s *Server) ReopenAccessLog() error {
 	if s.accessLog == nil {
@@ -252,6 +258,7 @@ func New(cfg *config.Config, logger *slog.Logger, buildInfo BuildInfo) (*Server,
 
 	server := &Server{
 		cfg:         cfg,
+		started:     time.Now(),
 		db:          db,
 		storage:     store,
 		logger:      logger,
@@ -1422,6 +1429,11 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		Checks:          map[string]HealthCheck{},
 		CircuitBreakers: s.breakers.snapshot(),
 		UpstreamHolds:   formatHolds(s.rateLimits.Holds()),
+	}
+	if !s.started.IsZero() {
+		resp.StartedAt = s.started.UTC().Format(time.RFC3339)
+		uptime := int64(time.Since(s.started).Seconds())
+		resp.UptimeSeconds = &uptime
 	}
 
 	// Database check (short-circuit; do not waste a storage probe call when DB is down).

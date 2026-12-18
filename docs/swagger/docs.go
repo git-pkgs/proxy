@@ -1213,6 +1213,10 @@ const docTemplate = `{
                         "type": "string"
                     }
                 },
+                "started_at": {
+                    "description": "StartedAt is the RFC 3339 time the proxy started. A restart resets it.",
+                    "type": "string"
+                },
                 "status": {
                     "type": "string"
                 },
@@ -1222,6 +1226,10 @@ const docTemplate = `{
                     "additionalProperties": {
                         "type": "string"
                     }
+                },
+                "uptime_seconds": {
+                    "description": "UptimeSeconds is how many whole seconds ago the proxy started.",
+                    "type": "integer"
                 }
             }
         },
