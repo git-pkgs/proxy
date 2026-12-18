@@ -622,3 +622,53 @@ func TestMetadataCacheWithPrefix(t *testing.T) {
 		}
 	})
 }
+
+func TestMetadataCacheStamp(t *testing.T) {
+	forEachDialect(t, func(t *testing.T, db *DB) {
+		stamp := func() string {
+			t.Helper()
+			s, err := db.MetadataCacheStamp("gem")
+			if err != nil {
+				t.Fatalf("MetadataCacheStamp: %v", err)
+			}
+			return s
+		}
+		upsert := func(ecosystem, name, digest string) {
+			t.Helper()
+			if err := db.UpsertMetadataCache(&MetadataCacheEntry{
+				Ecosystem:     ecosystem,
+				Name:          name,
+				StoragePath:   "_metadata/" + ecosystem + "/" + name,
+				ContentDigest: sql.NullString{String: digest, Valid: true},
+			}); err != nil {
+				t.Fatalf("UpsertMetadataCache: %v", err)
+			}
+		}
+
+		empty := stamp()
+		upsert("gem", "info/rake", "sha256:1")
+		added := stamp()
+		if added == empty {
+			t.Fatalf("stamp unchanged after an insert: %q", added)
+		}
+		upsert("npm", "rake", "sha256:1")
+		if err := db.RecordMetadataHit("gem", "info/rake"); err != nil {
+			t.Fatal(err)
+		}
+		if got := stamp(); got != added {
+			t.Fatalf("stamp = %q after another ecosystem's write and a hit, want %q", got, added)
+		}
+		time.Sleep(10 * time.Millisecond)
+		upsert("gem", "info/rake", "sha256:2")
+		changed := stamp()
+		if changed == added {
+			t.Fatalf("stamp unchanged after an update: %q", changed)
+		}
+		if err := db.DiscardMetadataCache("gem", "info/rake", "_metadata/gem/info/rake", "sha256:2"); err != nil {
+			t.Fatal(err)
+		}
+		if got := stamp(); got == changed {
+			t.Fatalf("stamp unchanged after a delete: %q", got)
+		}
+	})
+}

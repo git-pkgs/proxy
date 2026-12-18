@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -1379,6 +1380,19 @@ func (db *DB) MetadataCacheWithPrefix(ecosystem, prefix string) ([]MetadataCache
 	return slices.DeleteFunc(entries, func(e MetadataCacheEntry) bool {
 		return !strings.HasPrefix(e.Name, prefix)
 	}), nil
+}
+
+// MetadataCacheStamp returns a value that changes whenever a metadata cache
+// row of ecosystem is added, changed or removed.
+func (db *DB) MetadataCacheStamp(ecosystem string) (string, error) {
+	var count int64
+	var latest sql.NullString
+	err := db.QueryRow(db.Rebind(`SELECT COUNT(*), CAST(MAX(updated_at) AS TEXT) FROM metadata_cache WHERE ecosystem = ?`),
+		ecosystem).Scan(&count, &latest)
+	if err != nil {
+		return "", err
+	}
+	return strconv.FormatInt(count, 10) + " " + latest.String, nil
 }
 
 // MetadataDocument names a cached metadata document and where it was

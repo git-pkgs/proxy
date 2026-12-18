@@ -1,11 +1,13 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/git-pkgs/cooldown"
 	"github.com/git-pkgs/proxy/internal/metadata/gem"
+	"github.com/git-pkgs/proxy/internal/storage"
 	"github.com/git-pkgs/registries/fetch"
 )
 
@@ -177,5 +180,122 @@ func TestGemVersionsFollowCachedIndexChanges(t *testing.T) {
 	registry.mu.Unlock()
 	if got := getGem(t, secondRouter, "/versions").Body.String(); got != raw {
 		t.Fatalf("/versions after cooldown =\n%q\nwant upstream's\n%q", got, raw)
+	}
+}
+
+// blockingStorage blocks opening cached gem documents until release closes
+// or the caller's context ends, and closes opened on the first such open.
+type blockingStorage struct {
+	storage.Storage
+	opened  chan struct{}
+	once    sync.Once
+	release chan struct{}
+}
+
+func (s *blockingStorage) Open(ctx context.Context, path string) (io.ReadCloser, error) {
+	if strings.HasPrefix(path, "_metadata/gem/") {
+		s.once.Do(func() { close(s.opened) })
+		select {
+		case <-s.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return s.Storage.Open(ctx, path)
+}
+
+// While a rebuild is stuck reading the cached documents, another /versions
+// request returns as soon as its client goes away instead of waiting for it,
+// and the request that started the rebuild gets the rewrite once it ends.
+func TestGemVersionsWaitDoesNotOutliveTheRequest(t *testing.T) {
+	now := time.Now()
+	registry := &gemRegistry{}
+	registry.set(now, gemVersionAt("1.0.0", now.Add(-10*24*time.Hour)), gemVersionAt("2.0.0", now.Add(-time.Hour)))
+	upstream := httptest.NewServer(registry)
+	defer upstream.Close()
+
+	first, _, _, _ := setupTestProxy(t)
+	first.CacheMetadata = true
+	first.MetadataTTL = time.Hour
+	first.Cooldown = &cooldown.Config{Default: "3d"}
+	info := getGem(t, NewGemHandlerWithUpstream(first, "http://proxy.test", upstream.URL).Routes(), "/info/foo")
+
+	blocking := &blockingStorage{Storage: first.Storage, opened: make(chan struct{}), release: make(chan struct{})}
+	restarted := sharedGemProxy(t, first)
+	restarted.Storage = blocking
+	router := NewGemHandlerWithUpstream(restarted, "http://proxy.test", upstream.URL).Routes()
+
+	started := make(chan *httptest.ResponseRecorder)
+	go func() {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/versions", nil))
+		started <- rec
+	}()
+	<-blocking.opened
+
+	ctx, cancel := context.WithCancel(context.Background())
+	waiting := make(chan *httptest.ResponseRecorder)
+	go func() {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/versions", nil).WithContext(ctx))
+		waiting <- rec
+	}()
+	select {
+	case rec := <-waiting:
+		t.Fatalf("waiting /versions returned %d before its client went away", rec.Code)
+	case <-time.After(50 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case rec := <-waiting:
+		if rec.Body.Len() != 0 {
+			t.Fatalf("cancelled /versions wrote %q", rec.Body)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("/versions kept waiting for the rebuild after its client went away")
+	}
+
+	close(blocking.release)
+	rec := <-started
+	want := "created_at: " + now.UTC().Format(time.RFC3339) + "\n---\n" +
+		"foo 1.0.0 " + gem.IndexMD5(info.Body.Bytes()) + "\nbar 1.0.0 0123456789abcdef0123456789abcdef\n"
+	if rec.Code != http.StatusOK || rec.Body.String() != want {
+		t.Fatalf("/versions = %d\n%q\nwant\n%q", rec.Code, rec.Body, want)
+	}
+}
+
+// /versions reuses its rewrite while the cached gem documents stay as they
+// are, without opening them again, and records the versions it holds back
+// for the package page, as /info/{name} does.
+func TestGemVersionsReusesRewriteAndRecordsWithheld(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	registry := &gemRegistry{}
+	registry.set(now, gemVersionAt("1.0.0", now.Add(-10*24*time.Hour)), gemVersionAt("2.0.0", now.Add(-time.Hour)))
+	upstream := httptest.NewServer(registry)
+	defer upstream.Close()
+
+	first, db, store, _ := setupTestProxy(t)
+	first.CacheMetadata = true
+	first.MetadataTTL = time.Hour
+	first.Cooldown = &cooldown.Config{Default: "3d"}
+	getGem(t, NewGemHandlerWithUpstream(first, "http://proxy.test", upstream.URL).Routes(), "/info/foo")
+	if _, err := db.Exec("DELETE FROM versions"); err != nil {
+		t.Fatal(err)
+	}
+
+	router := NewGemHandlerWithUpstream(sharedGemProxy(t, first), "http://proxy.test", upstream.URL).Routes()
+	body := getGem(t, router, "/versions").Body.String()
+	assertWithheldRecorded(t, db, "gem", "foo", "2.0.0", now.Add(-time.Hour))
+
+	store.mu.Lock()
+	opens := store.opens
+	store.mu.Unlock()
+	if got := getGem(t, router, "/versions").Body.String(); got != body {
+		t.Fatalf("second /versions =\n%q\nwant\n%q", got, body)
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if store.opens != opens+1 {
+		t.Fatalf("second /versions opened %d stored documents, want only /versions itself", store.opens-opens)
 	}
 }

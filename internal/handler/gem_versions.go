@@ -11,27 +11,19 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
-// RubyGems /versions lists each gem with the MD5 of its compact index
-// (/info/{name}), and Bundler fetches an index again when the two disagree.
-// So /versions is rewritten for each gem whose compact index cooldown
-// filters, with the versions held back left out and the MD5 of the filtered
-// index.
-//
-// Which gems those are is read from the metadata cache, which every
-// instance sharing the database reads, rather than from the /info/{name}
-// requests one process has served: a gem whose compact index and versions
-// API document are both cached is rewritten as cooldown filters those
-// copies. Instances sharing a database therefore rewrite /versions alike,
-// and serve it with the same ETag, and a restarted one picks up where it
-// left off.
+// /versions is rewritten from the compact indexes and versions API documents
+// in the metadata cache, not from the /info/{name} requests one process has
+// served, so instances sharing a database and restarted ones rewrite it alike.
 
-// gemVersionsReadConcurrency is how many gems' cached documents /versions
-// reads at once.
-const gemVersionsReadConcurrency = 8
-
-// gemVersionsRetryAfter is how long /versions leaves a gem whose cached
-// documents couldn't be read as upstream lists it, before reading them again.
-const gemVersionsRetryAfter = time.Minute
+const (
+	gemVersionsReadConcurrency = 8
+	gemVersionsReadTimeout     = 30 * time.Second
+	gemVersionsRetryAfter      = time.Minute
+	// Instances date the rows they write by their own clocks, so a changed
+	// row can leave MetadataCacheStamp as it was; the cache is listed again
+	// after this long regardless.
+	gemVersionsRelistAfter = 30 * time.Second
+)
 
 // Cache keys of the documents a gem's filtered compact index is made from,
 // as GemHandler.timedIndex names them.
@@ -41,19 +33,33 @@ const (
 	gemTimesKeySuffix = ".json"
 )
 
-// gemVersionsState remembers, for each gem with a cached compact index and
-// versions API document, what cooldown made of them, so /versions reads a
-// gem's documents again only when they or the cooldown settings changed, or
-// when a version it held back has since left cooldown.
+// gemVersionsState holds the overrides /versions was last rewritten with and
+// the rebuild running, if any. indexes is only used by the rebuild.
 type gemVersionsState struct {
-	mu      sync.Mutex
+	mu       sync.Mutex
+	built    *gemVersionsBuild
+	building chan struct{}
+
 	indexes map[string]gemIndexState
-	// last is the set of gems /versions was last rewritten for, to log when
-	// it changes.
-	last string
+	last    string
 }
 
-// gemIndexState is what cooldown made of one gem's cached documents.
+// gemVersionsBuild is the result of a rebuild, valid while the gem rows of
+// the metadata cache keep stamp and the policies stay the same, until
+// expires if that is set.
+type gemVersionsBuild struct {
+	listedAt  time.Time
+	stamp     string
+	policies  gemPolicies
+	expires   time.Time
+	overrides map[string]gem.FilteredIndex
+}
+
+func (b *gemVersionsBuild) current(stamp string, policies gemPolicies, now time.Time) bool {
+	return b != nil && b.stamp == stamp && b.policies == policies && now.Sub(b.listedAt) < gemVersionsRelistAfter &&
+		(b.expires.IsZero() || now.Before(b.expires))
+}
+
 type gemIndexState struct {
 	indexDigest, timesDigest string
 	policies                 gemPolicies
@@ -78,17 +84,64 @@ func (h *GemHandler) policies() gemPolicies {
 }
 
 // cachedFilteredIndexes returns, by gem name, the compact indexes in the
-// metadata cache that cooldown filters. It returns nil without cooldown or
-// without a metadata cache, and when the cache can't be listed.
+// metadata cache that cooldown filters, or nil when there are none or they
+// can't be listed. When the cache changed since the last rebuild, it starts
+// one unless one is running, and waits for it until ctx ends.
+func (h *GemHandler) cachedFilteredIndexes(ctx context.Context) (map[string]gem.FilteredIndex, error) {
+	p := h.proxy
+	if !p.cooldownEnabled() || p.DB == nil || p.Storage == nil {
+		return nil, nil
+	}
+	stamp, err := p.DB.MetadataCacheStamp("gem")
+	if err != nil {
+		p.Logger.Warn("failed to check cached gem metadata", "error", err)
+		return nil, nil
+	}
+	policies := h.policies()
+
+	s := &h.versions
+	s.mu.Lock()
+	if s.built.current(stamp, policies, p.clock()) {
+		built := s.built
+		s.mu.Unlock()
+		return built.overrides, nil
+	}
+	done := s.building
+	if done == nil {
+		done = make(chan struct{})
+		s.building = done
+		p.goDetached(func() {
+			built := h.rebuildVersions(stamp, policies)
+			s.mu.Lock()
+			s.built, s.building = built, nil
+			s.mu.Unlock()
+			close(done)
+		})
+	}
+	s.mu.Unlock()
+
+	select {
+	case <-done:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.built == nil {
+		return nil, nil
+	}
+	return s.built.overrides, nil
+}
+
+// rebuildVersions lists the gem rows of the metadata cache and filters the
+// documents of each gem whose documents or policies changed since the last
+// rebuild. It returns nil when the cache can't be listed.
 //
 // A versions API document that is older than the compact index can miss its
 // newest versions. /info/{name} then fetches it again, and lets through
 // versions still missing; here they are let through too.
-func (h *GemHandler) cachedFilteredIndexes(ctx context.Context) map[string]gem.FilteredIndex {
+func (h *GemHandler) rebuildVersions(stamp string, policies gemPolicies) *gemVersionsBuild {
 	p := h.proxy
-	if !p.cooldownEnabled() || p.DB == nil || p.Storage == nil {
-		return nil
-	}
 	indexes, err := p.DB.MetadataCacheWithPrefix("gem", gemIndexKeyPrefix)
 	if err != nil {
 		p.Logger.Warn("failed to list cached gem compact indexes", "error", err)
@@ -108,10 +161,7 @@ func (h *GemHandler) cachedFilteredIndexes(ctx context.Context) map[string]gem.F
 	}
 
 	s := &h.versions
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	now := p.clock()
-	policies := h.policies()
 	next := make(map[string]gemIndexState, len(s.indexes))
 	var stale []gemCachedDocuments
 	for i := range indexes {
@@ -128,16 +178,12 @@ func (h *GemHandler) cachedFilteredIndexes(ctx context.Context) map[string]gem.F
 		stale = append(stale, gemCachedDocuments{name: name, index: index, times: timesEntry})
 	}
 
-	// The documents of gems not seen before, after a restart all of them,
-	// are read a few at a time, to the end even when the client gives up,
-	// so the next request doesn't start over.
-	readCtx := context.WithoutCancel(ctx)
 	states := make([]gemIndexState, len(stale))
 	g := new(errgroup.Group)
 	g.SetLimit(gemVersionsReadConcurrency)
 	for i, docs := range stale {
 		g.Go(func() error {
-			state, err := h.filterCachedIndex(readCtx, docs, now, policies)
+			state, err := h.filterCachedIndex(docs, now, policies)
 			if err != nil {
 				p.Logger.Debug("cached gem compact index not used for /versions", "gem", docs.name, "error", err)
 				state = gemIndexState{
@@ -157,48 +203,45 @@ func (h *GemHandler) cachedFilteredIndexes(ctx context.Context) map[string]gem.F
 	}
 	s.indexes = next
 
-	out := make(map[string]gem.FilteredIndex)
+	built := &gemVersionsBuild{listedAt: now, stamp: stamp, policies: policies, overrides: make(map[string]gem.FilteredIndex)}
 	for name, state := range next {
 		if state.index != nil {
-			out[name] = *state.index
+			built.overrides[name] = *state.index
+		}
+		if !state.expires.IsZero() && (built.expires.IsZero() || state.expires.Before(built.expires)) {
+			built.expires = state.expires
 		}
 	}
-	if key := strings.Join(versionsOverrideParts(out), " "); key != s.last {
+	if key := strings.Join(versionsOverrideParts(built.overrides), " "); key != s.last {
 		s.last = key
-		p.Logger.Info("gem /versions rewrite changed", "gems", len(out))
+		p.Logger.Info("gem /versions rewrite changed", "gems", len(built.overrides))
 	}
-	if len(out) == 0 {
-		return nil
+	if len(built.overrides) == 0 {
+		built.overrides = nil
 	}
-	return out
+	return built
 }
 
-// gemCachedDocuments are the cache rows of a gem's compact index and
-// versions API document.
 type gemCachedDocuments struct {
 	name         string
 	index, times *database.MetadataCacheEntry
 }
 
-// current reports whether state still describes the documents index and
-// times record under policies at now.
 func (state gemIndexState) current(index, times *database.MetadataCacheEntry, policies gemPolicies, now time.Time) bool {
 	return state.indexDigest == index.ContentDigest.String && state.timesDigest == times.ContentDigest.String &&
 		state.policies == policies && (state.expires.IsZero() || now.Before(state.expires))
 }
 
-// filterCachedIndex filters a gem's cached compact index by cooldown
-// against its cached versions API document, as of now.
-func (h *GemHandler) filterCachedIndex(ctx context.Context, docs gemCachedDocuments, now time.Time, policies gemPolicies) (gemIndexState, error) {
+func (h *GemHandler) filterCachedIndex(docs gemCachedDocuments, now time.Time, policies gemPolicies) (gemIndexState, error) {
 	p := h.proxy
 	rec := p.watchCooldown()
 	defer p.unwatchCooldown(rec)
 
-	body, err := h.readCachedDocument(ctx, docs.index)
+	body, err := h.readCachedDocument(docs.index)
 	if err != nil {
 		return gemIndexState{}, err
 	}
-	timesBody, err := h.readCachedDocument(ctx, docs.times)
+	timesBody, err := h.readCachedDocument(docs.times)
 	if err != nil {
 		return gemIndexState{}, err
 	}
@@ -206,7 +249,9 @@ func (h *GemHandler) filterCachedIndex(ctx context.Context, docs gemCachedDocume
 	if err != nil {
 		return gemIndexState{}, err
 	}
-	_, _, filtered := h.filterIndex(docs.name, body, published, false, now, nil)
+	_, _, filtered := h.filterIndex(docs.name, body, published, false, now, func(name, version string, publishedAt time.Time) {
+		p.recordWithheld("gem", name, version, publishedAt)
+	})
 	state := gemIndexState{
 		indexDigest: docs.index.ContentDigest.String,
 		timesDigest: docs.times.ContentDigest.String,
@@ -223,10 +268,10 @@ func (h *GemHandler) filterCachedIndex(ctx context.Context, docs gemCachedDocume
 	return state, nil
 }
 
-// readCachedDocument reads the document entry records, without its
-// Content-Encoding.
-func (h *GemHandler) readCachedDocument(ctx context.Context, entry *database.MetadataCacheEntry) ([]byte, error) {
+func (h *GemHandler) readCachedDocument(entry *database.MetadataCacheEntry) ([]byte, error) {
 	p := h.proxy
+	ctx, cancel := context.WithTimeout(context.Background(), gemVersionsReadTimeout)
+	defer cancel()
 	r, err := p.openMetadataEntry(ctx, "gem", entry.Name, entry)
 	if err != nil {
 		return nil, err

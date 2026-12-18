@@ -181,8 +181,7 @@ func (h *GemHandler) indexVersions(doc metadataResult) ([]string, error) {
 	return gem.IndexVersions(body), nil
 }
 
-// computeFilteredIndex filters body, name's compact index, against docs's
-// publish times, and records the versions it holds back.
+// computeFilteredIndex filters body against docs's publish times and records the versions it holds back.
 func (h *GemHandler) computeFilteredIndex(body []byte, name string, docs timedDocuments) ([]byte, []string) {
 	out, kept, _ := h.filterIndex(name, body, docs.published, docs.withholdUnknown, h.proxy.clock(), h.cooldownFiltered)
 	return out, kept
@@ -248,16 +247,14 @@ func (h *GemHandler) rewriteVersionsBody(body []byte, overrides map[string]gem.F
 	return out
 }
 
-// handleVersions rewrites the lines of /versions whose gems' cached compact
-// indexes cooldown filters (see cachedFilteredIndexes), and proxies it as is
-// when there are none.
+// handleVersions rewrites the lines of gems whose cached compact indexes cooldown filters.
 func (h *GemHandler) handleVersions(w http.ResponseWriter, r *http.Request) {
 	if !h.proxy.CacheMetadata {
 		h.proxyCached(w, r)
 		return
 	}
-	overrides := h.cachedFilteredIndexes(r.Context())
-	if r.Context().Err() != nil {
+	overrides, err := h.cachedFilteredIndexes(r.Context())
+	if err != nil {
 		return
 	}
 	if len(overrides) == 0 {
