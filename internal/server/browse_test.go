@@ -958,7 +958,6 @@ func TestFirstBrowsableArtifact(t *testing.T) {
 		},
 		{"plain sdist", []database.Artifact{cached("foo-1.0.tar.gz")}, "", "foo-1.0.tar.gz"},
 		{
-			// A named repository records its files under the same version.
 			"default upstream skips a named repository's file",
 			[]database.Artifact{cached(corp + "foo-1.0.tar.gz"), cached("foo-1.0.tar.gz")},
 			"",
@@ -995,9 +994,6 @@ func TestFirstBrowsableArtifact(t *testing.T) {
 	}
 }
 
-// A named repository records its files under the default upstream's version
-// PURL, so browsing and comparing pick the upstream by the repository
-// parameter.
 func TestBrowseNamedRepository(t *testing.T) {
 	ts := newTestServer(t)
 	defer ts.close()

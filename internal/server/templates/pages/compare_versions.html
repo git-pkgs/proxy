@@ -80,8 +80,6 @@ const packageName = '{{.PackageName}}';
 // is used rather than the decoded text shown in the heading above.
 const fromVersionPath = '{{.EscapedFromVersion}}';
 const toVersionPath = '{{.EscapedToVersion}}';
-// The named repository whose files are compared, empty for the default
-// upstream's: both are cached under the same versions.
 const repository = '{{.Repository}}';
 
 async function loadDiff() {

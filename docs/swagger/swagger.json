@@ -148,13 +148,13 @@
                     },
                     {
                         "type": "string",
-                        "description": "Delete only this file, by the name the version page lists it under",
+                        "description": "Delete only this file, by the name the version page lists it under; with repository, the named repository's file of that name",
                         "name": "filename",
                         "in": "query"
                     },
                     {
                         "type": "string",
-                        "description": "Without filename, delete the files of this named repository of upstream.repositories instead of the default upstream's",
+                        "description": "Delete the files of this named repository of upstream.repositories instead of the default upstream's",
                         "name": "repository",
                         "in": "query"
                     }

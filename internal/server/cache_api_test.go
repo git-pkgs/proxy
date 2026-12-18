@@ -185,8 +185,7 @@ func TestVersionPage_CacheDeleteButtons(t *testing.T) {
 }
 
 // seedRepositoryArtifacts adds the named repository corp's copy of lib-1.0.jar
-// to the version seedCacheDeleteVersion caches: a named repository records its
-// files under the default upstream's version PURL.
+// to the version seedCacheDeleteVersion caches.
 func seedRepositoryArtifacts(t *testing.T, db *database.DB) string {
 	t.Helper()
 	filename := "_repo/corp-0123456789abcdef/lib-1.0.jar"
@@ -240,11 +239,54 @@ func TestCacheDelete_RepositoryFileByName(t *testing.T) {
 	seedCacheDeleteVersion(t, ts.db, false)
 	corpJar := seedRepositoryArtifacts(t, ts.db)
 
-	if w := cacheDelete(ts, "/api/cache/maven/com.example:lib/1.0?filename="+url.QueryEscape(corpJar)); w.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200; body: %s", w.Code, w.Body.String())
+	if w := cacheDelete(ts, "/api/cache/maven/com.example:lib/1.0?filename=lib-1.0.jar"); w.Code != http.StatusOK {
+		t.Fatalf("default upstream: status = %d, want 200; body: %s", w.Code, w.Body.String())
 	}
-	if got := cachedFiles(t, ts.db); !slices.Equal(got, []string{"lib-1.0.jar", "lib-1.0.jar.sha1"}) {
-		t.Errorf("still cached = %v, want the default upstream's files", got)
+	if got := cachedFiles(t, ts.db); !slices.Equal(got, []string{corpJar, "lib-1.0.jar.sha1"}) {
+		t.Errorf("after deleting the default upstream's jar, still cached = %v, want corp's jar and the .sha1", got)
+	}
+
+	w := cacheDelete(ts, "/api/cache/maven/com.example:lib/1.0?filename=lib-1.0.jar&repository=corp")
+	if w.Code != http.StatusOK {
+		t.Fatalf("repository: status = %d, want 200; body: %s", w.Code, w.Body.String())
+	}
+	var resp CacheDeleteResponse
+	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+		t.Fatalf("decoding response: %v", err)
+	}
+	if !slices.Equal(resp.Deleted, []string{corpJar}) {
+		t.Errorf("deleted = %v, want corp's jar", resp.Deleted)
+	}
+	if got := cachedFiles(t, ts.db); !slices.Equal(got, []string{"lib-1.0.jar.sha1"}) {
+		t.Errorf("still cached = %v, want only the default upstream's .sha1", got)
+	}
+}
+
+func TestCacheDelete_RepositoryFileNeedsRepository(t *testing.T) {
+	ts := newTestServer(t)
+	defer ts.close()
+	if err := ts.db.UpsertPackage(&database.Package{PURL: cacheTestPackage, Ecosystem: "maven", Name: "com.example:lib"}); err != nil {
+		t.Fatalf("UpsertPackage: %v", err)
+	}
+	if err := ts.db.UpsertVersion(&database.Version{PURL: cacheTestVersion, PackagePURL: cacheTestPackage}); err != nil {
+		t.Fatalf("UpsertVersion: %v", err)
+	}
+	corpJar := seedRepositoryArtifacts(t, ts.db)
+
+	// Only corp has the jar: without its repository, neither its upstream
+	// name nor the name it is cached under reaches it.
+
+	for _, target := range []string{
+		"/api/cache/maven/com.example:lib/1.0?filename=lib-1.0.jar",
+		"/api/cache/maven/com.example:lib/1.0?filename=" + url.QueryEscape(corpJar),
+		"/api/cache/maven/com.example:lib/1.0?filename=lib-1.0.jar&repository=other",
+	} {
+		if w := cacheDelete(ts, target); w.Code != http.StatusNotFound {
+			t.Errorf("%s: status = %d, want 404", target, w.Code)
+		}
+	}
+	if got := cachedFiles(t, ts.db); !slices.Equal(got, []string{corpJar}) {
+		t.Errorf("still cached = %v, want corp's jar", got)
 	}
 }
 
@@ -269,10 +311,11 @@ func TestVersionPage_GroupsNamedRepositoryFiles(t *testing.T) {
 	if !strings.Contains(body, `data-repository="corp"`) || strings.Count(body, `data-label="Delete all cached files"`) != 2 {
 		t.Errorf("each group needs its own delete-all button, corp's with its repository")
 	}
-	// The repository's file is listed by its upstream name and deleted by
-	// the name it is cached under.
-	if !strings.Contains(body, `data-filename="`+corpJar+`"`) || strings.Count(body, `<div class="font-mono text-sm">lib-1.0.jar</div>`) != 2 {
-		t.Errorf("repository file isn't listed by its upstream name with its cached name to delete")
+	// Both jars are listed and deleted by their upstream name; the group's
+	// data-repository tells them apart.
+	if strings.Contains(body, corpJar) || strings.Count(body, `<div class="font-mono text-sm">lib-1.0.jar</div>`) != 2 ||
+		strings.Count(body, `data-filename="lib-1.0.jar"`) != 2 {
+		t.Errorf("repository file isn't listed and deleted by its upstream name")
 	}
 }
 

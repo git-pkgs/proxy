@@ -68,7 +68,7 @@ func (l *compareLimiter) release() {
 // firstBrowsableArtifact returns the first cached artifact from repository
 // that can be opened as an archive, or nil if the version has none there.
 // repository is a named repository of upstream.repositories, or "" for the
-// default upstream: both record their files under one version PURL.
+// default upstream.
 //
 // A version's artifact list is not all archives: a PEP 658 core-metadata sidecar
 // resolves to the same name and version as the distribution it describes, so it
@@ -86,8 +86,6 @@ func firstBrowsableArtifact(artifacts []database.Artifact, repository string) *d
 	return nil
 }
 
-// artifactRepository returns the named repository art was cached from, or ""
-// for the default upstream.
 func artifactRepository(art database.Artifact) string {
 	repository, _ := handler.ArtifactRepository(art.Filename)
 	return repository
@@ -612,9 +610,7 @@ type BrowseSourceData struct {
 	PackageName    string
 	Version        string
 	EscapedVersion string
-	// Repository is the named repository whose files are browsed, "" for
-	// the default upstream's.
-	Repository string
+	Repository     string
 }
 
 // handleBrowseSource is now showBrowseSource in server.go, dispatched via handlePackagePath.
@@ -736,9 +732,7 @@ type ComparePageData struct {
 	ToVersion          string
 	EscapedFromVersion string
 	EscapedToVersion   string
-	// Repository is the named repository whose files are compared, "" for
-	// the default upstream's.
-	Repository string
+	Repository         string
 }
 
 // handleComparePage is now showComparePage in server.go, dispatched via handlePackagePath.

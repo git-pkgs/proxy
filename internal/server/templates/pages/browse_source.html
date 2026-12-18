@@ -55,8 +55,6 @@ const packageName = '{{.PackageName}}';
 // used here: a version such as "release/1" or "v1?build" would otherwise change
 // the request path rather than travel inside it.
 const versionPath = '{{.EscapedVersion}}';
-// The named repository whose files are browsed, empty for the default
-// upstream's: both are cached under the same version.
 const repository = '{{.Repository}}';
 const repositoryParam = repository ? 'repository=' + encodeURIComponent(repository) : '';
 let currentPath = '';

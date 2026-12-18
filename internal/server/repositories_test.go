@@ -142,15 +142,16 @@ func runNamedRepositories(t *testing.T, driver string) {
 			_ = resp.Body.Close()
 			return resp.StatusCode
 		}
-		assertRepositoryUI(t, getter(t), del, publicCounts, corpCounts)
+		// A miss is stored after its client has the last byte.
+		stored := func() { s.proxy.Load().WaitForDetached() }
+		assertRepositoryUI(t, getter(t), del, stored, publicCounts, corpCounts)
 	})
 }
 
 // assertRepositoryUI checks that the web UI and the cache API tell the
-// default upstream's files of a version apart from a named repository's,
-// which are recorded under the same version PURL. It runs after
-// assertRepositoryArtifacts cached demo 1.0.0 from both.
-func assertRepositoryUI(t *testing.T, get func(string) (int, string), del func(string) int, publicCounts, corpCounts func(string) int) {
+// default upstream's files of a version apart from a named repository's. It
+// runs after assertRepositoryArtifacts cached demo 1.0.0 from both.
+func assertRepositoryUI(t *testing.T, get func(string) (int, string), del func(string) int, stored func(), publicCounts, corpCounts func(string) int) {
 	t.Helper()
 	status, body := get("/ui/upstreams")
 	if status != http.StatusOK || !strings.Contains(body, "/repo/corp/cargo/") || !strings.Contains(body, "upstream.repositories.corp.pypi_download") {
@@ -163,6 +164,7 @@ func assertRepositoryUI(t *testing.T, get func(string) (int, string), del func(s
 	}
 
 	const crate = "/crates/demo/demo-1.0.0.crate"
+	stored()
 	if status := del("/api/cache/cargo/demo/1.0.0"); status != http.StatusOK {
 		t.Fatalf("deleting the default upstream's crate: status %d", status)
 	}
@@ -174,6 +176,7 @@ func assertRepositoryUI(t *testing.T, get func(string) (int, string), del func(s
 	if public, corp := publicCounts(crate), corpCounts(crate); public != 2 || corp != 1 {
 		t.Errorf("after deleting the default upstream's crate, fetched public %d and corp %d times, want 2 and 1", public, corp)
 	}
+	stored()
 	if status := del("/api/cache/cargo/demo/1.0.0?repository=corp"); status != http.StatusOK {
 		t.Fatalf("deleting corp's crate: status %d", status)
 	}
@@ -182,6 +185,19 @@ func assertRepositoryUI(t *testing.T, get func(string) (int, string), del func(s
 	}
 	if public, corp := publicCounts(crate), corpCounts(crate); public != 2 || corp != 2 {
 		t.Errorf("after deleting corp's crate, fetched public %d and corp %d times, want 2 and 2", public, corp)
+	}
+	// The version page lists the crate by the name corp serves it under.
+	stored()
+	if status := del("/api/cache/cargo/demo/1.0.0?filename=demo-1.0.0.crate&repository=corp"); status != http.StatusOK {
+		t.Fatalf("deleting corp's crate by name: status %d", status)
+	}
+	for _, path := range []string{"/cargo/crates/demo/1.0.0/download", "/repo/corp/cargo/crates/demo/1.0.0/download"} {
+		if status, _ := get(path); status != http.StatusOK {
+			t.Fatalf("%s: status %d", path, status)
+		}
+	}
+	if public, corp := publicCounts(crate), corpCounts(crate); public != 2 || corp != 3 {
+		t.Errorf("after deleting corp's crate by name, fetched public %d and corp %d times, want 2 and 3", public, corp)
 	}
 }
 

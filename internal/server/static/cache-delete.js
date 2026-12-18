@@ -18,7 +18,8 @@ document.querySelectorAll('.cache-delete').forEach(button => {
         const params = new URLSearchParams();
         if (button.dataset.filename) {
             params.set('filename', button.dataset.filename);
-        } else if (group.dataset.repository) {
+        }
+        if (group.dataset.repository) {
             params.set('repository', group.dataset.repository);
         }
         const query = params.toString();

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/git-pkgs/proxy/internal/database"
+	"github.com/git-pkgs/proxy/internal/handler"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -22,8 +23,8 @@ type CacheDeleteResponse struct {
 // @Param ecosystem path string true "Ecosystem"
 // @Param name path string true "Package name as shown in the UI, e.g. com.google.guava:guava for Maven"
 // @Param version path string true "Version"
-// @Param filename query string false "Delete only this file, by the name the version page lists it under"
-// @Param repository query string false "Without filename, delete the files of this named repository of upstream.repositories instead of the default upstream's"
+// @Param filename query string false "Delete only this file, by the name the version page lists it under; with repository, the named repository's file of that name"
+// @Param repository query string false "Delete the files of this named repository of upstream.repositories instead of the default upstream's"
 // @Success 200 {object} CacheDeleteResponse
 // @Failure 400 {object} ErrorResponse
 // @Failure 404 {object} ErrorResponse
@@ -57,12 +58,8 @@ func (s *Server) handleCacheDelete(w http.ResponseWriter, r *http.Request) {
 
 	deleted := []string{}
 	for _, art := range artifacts {
-		if filename != "" && art.Filename != filename {
-			continue
-		}
-		// A named repository records its files under the default
-		// upstream's version PURL, so a whole-version delete picks one.
-		if filename == "" && artifactRepository(art) != repository {
+		artRepository, upstreamFilename := handler.ArtifactRepository(art.Filename)
+		if artRepository != repository || (filename != "" && upstreamFilename != filename) {
 			continue
 		}
 		if !art.StoragePath.Valid {

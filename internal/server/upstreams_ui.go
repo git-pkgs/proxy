@@ -54,6 +54,10 @@ type UpstreamRow struct {
 	host string
 }
 
+func (r UpstreamRow) namedRepository() bool {
+	return strings.HasPrefix(r.Setting, "upstream.repositories.")
+}
+
 func (s *Server) handleUpstreams(w http.ResponseWriter, r *http.Request) {
 	data := UpstreamsData{
 		Layout:     s.layoutFor(r),
@@ -81,11 +85,15 @@ func (s *Server) handleUpstreams(w http.ResponseWriter, r *http.Request) {
 }
 
 // sortUpstreamsByActivity puts non-idle ecosystems and rows first, even
-// when a quiet or blocked upstream has no recent requests.
+// when a quiet or blocked upstream has no recent requests. An ecosystem's
+// default upstreams stay before its named repositories'.
 func sortUpstreamsByActivity(ecosystems []UpstreamEcosystem) {
 	for _, eco := range ecosystems {
 		rows := eco.Upstreams
 		sort.SliceStable(rows, func(i, j int) bool {
+			if a, b := rows[i].namedRepository(), rows[j].namedRepository(); a != b {
+				return b
+			}
 			return rows[i].Status.Level != statusIdle && rows[j].Status.Level == statusIdle
 		})
 	}
@@ -113,8 +121,6 @@ func upstreamEcosystems(baseURL string, u *config.UpstreamConfig) []UpstreamEcos
 		git[name] = upstream.URL
 	}
 	single := func(key, path, url string) upstreamSetting { return upstreamSetting{key: key, path: path, url: url} }
-	// repositories lists the named repositories of upstream.repositories
-	// that serve the ecosystem key, after its default upstreams.
 	repositories := func(key string) []upstreamSetting {
 		eco := config.RepositoryEcosystems[slices.IndexFunc(config.RepositoryEcosystems, func(e config.RepositoryEcosystem) bool { return e.Key == key })]
 		var settings []upstreamSetting
