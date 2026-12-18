@@ -76,7 +76,8 @@ finish before shutdown, run `proxy quit`.
 
 | Config | Environment | Flag | Default | Description |
 |--------|-------------|------|---------|-------------|
-| `listen` | `PROXY_LISTEN` | `-listen` | `:8080` | Address to listen on |
+| `listen` | `PROXY_LISTEN` | `-listen` | `:8080` | Address to listen on, or `unix:/path/to/proxy.sock` for a [Unix socket](#unix-socket) |
+| `listen_mode` | `PROXY_LISTEN_MODE` | - | `0660` | Octal permissions of the Unix socket named by `listen` |
 | `base_url` | `PROXY_BASE_URL` | `-base-url` | `http://localhost:8080` | Public URL package managers use to reach this proxy |
 | `ui_base_url` | `PROXY_UI_URL` | - | (defaults to `base_url`) | Public URL where the web UI is reached. Set separately when the UI lives behind a different hostname than package endpoints (e.g. public domain vs Docker network alias). Used for canonical/og:url tags and the install guide banner. The proxy still serves package endpoints on the same listener, so any reverse proxy fronting the UI publicly should restrict the public route to `PathPrefix(/ui)` to avoid exposing package endpoints. |
 | `trust_forwarded_for` | `PROXY_TRUST_FORWARDED_FOR` | - | `false` | Attribute requests to the leftmost `X-Forwarded-For` entry instead of the TCP peer address, in the structured log, the access log and the request-source table on `/ui/analytics`. |
@@ -98,6 +99,40 @@ scanning:
 ```
 
 These are independent limits, not reserved time slices: a download approaching 10 minutes followed by a 16-minute scan would still exceed an 18-minute response deadline. Any reverse proxy in front of the server also needs sufficient timeout allowance. The upstream transport's existing response-header timeout remains unchanged.
+
+### Unix socket
+
+When the proxy runs behind nginx, Caddy or another reverse proxy on the same host, it can listen on a Unix socket instead of a TCP port:
+
+```yaml
+listen: "unix:/run/proxy/proxy.sock"
+listen_mode: "0660"
+base_url: "https://proxy.example.com"
+```
+
+The proxy creates the socket at startup and removes it on shutdown. A socket file left behind by a proxy that has exited is replaced; if another proxy is still serving on the path, startup fails. The directory must exist and be writable by the proxy's user.
+
+`listen_mode` sets the socket's permissions and defaults to `0660`, which admits the proxy's user and group. When the reverse proxy runs as another user, put it in the proxy's group, or set `listen_mode: "0666"` when the directory already limits who can reach the socket. Quote the value in YAML.
+
+`base_url` must be set: its default, `http://localhost:8080`, does not reach a proxy that listens on a socket alone. Set it to the URL the reverse proxy serves. Requests over the socket have no client address, so set `trust_forwarded_for: true` to attribute them by the reverse proxy's `X-Forwarded-For` header. Unix sockets are not supported on Windows.
+
+nginx:
+
+```nginx
+upstream proxy {
+    server unix:/run/proxy/proxy.sock;
+}
+```
+
+Caddy:
+
+```
+proxy.example.com {
+    reverse_proxy unix//run/proxy/proxy.sock
+}
+```
+
+`proxy status` and the startup log show the socket path as the listen address.
 
 ### Memory limit
 
@@ -1437,8 +1472,16 @@ and versions it holds back are not listed on the package page.
 [Cooldown profiles](#cooldown-profiles) apply to repositories too:
 `/cooldown/3d/repo/corp/cargo/` serves the `corp` repository under the `3d`
 policy. Credentials for a repository's upstreams go in `upstream.auth` like
-any other (see [URL matching](#url-matching)). `proxy mirror`, the mirror
-API and the upstreams page don't know named repositories yet.
+any other (see [URL matching](#url-matching)). `proxy mirror` and the mirror
+API don't know named repositories yet.
+
+The upstreams page lists a repository's upstreams under their ecosystem, as
+`upstream.repositories.corp.cargo` at `/repo/corp/cargo/`. Its files are
+recorded under the same package versions as the default upstream's, so the
+version page lists them in a group of their own, and browsing, comparing and
+deleting a version's files take a `repository` parameter to reach them
+(`/ui/package/cargo/demo/1.0.0/browse?repository=corp`). Without it they
+work on the default upstream's files.
 
 This field has no environment variable, as with the other named upstream maps.
 
@@ -1671,7 +1714,7 @@ Currently supported for npm, PyPI, pub.dev, Composer, Cargo, NuGet, Conda, RubyG
 
 Go has no publish time. The module proxy's `.info` gives the commit time of the revision a version points at, so a version tagged on an old commit counts as old. The proxy reads each listed version's `.info` once, stores the time, and leaves versions in cooldown out of `@v/list` and `@latest`. When upstream's `@latest` is in cooldown, it serves the newest release out of cooldown instead. Requests for a version in cooldown, including its `.info`, `.mod` and `.zip`, and a branch or commit query that resolves to one, get 403 rather than 404, because the go command moves on to the next `GOPROXY` entry, such as `direct`, after a 404. If a version's `.info` can't be fetched, the list or download fails with 502 instead of letting the version through.
 
-Maven metadata has no publish time per version. The proxy uses the `Last-Modified` header of each version's `.pom`, which on Maven Central is the time the version was deployed. It reads the header once per version and stores the time, for each repository under `upstream.maven_repositories` separately: from the response when the `.pom` or Gradle `.module` itself is downloaded, which clients do before a version's other files, and otherwise with a `HEAD` request. A `.pom` or `.module` refused this way is still cached, so it counts toward `max_size` before the version leaves cooldown. To keep requests to the upstream down, it only checks versions that can still be in cooldown: none when the metadata's `<lastUpdated>` is older than the cooldown, and otherwise the versions from the end of the list back to the first one that is old enough. Versions in cooldown are left out of `maven-metadata.xml`, `<latest>` and `<release>` are set to the last versions left, and the metadata's `.md5`, `.sha1`, `.sha256` and `.sha512` files are computed from what is served, as they are without cooldown. Requests for any file of a version in cooldown get 403, as for a version on the denylist. If a `.pom` can't be checked, the metadata or download fails with 502 instead of letting the version through, or with 503 and `Retry-After` when the upstream rate-limits the proxy; a version without a `.pom` is let through.
+Maven metadata has no publish time per version. The proxy uses the `Last-Modified` header of each version's `.pom`, which on Maven Central is the time the version was deployed. It reads the header once per version and stores the time, for each repository under `upstream.maven_repositories` separately: from the response when the `.pom` or Gradle `.module` itself is downloaded, which clients do before a version's other files, and otherwise with a `HEAD` request. The proxy sends that time as `Last-Modified` on the version's `.pom` and `.module`, with or without cooldown. A `.pom` or `.module` refused this way is still cached, so it counts toward `max_size` before the version leaves cooldown. To keep requests to the upstream down, it only checks versions that can still be in cooldown: none when the metadata's `<lastUpdated>` is older than the cooldown, and otherwise the versions from the end of the list back to the first one that is old enough. Versions in cooldown are left out of `maven-metadata.xml`, `<latest>` and `<release>` are set to the last versions left, and the metadata's `.md5`, `.sha1`, `.sha256` and `.sha512` files are computed from what is served, as they are without cooldown. Requests for any file of a version in cooldown get 403, as for a version on the denylist. If a `.pom` can't be checked, the metadata or download fails with 502 instead of letting the version through, or with 503 and `Retry-After` when the upstream rate-limits the proxy; a version without a `.pom` is let through.
 
 Maven caveats:
 
@@ -2176,7 +2219,7 @@ Or via environment variable: `PROXY_ARTIFACT_MAX_SIZE=2GB`.
 
 ### Rewritten metadata cache
 
-The npm, Composer, PyPI and Helm handlers rewrite every metadata document they serve, so that download URLs point at the proxy. That means decoding the whole document and encoding it again, and Composer's minified documents are also expanded, which together cost milliseconds per typical package and far more for very large ones; a large Helm `index.yaml` takes over a hundred milliseconds. The proxy keeps rewritten documents in memory, so each distinct upstream document is rewritten once and requests arriving while it is being rewritten wait for that rewrite. New bytes from upstream are rewritten again. A PyPI simple page is cached per representation (HTML or JSON) and per set of versions filtered out of it. With version cooldown enabled, a cached rewrite expires when the first version it held back leaves cooldown, since versions it let through stay allowed and a new upstream version changes the document. A rewrite that held nothing back is kept for the shortest cooldown configured, at least a minute and at most a day. Cached documents carry an `ETag` of their own, and are dated like any other, so clients that revalidate with `If-None-Match` or `If-Modified-Since`, such as Composer, get `304 Not Modified`. The RubyGems compact index and Hex packages filtered by cooldown are kept the same way; they are never served gzip-compressed.
+The npm, Composer, PyPI and Helm handlers rewrite every metadata document they serve, so that download URLs point at the proxy. That means decoding the whole document and encoding it again, and Composer's minified documents are also expanded, which together cost milliseconds per typical package and far more for very large ones; a large Helm `index.yaml` takes over a hundred milliseconds. The proxy keeps rewritten documents in memory, so each distinct upstream document is rewritten once and requests arriving while it is being rewritten wait for that rewrite. New bytes from upstream are rewritten again. A PyPI simple page is cached per representation (HTML or JSON) and per set of versions filtered out of it. With version cooldown enabled, a cached rewrite expires when the first version it held back leaves cooldown, since versions it let through stay allowed and a new upstream version changes the document. A rewrite that held nothing back is kept for the shortest cooldown configured, at least a minute and at most a day. Cached documents carry an `ETag` of their own, and are dated like any other, so clients that revalidate with `If-None-Match` or `If-Modified-Since`, such as Composer, get `304 Not Modified`. The RubyGems compact index and Hex packages filtered by cooldown are kept the same way; they are never served gzip-compressed. RubyGems `/versions` rewriting applies when `cache_metadata` is enabled, uses per-process state populated after each `/info/{name}` evaluation, and does not filter gems before their `/info/{name}` has been requested on that instance (or after a restart).
 
 Each cached document is kept gzip-compressed, when that makes it smaller, and served with `Content-Encoding: gzip` to clients that accept it, as npm, pnpm, Yarn and Composer do. A large packument is compressed once rather than on every request, by the proxy or by a reverse proxy in front of it. Only the compressed copy is kept, typically an eighth of the document, and it is decompressed for the clients that don't accept gzip. Documents rewritten outside the cache are served uncompressed.
 
@@ -2454,6 +2497,8 @@ curl -X DELETE 'http://localhost:8080/api/cache/maven/com.google.guava:guava/32.
 ```
 
 The name is the package name the UI shows, for example `group:artifact` for Maven. An RPM package's `filename` is its path under `upstream.rpm` (`updates/40/Everything/x86_64/Packages/c/curl-8.6.0-10.fc40.x86_64.rpm`), since repositories under one upstream can ship different files under one name. The response lists the deleted files. The next request for a deleted file fetches it from the upstream again. The stored bytes are removed after the same delay as a replaced artifact, so downloads already in progress can finish.
+
+A delete removes the default upstream's files. Add `repository=corp` to remove those of the [named repository](#named-repositories) `corp` instead, which are recorded under the same version: `?filename=demo-1.0.0.crate&repository=corp` deletes corp's crate and leaves the default upstream's.
 
 Pushed archives are not touched: a whole-version delete skips them, and naming one answers 409. Delete those through the [hosted API](#hosted-packages).
 

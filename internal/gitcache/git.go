@@ -83,7 +83,6 @@ func (c *Cache) command(ctx context.Context, extraEnv []string, args ...string) 
 	return cmd
 }
 
-// run runs git in the repository at dir and returns its standard output.
 func (c *Cache) run(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd := c.command(ctx, nil, append([]string{"-C", dir}, args...)...)
 	var stdout bytes.Buffer

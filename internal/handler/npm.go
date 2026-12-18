@@ -364,7 +364,7 @@ func (h *NPMHandler) serveStreamedPackument(w http.ResponseWriter, r *http.Reque
 
 	var rewritten rewrittenMetadata
 	err, fetchErr := h.readStoredPackument(r.Context(), upstreamURL, accept, metadataCacheKey, func(entry *database.MetadataCacheEntry) (err error) {
-		rewritten, err = h.proxy.streamedRewrite(r.Context(), "npm", h.proxyURL, metadataCacheKey, entry, func(open func() (io.ReadCloser, error), out io.Writer) error {
+		rewritten, err = h.proxy.streamedRewrite(r.Context(), "npm", h.proxyURL, metadataCacheKey, entry, nil, func(open func() (io.ReadCloser, error), out io.Writer) error {
 			var scan *npm.Scan
 			err := readStored(open, func(in io.Reader) (err error) {
 				scan, err = npm.ScanPackument(in)
@@ -513,7 +513,7 @@ func (h *NPMHandler) streamedVersionMetadata(ctx context.Context, packageName, s
 
 	var m rewrittenMetadata
 	err, fetchErr := h.readStoredPackument(ctx, packumentURL, accept, cacheKey, func(entry *database.MetadataCacheEntry) (err error) {
-		m, err = h.proxy.streamedRewrite(ctx, "npm", h.proxyURL, metadataCacheKey, entry, func(open func() (io.ReadCloser, error), out io.Writer) error {
+		m, err = h.proxy.streamedRewrite(ctx, "npm", h.proxyURL, metadataCacheKey, entry, nil, func(open func() (io.ReadCloser, error), out io.Writer) error {
 			var scan *npm.Scan
 			err := readStored(open, func(in io.Reader) (err error) {
 				scan, err = npm.ScanPackument(in)

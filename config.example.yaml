@@ -1,8 +1,12 @@
 # Proxy server configuration
 # Copy to config.yaml and modify as needed
 
-# Server listen address
+# Server listen address, or a Unix socket written as "unix:/run/proxy/proxy.sock".
+# A Unix socket requires base_url to be set.
 listen: ":8080"
+
+# Permissions of the Unix socket. Default: "0660".
+# listen_mode: "0660"
 
 # Public URL where package endpoints are reachable.
 # Used for rewriting package metadata URLs and shown in install guide snippets

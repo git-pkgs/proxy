@@ -95,8 +95,13 @@ const DefaultChefUpstream = "https://supermarket.chef.io"
 
 // Config holds all configuration for the proxy server.
 type Config struct {
-	// Listen is the address to listen on (e.g., ":8080", "127.0.0.1:8080").
+	// Listen is the address to listen on (e.g., ":8080", "127.0.0.1:8080"),
+	// or a Unix socket written as "unix:/path/to/proxy.sock".
 	Listen string `json:"listen" yaml:"listen"`
+
+	// ListenMode is the octal permissions of the Unix socket named by Listen.
+	// Defaults to "0660".
+	ListenMode string `json:"listen_mode,omitempty" yaml:"listen_mode,omitempty"`
 
 	// BaseURL is the public URL where package endpoints are reachable.
 	// Used for rewriting package metadata URLs and shown to humans on the
@@ -1564,7 +1569,7 @@ type AuthConfig struct {
 func Default() *Config {
 	return &Config{
 		Listen:  ":8080",
-		BaseURL: "http://localhost:8080",
+		BaseURL: DefaultBaseURL,
 		Storage: StorageConfig{
 			Path:           "./cache/artifacts",
 			MaxSize:        "",
@@ -1735,6 +1740,7 @@ func setEnvStringSlice(dst *[]string, key string) {
 // LoadFromEnv applies environment variable overrides to a Config.
 // Environment variables use the PROXY_ prefix:
 //   - PROXY_LISTEN
+//   - PROXY_LISTEN_MODE
 //   - PROXY_BASE_URL
 //   - PROXY_UI_URL
 //   - PROXY_STORAGE_PATH
@@ -1749,6 +1755,7 @@ func setEnvStringSlice(dst *[]string, key string) {
 //   - PROXY_HEALTH_STORAGE_PROBE_INTERVAL
 func (c *Config) LoadFromEnv() {
 	setEnvString(&c.Listen, "PROXY_LISTEN")
+	setEnvString(&c.ListenMode, "PROXY_LISTEN_MODE")
 	setEnvString(&c.BaseURL, "PROXY_BASE_URL")
 	setEnvString(&c.UIBaseURL, "PROXY_UI_URL")
 	c.setEnvBool(&c.TrustForwardedFor, "PROXY_TRUST_FORWARDED_FOR")
@@ -1863,8 +1870,8 @@ func validateAbsoluteURL(fieldName, value string) error {
 
 // Validate checks the configuration for errors.
 func (c *Config) Validate() error {
-	if c.Listen == "" {
-		return fmt.Errorf("listen address is required")
+	if err := c.validateListen(); err != nil {
+		return err
 	}
 	if c.BaseURL == "" {
 		return fmt.Errorf("base_url is required")

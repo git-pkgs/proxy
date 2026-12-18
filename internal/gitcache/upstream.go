@@ -84,7 +84,6 @@ func (c *Cache) listUpstreamRefs(ctx context.Context, repoURL string) (remoteRef
 	return parseV0Advertisement(pkts, kind, line)
 }
 
-// lsRefs runs the protocol v2 ls-refs command.
 func (c *Cache) lsRefs(ctx context.Context, repoURL string) (remoteRefs, error) {
 	body := pktLine("command=ls-refs\n") + pktDelim +
 		pktLine("symrefs\n") +

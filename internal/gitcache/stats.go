@@ -36,7 +36,6 @@ type RepositoryStats struct {
 	Refused bool
 }
 
-// refreshError is the last failed refresh of a repository.
 type refreshError struct {
 	kind string
 	at   time.Time
@@ -104,7 +103,6 @@ type RepositoryState struct {
 	Branches, Tags int
 }
 
-// maxSubjectLength bounds RepositoryState.Subject.
 const maxSubjectLength = 200
 
 // headFields are the commit ID, time and subject readState asks git log for.
@@ -222,7 +220,6 @@ func (c *Cache) readState(ctx context.Context, dir string) (RepositoryState, err
 	return state, nil
 }
 
-// exitedWith reports whether err is from a git process that exited with code.
 func exitedWith(err error, code int) bool {
 	var exit *exec.ExitError
 	return errors.As(err, &exit) && exit.ExitCode() == code
