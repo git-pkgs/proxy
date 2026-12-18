@@ -29,9 +29,17 @@ func (h *APKHandler) WithSnapshots(keep time.Duration) *APKHandler {
 }
 
 // snapshotsEnabled reports whether snapshots are recorded and served. They
-// need the metadata cache, which stores the documents they are copied from.
+// need the metadata cache, which stores the documents they are copied from,
+// and a Store that keeps them.
 func (h *APKHandler) snapshotsEnabled() bool {
-	return h.snapshots > 0 && h.proxy.CacheMetadata && h.proxy.DB != nil && h.proxy.Storage != nil
+	_, kept := h.proxy.DB.(MetadataSnapshots)
+	return h.snapshots > 0 && h.proxy.CacheMetadata && kept && h.proxy.Storage != nil
+}
+
+// snapshotStore returns the Store as what keeps the snapshots. Only call it
+// once snapshotsEnabled has said it is.
+func (h *APKHandler) snapshotStore() MetadataSnapshots {
+	return h.proxy.DB.(MetadataSnapshots)
 }
 
 // resolveRepository maps the first path segment to a configured repository.
@@ -69,7 +77,7 @@ func (h *APKHandler) serveSnapshot(w http.ResponseWriter, r *http.Request, repos
 		http.NotFound(w, r)
 		return
 	}
-	snap, err := h.proxy.DB.MetadataSnapshotAt(apkEcosystem, h.metadataCacheKey(repository, upstreamURL, path), end)
+	snap, err := h.snapshotStore().MetadataSnapshotAt(apkEcosystem, h.metadataCacheKey(repository, upstreamURL, path), end)
 	if err != nil {
 		h.proxy.Logger.Error("apk snapshot lookup failed", "repository", repository, "path", path, "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
@@ -159,7 +167,7 @@ func (h *APKHandler) recordStoredSnapshot(ctx context.Context, cacheKey string, 
 // differs from the version current then. It is only a shortcut that saves
 // copying the document: AddMetadataSnapshot makes the same check.
 func (h *APKHandler) snapshotNeeded(cacheKey, digest string, observed time.Time) bool {
-	current, err := h.proxy.DB.MetadataSnapshotAt(apkEcosystem, cacheKey, observed.Add(time.Millisecond))
+	current, err := h.snapshotStore().MetadataSnapshotAt(apkEcosystem, cacheKey, observed.Add(time.Millisecond))
 	return err == nil && (current == nil || current.ContentDigest != digest)
 }
 
@@ -190,7 +198,7 @@ func (h *APKHandler) storeSnapshot(ctx context.Context, cacheKey string, entry *
 // the blob when the row isn't added, as when another request recorded the
 // same version first.
 func (h *APKHandler) addSnapshot(ctx context.Context, snap *database.MetadataSnapshot) {
-	added, err := h.proxy.DB.AddMetadataSnapshot(snap)
+	added, err := h.snapshotStore().AddMetadataSnapshot(snap)
 	if err != nil {
 		h.proxy.Logger.Warn("failed to record apk snapshot", "key", snap.Name, "error", err)
 	}

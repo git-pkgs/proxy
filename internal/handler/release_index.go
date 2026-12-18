@@ -74,7 +74,7 @@ func (p *Proxy) proxyListedIndex(w http.ResponseWriter, r *http.Request, upstrea
 	if sum := sha256.Sum256(res.body); !res.stale && hex.EncodeToString(sum[:]) != want {
 		p.Logger.Info("index does not match the cached release file, expiring it",
 			"ecosystem", ecosystem, "url", upstreamURL)
-		if _, err := p.DB.ExpireMetadataCache(ecosystem, []string{release.cacheKey}, time.Now()); err != nil {
+		if err := p.DB.ExpireMetadataEntry(ecosystem, release.cacheKey); err != nil {
 			p.Logger.Warn("failed to expire cached release file", "ecosystem", ecosystem, "error", err)
 		}
 	}

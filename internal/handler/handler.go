@@ -573,6 +573,14 @@ func (p *Proxy) readStored(ctx context.Context, pkgPURL, versionPURL, filename s
 	return result, nil, nil
 }
 
+// recordArtifactHit counts a client download of a cached artifact, when the
+// Store counts hits.
+func (p *Proxy) recordArtifactHit(versionPURL, filename string) {
+	if hits, ok := p.DB.(HitRecorder); ok {
+		_ = hits.RecordArtifactHit(versionPURL, filename)
+	}
+}
+
 // recordCacheHit counts a cache hit. A mirror run's read leaves the
 // artifact's hits and last access alone, so it doesn't look like a client
 // download, and keeps it from retention instead.
@@ -580,7 +588,7 @@ func (p *Proxy) recordCacheHit(ctx context.Context, ecosystem, versionPURL, file
 	if mirrorFetch(ctx) {
 		_ = p.DB.KeepMirroredArtifact(versionPURL, filename)
 	} else {
-		_ = p.DB.RecordArtifactHit(versionPURL, filename)
+		p.recordArtifactHit(versionPURL, filename)
 	}
 	metrics.RecordArtifactCacheHit(ecosystem)
 }
@@ -961,7 +969,7 @@ func (p *Proxy) awaitOrRunFetch(ctx context.Context, key string, f *inflightFetc
 	// A client served by a fetch it joined downloaded the artifact, even
 	// when a mirror run started the fetch.
 	if !mirrorFetch(ctx) {
-		_ = p.DB.RecordArtifactHit(f.val.artifact.PURL, f.val.artifact.Filename)
+		p.recordArtifactHit(f.val.artifact.PURL, f.val.artifact.Filename)
 	}
 	return acquired{fetched: f.val}, nil
 }
@@ -2085,7 +2093,11 @@ func metadataEntrySize(entry *database.MetadataCacheEntry) int64 {
 // recordMetadataRead marks a cached metadata document as used, so size
 // eviction drops the documents nobody asks for first.
 func (p *Proxy) recordMetadataRead(entry *database.MetadataCacheEntry) {
-	if err := p.DB.RecordMetadataHit(entry.Ecosystem, entry.Name); err != nil {
+	hits, ok := p.DB.(HitRecorder)
+	if !ok {
+		return
+	}
+	if err := hits.RecordMetadataHit(entry.Ecosystem, entry.Name); err != nil {
 		p.Logger.Warn("failed to record metadata cache hit", "ecosystem", entry.Ecosystem, "key", entry.Name, "error", err)
 	}
 }

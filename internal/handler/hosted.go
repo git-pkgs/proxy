@@ -39,7 +39,20 @@ var (
 	// fetching the upstream copy, which would replace the pushed one.
 	ErrHostedArtifactUnavailable = errors.New("pushed artifact is stored but can't be read")
 	ErrHostedArtifactMissing     = errors.New("pushed artifact is no longer stored")
+
+	// errHostedNoStore refuses pushes to a proxy whose Store doesn't keep
+	// pushed artifacts.
+	errHostedNoStore = errors.New("this proxy's store doesn't keep pushed packages")
 )
+
+// pushedArtifacts returns the Store's records of pushed packages.
+func (p *Proxy) pushedArtifacts() (PushedArtifacts, error) {
+	pushed, ok := p.DB.(PushedArtifacts)
+	if !ok {
+		return nil, errHostedNoStore
+	}
+	return pushed, nil
+}
 
 // HostedTarget is where a pushed archive is stored: the package name and
 // version it is cached under and the filename clients request it by. Download
@@ -265,20 +278,26 @@ func (p *Proxy) CheckPush(ecosystem string, target HostedTarget) error {
 	if err := p.denialAs(versionPURL, canonicalVersionPURL(ecosystem, target.Name, target.Version)); err != nil {
 		return err
 	}
-	var existing []database.Artifact
+	pushed, err := p.pushedArtifacts()
+	if err != nil {
+		return err
+	}
 	if hostedEcosystems[ecosystem].multiFile() {
 		found, err := p.DB.FindArtifact(pkgPURL, versionPURL, target.Filename)
 		if err != nil {
 			return fmt.Errorf("checking existing artifact: %w", err)
 		}
-		if found.Record != nil {
-			existing = append(existing, *found.Record)
+		if found.Record != nil && found.Record.Source == database.SourceLocal {
+			return ErrHostedExists
 		}
-	} else if existing, err = p.DB.GetArtifactsByVersionPURL(versionPURL); err != nil {
+		return nil
+	}
+	existing, err := pushed.GetLocalArtifacts(pkgPURL)
+	if err != nil {
 		return fmt.Errorf("checking existing artifacts: %w", err)
 	}
 	for _, a := range existing {
-		if a.Source == database.SourceLocal {
+		if a.VersionPURL == versionPURL {
 			return ErrHostedExists
 		}
 	}
@@ -330,8 +349,12 @@ func (p *Proxy) discardStored(ctx context.Context, storagePath string) {
 // Multi-file versions can't have one integrity, so an existing version record
 // is left alone and each file is checked against its own sha256.
 func (p *Proxy) recordLocalArtifact(ecosystem string, target HostedTarget, pkgPURL, versionPURL string, push storedPush) error {
+	pushed, err := p.pushedArtifacts()
+	if err != nil {
+		return err
+	}
 	oneFilePerVersion := !hostedEcosystems[ecosystem].multiFile()
-	err := p.DB.RecordLocalArtifact(
+	err = pushed.RecordLocalArtifact(
 		&database.Package{PURL: pkgPURL, Ecosystem: ecosystem, Name: target.Name},
 		&database.Version{
 			PURL:        versionPURL,
@@ -364,7 +387,11 @@ func (p *Proxy) LocalArtifacts(ecosystem, name string) ([]HostedArtifact, error)
 	if pkgPURL == "" {
 		return nil, fmt.Errorf("%w: %s %q", errUnsupportedPackageIdentity, ecosystem, name)
 	}
-	rows, err := p.DB.GetLocalArtifacts(pkgPURL)
+	pushed, err := p.pushedArtifacts()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := pushed.GetLocalArtifacts(pkgPURL)
 	if err != nil {
 		return nil, fmt.Errorf("listing local artifacts: %w", err)
 	}
@@ -405,7 +432,8 @@ type localVersion struct {
 }
 
 // localVersions returns the versions pushed for a package, or nil when hosted
-// packages are disabled, so metadata requests cost no extra lookup then.
+// packages are disabled or the Store keeps no pushes, so metadata requests
+// cost no extra lookup then.
 // Denied versions are left out, so metadata never lists a version whose
 // download is refused.
 func (p *Proxy) localVersions(ecosystem, name string) ([]localVersion, error) {
@@ -416,7 +444,11 @@ func (p *Proxy) localVersions(ecosystem, name string) ([]localVersion, error) {
 	if pkgPURL == "" {
 		return nil, nil
 	}
-	rows, err := p.DB.GetLocalArtifacts(pkgPURL)
+	pushed, ok := p.DB.(PushedArtifacts)
+	if !ok {
+		return nil, nil
+	}
+	rows, err := pushed.GetLocalArtifacts(pkgPURL)
 	if err != nil {
 		return nil, fmt.Errorf("listing local versions: %w", err)
 	}
@@ -454,7 +486,11 @@ func (p *Proxy) deleteLocal(ecosystem, name, version, filename string, notFound 
 	if err != nil {
 		return err
 	}
-	deleted, err := p.DB.DeleteLocalArtifacts(versionPURL, filename)
+	pushed, err := p.pushedArtifacts()
+	if err != nil {
+		return err
+	}
+	deleted, err := pushed.DeleteLocalArtifacts(versionPURL, filename)
 	if err != nil {
 		return fmt.Errorf("deleting local artifacts: %w", err)
 	}

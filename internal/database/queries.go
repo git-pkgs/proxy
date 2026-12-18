@@ -1483,6 +1483,13 @@ func (db *DB) ExpireMetadataCache(ecosystem string, names []string, cutoff time.
 	return expired, nil
 }
 
+// ExpireMetadataEntry is ExpireMetadataCache for the one row of ecosystem
+// and name, whenever it was fetched.
+func (db *DB) ExpireMetadataEntry(ecosystem, name string) error {
+	_, err := db.ExpireMetadataCache(ecosystem, []string{name}, time.Now())
+	return err
+}
+
 // ExpireAllMetadataCache is ExpireMetadataCache for every row of ecosystem,
 // except those of packages routed to another registry (named "routes/..."),
 // for an upstream that can't say which of its documents changed.

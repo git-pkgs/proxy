@@ -163,14 +163,15 @@ func (h *JuliaHandler) handlePackage(w http.ResponseWriter, r *http.Request) {
 // cache, under whatever name it was cached as, or nil. Without the name map,
 // which needs the registry from upstream, a request can't be matched to the
 // name its package was cached under, but the tarball is identified by its
-// tree hash alone. The registry and artifact tarballs cached under the same
-// file name are skipped.
+// tree hash alone, provided the Store is an ArtifactIndex. The registry and
+// artifact tarballs cached under the same file name are skipped.
 func (h *JuliaHandler) cachedPackage(ctx context.Context, hash string) *CacheResult {
-	if h.proxy.DB == nil {
+	index, ok := h.proxy.DB.(ArtifactIndex)
+	if !ok {
 		return nil
 	}
 	filename := juliaTarball(hash)
-	names, err := h.proxy.DB.CachedArtifactNames("julia", filename)
+	names, err := index.CachedArtifactNames("julia", filename)
 	if err != nil {
 		h.proxy.Logger.Warn("looking up cached julia package", "hash", hash, "error", err)
 		return nil
