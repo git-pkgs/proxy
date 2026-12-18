@@ -1,6 +1,9 @@
 package handler
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +19,10 @@ import (
 
 const (
 	gemUpstream = "https://rubygems.org"
+
+	// filteredOverridesKey stores the cooldown override snapshot in the shared
+	// metadata cache, so every replica rewrites /versions the same way.
+	filteredOverridesKey = "gem/filtered-overrides"
 )
 
 // Gems are stored under pkg:gem/{name} with the name from the gem filename,
@@ -242,28 +249,106 @@ func (h *GemHandler) clearFilteredIndex(name string) {
 	delete(h.filtered, name)
 }
 
-func (h *GemHandler) activeFilteredIndexes() map[string]gem.FilteredIndex {
+// filteredOverridesEntry is the stored form of one override: the filtered
+// index and when it stops applying.
+type filteredOverridesEntry struct {
+	Index   gem.FilteredIndex `json:"index"`
+	Expires time.Time        `json:"expires"`
+}
+
+// loadFilteredOverrides reads the override snapshot shared by every replica,
+// so a restarted process and a second replica rewrite /versions identically.
+func (h *GemHandler) loadFilteredOverrides(ctx context.Context) map[string]filteredOverridesEntry {
+	if h.proxy.DB == nil {
+		return nil
+	}
+	entry, ok := h.proxy.storedMetadataEntryState(ctx, "gem", filteredOverridesKey, "", "")
+	if !ok {
+		return nil
+	}
+	reader, err := h.proxy.openStoredMetadata(ctx, entry)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = reader.Close() }()
+	body, err := io.ReadAll(reader)
+	if err != nil {
+		return nil
+	}
+	var stored map[string]filteredOverridesEntry
+	if err := json.Unmarshal(body, &stored); err != nil {
+		return nil
+	}
+	return stored
+}
+
+// saveFilteredOverrides persists the snapshot for the other replicas and for
+// this process after a restart.
+func (h *GemHandler) saveFilteredOverrides(ctx context.Context, entries map[string]filteredOverridesEntry) {
+	if h.proxy.DB == nil {
+		return
+	}
+	body, err := json.Marshal(entries)
+	if err != nil {
+		return
+	}
+	meta := &upstreamMetadata{contentType: contentTypeJSON, url: "internal://gem/filtered-overrides"}
+	if _, err := h.proxy.storeMetadataBlob(ctx, "gem", filteredOverridesKey, metadataStoragePath("gem", filteredOverridesKey), bytes.NewReader(body), meta); err != nil {
+		h.proxy.Logger.Debug("gem: storing the filtered override snapshot failed", "error", err)
+	}
+}
+
+func (h *GemHandler) activeFilteredIndexes(ctx context.Context) map[string]gem.FilteredIndex {
 	if !h.proxy.cooldownEnabled() {
 		return nil
 	}
 	now := h.proxy.clock()
 	h.filteredMu.Lock()
 	defer h.filteredMu.Unlock()
+	shared := h.loadFilteredOverrides(ctx)
+	if h.filtered == nil && len(shared) > 0 {
+		h.filtered = make(map[string]filteredGemEntry, len(shared))
+	}
+	for name, entry := range shared {
+		if _, ok := h.filtered[name]; !ok && now.Before(entry.Expires) {
+			h.filtered[name] = filteredGemEntry{index: entry.Index, expires: entry.Expires}
+		}
+	}
 	if len(h.filtered) == 0 {
 		return nil
 	}
 	out := make(map[string]gem.FilteredIndex, len(h.filtered))
+	snapshot := make(map[string]filteredOverridesEntry, len(h.filtered))
 	for name, entry := range h.filtered {
 		if !h.proxy.cooldownApplies("gem", name) || !now.Before(entry.expires) {
 			delete(h.filtered, name)
 			continue
 		}
 		out[name] = entry.index
+		snapshot[name] = filteredOverridesEntry{Index: entry.index, Expires: entry.expires}
 	}
 	if len(out) == 0 {
 		return nil
 	}
+	if overridesChanged(shared, snapshot) {
+		h.saveFilteredOverrides(ctx, snapshot)
+	}
 	return out
+}
+
+// overridesChanged reports whether snapshot differs from what was loaded, so
+// a request that changes nothing does not rewrite the cache.
+func overridesChanged(shared, snapshot map[string]filteredOverridesEntry) bool {
+	if len(shared) != len(snapshot) {
+		return true
+	}
+	for name, entry := range snapshot {
+		previous, ok := shared[name]
+		if !ok || previous.Expires != entry.Expires || previous.Index.MD5 != entry.Index.MD5 || previous.Index.SourceMD5 != entry.Index.SourceMD5 {
+			return true
+		}
+	}
+	return false
 }
 
 func versionsOverrideParts(overrides map[string]gem.FilteredIndex) []string {
@@ -298,7 +383,7 @@ func (h *GemHandler) rewriteVersionsBody(body []byte, overrides map[string]gem.F
 
 // handleVersions rewrites /versions when a gem has a filtered index and proxies it as is otherwise.
 func (h *GemHandler) handleVersions(w http.ResponseWriter, r *http.Request) {
-	overrides := h.activeFilteredIndexes()
+	overrides := h.activeFilteredIndexes(r.Context())
 	if !h.proxy.CacheMetadata || len(overrides) == 0 {
 		h.proxyCached(w, r)
 		return
