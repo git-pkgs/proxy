@@ -96,8 +96,13 @@ const DefaultChefUpstream = "https://supermarket.chef.io"
 
 // Config holds all configuration for the proxy server.
 type Config struct {
-	// Listen is the address to listen on (e.g., ":8080", "127.0.0.1:8080").
+	// Listen is the address to listen on (e.g., ":8080", "127.0.0.1:8080"),
+	// or a Unix socket written as "unix:/path/to/proxy.sock".
 	Listen string `json:"listen" yaml:"listen"`
+
+	// ListenMode is the octal permissions of the Unix socket named by Listen.
+	// Defaults to "0660".
+	ListenMode string `json:"listen_mode,omitempty" yaml:"listen_mode,omitempty"`
 
 	// BaseURL is the public URL where package endpoints are reachable.
 	// Used for rewriting package metadata URLs and shown to humans on the
@@ -249,6 +254,9 @@ type Config struct {
 	// Gradle configures Gradle HttpBuildCache behavior.
 	Gradle GradleConfig `json:"gradle" yaml:"gradle"`
 
+	// Hex configures Hex-specific features.
+	Hex HexConfig `json:"hex" yaml:"hex"`
+
 	// Health configures the /health endpoint behavior.
 	Health HealthConfig `json:"health" yaml:"health"`
 
@@ -256,7 +264,8 @@ type Config struct {
 	Git GitConfig `json:"git" yaml:"git"`
 
 	// envWarnings collects environment values LoadFromEnv ignored.
-	envWarnings []string
+	envWarnings    []string
+	storagePathSet bool
 }
 
 // CooldownConfig configures version cooldown periods.
@@ -278,6 +287,20 @@ type CooldownConfig struct {
 	// PackagePatterns overrides the cooldown for packages whose PURLs match a glob.
 	// Exact package overrides take precedence over matching patterns.
 	PackagePatterns map[string]string `json:"package_patterns" yaml:"package_patterns"`
+
+	// Exempt lists exact versions, as versioned PURLs, that cooldown lets
+	// through whatever their age, such as a release that fixes a
+	// vulnerability. It is set at the top level only and applies to every
+	// profile too.
+	Exempt []DenylistEntry `json:"exempt,omitempty" yaml:"exempt,omitempty"`
+}
+
+// ExemptEntries returns cooldown.exempt in the denylist package's form.
+func (c *CooldownConfig) ExemptEntries() []denylist.Entry {
+	if c == nil {
+		return nil
+	}
+	return DenylistConfig{Packages: c.Exempt}.Entries()
 }
 
 // NormalizedPackages returns a copy of the package overrides with valid PURL
@@ -1246,7 +1269,7 @@ func (u *UpstreamConfig) validateGenericPaths() error {
 	for name, upstreamURL := range u.Generic {
 		if len(u.GenericPaths[name]) == 0 && u.HasAuthWithin(upstreamURL) {
 			return fmt.Errorf("upstream.generic.%s needs upstream.generic_paths.%s: upstream.auth has credentials for %s, "+
-				"and everyone who can reach the proxy could send any request with them", name, name, upstreamURL)
+				"and everyone who can reach the proxy could send any request with them", name, name, authScopeName(upstreamURL))
 		}
 	}
 	return nil
@@ -1663,7 +1686,7 @@ type AuthConfig struct {
 func Default() *Config {
 	return &Config{
 		Listen:  ":8080",
-		BaseURL: "http://localhost:8080",
+		BaseURL: DefaultBaseURL,
 		Storage: StorageConfig{
 			Path:           "./cache/artifacts",
 			MaxSize:        "",
@@ -1730,28 +1753,30 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("reading config file: %w", err)
 	}
 
+	cfg, _, err := decodeConfig(path, data)
+	return cfg, err
+}
+
+func decodeConfig(path string, data []byte) (*Config, string, error) {
 	cfg := Default()
-
 	ext := strings.ToLower(filepath.Ext(path))
-	switch ext {
-	case ".yaml", ".yml":
-		if err := yaml.Unmarshal(data, cfg); err != nil {
-			return nil, fmt.Errorf("parsing YAML config: %w", err)
+	if ext != ".json" {
+		err := yaml.Unmarshal(data, cfg)
+		if err == nil {
+			return cfg, "yaml", nil
 		}
-	case ".json":
-		if err := json.Unmarshal(data, cfg); err != nil {
-			return nil, fmt.Errorf("parsing JSON config: %w", err)
+		if ext == ".yaml" || ext == ".yml" {
+			return nil, "", fmt.Errorf("parsing YAML config: %w", safeYAMLError(err))
 		}
-	default:
-		// Try YAML first, then JSON
-		if err := yaml.Unmarshal(data, cfg); err != nil {
-			if err := json.Unmarshal(data, cfg); err != nil {
-				return nil, fmt.Errorf("parsing config (tried YAML and JSON): %w", err)
-			}
-		}
+		cfg = Default()
 	}
-
-	return cfg, nil
+	if err := json.Unmarshal(data, cfg); err != nil {
+		if ext != ".json" {
+			return nil, "", fmt.Errorf("parsing config (tried YAML and JSON): %w", err)
+		}
+		return nil, "", fmt.Errorf("parsing JSON config: %w", err)
+	}
+	return cfg, "json", nil
 }
 
 // setEnvString sets *dst from the named environment variable, leaving it
@@ -1832,6 +1857,7 @@ func setEnvStringSlice(dst *[]string, key string) {
 // LoadFromEnv applies environment variable overrides to a Config.
 // Environment variables use the PROXY_ prefix:
 //   - PROXY_LISTEN
+//   - PROXY_LISTEN_MODE
 //   - PROXY_BASE_URL
 //   - PROXY_UI_URL
 //   - PROXY_STORAGE_PATH
@@ -1846,6 +1872,7 @@ func setEnvStringSlice(dst *[]string, key string) {
 //   - PROXY_HEALTH_STORAGE_PROBE_INTERVAL
 func (c *Config) LoadFromEnv() {
 	setEnvString(&c.Listen, "PROXY_LISTEN")
+	setEnvString(&c.ListenMode, "PROXY_LISTEN_MODE")
 	setEnvString(&c.BaseURL, "PROXY_BASE_URL")
 	setEnvString(&c.UIBaseURL, "PROXY_UI_URL")
 	c.setEnvBool(&c.TrustForwardedFor, "PROXY_TRUST_FORWARDED_FOR")
@@ -1953,15 +1980,15 @@ func (c *Config) LoadFromEnv() {
 func validateAbsoluteURL(fieldName, value string) error {
 	u, err := url.Parse(value)
 	if err != nil || u.Scheme == "" || u.Host == "" {
-		return fmt.Errorf("invalid %s %q: must be an absolute URL", fieldName, value)
+		return fmt.Errorf("invalid %s: must be an absolute URL", fieldName)
 	}
 	return nil
 }
 
 // Validate checks the configuration for errors.
 func (c *Config) Validate() error {
-	if c.Listen == "" {
-		return fmt.Errorf("listen address is required")
+	if err := c.validateListen(); err != nil {
+		return err
 	}
 	if c.BaseURL == "" {
 		return fmt.Errorf("base_url is required")
@@ -2087,6 +2114,9 @@ func (c *Config) validateComponents() error {
 	if _, err := denylist.New(c.Denylist.Entries()); err != nil {
 		return err
 	}
+	if _, err := denylist.NewExemptions(c.Cooldown.ExemptEntries()); err != nil {
+		return fmt.Errorf("cooldown.exempt: %w", err)
+	}
 
 	if err := c.validateUpstream(); err != nil {
 		return err
@@ -2130,6 +2160,9 @@ func (c *Config) validateComponents() error {
 		}
 	}
 
+	if err := c.Hex.Signing.Validate(); err != nil {
+		return err
+	}
 	return c.Gradle.BuildCache.Validate()
 }
 
@@ -2164,8 +2197,8 @@ func (g *GradleBuildCacheConfig) Validate() error {
 	}
 
 	if g.MaxAge != "" && g.MaxAge != "0" {
-		if _, err := parseDayDuration(g.MaxAge); err != nil {
-			return fmt.Errorf("invalid gradle.build_cache.max_age %q: %w", g.MaxAge, err)
+		if _, err := parseRetentionDuration("gradle.build_cache.max_age", g.MaxAge); err != nil {
+			return err
 		}
 	}
 

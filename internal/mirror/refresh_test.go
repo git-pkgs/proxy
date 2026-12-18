@@ -46,6 +46,10 @@ func (f *servingFetcher) Head(context.Context, string) (int64, string, error) {
 	return int64(len(f.body)), "application/octet-stream", nil
 }
 
+func (f *servingFetcher) HeadWithHeaders(ctx context.Context, url string, _ http.Header) (int64, string, error) {
+	return f.Head(ctx, url)
+}
+
 func (f *servingFetcher) fetched() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()

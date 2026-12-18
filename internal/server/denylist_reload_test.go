@@ -38,7 +38,7 @@ func TestReloadDenylist(t *testing.T) {
 		for _, value := range packages {
 			next.Denylist.Packages = append(next.Denylist.Packages, config.DenylistEntry{PURL: value})
 		}
-		return s.ReloadDenylist(next)
+		return s.Reload(next)
 	}
 	if err := reload("pkg:npm/left-pad@1.3.1"); !errors.Is(err, errNotServing) {
 		t.Fatalf("reload before serving: %v, want %v", err, errNotServing)
@@ -87,5 +87,51 @@ func TestReloadDenylist(t *testing.T) {
 	denies(map[string]bool{"pkg:npm/left-pad@1.3.1": false})
 	if !proxy.Denylist.Empty() {
 		t.Error("an empty list must clear the denylist")
+	}
+}
+
+// TestReloadCooldownExempt checks that a reload replaces cooldown.exempt
+// of the running proxy and of views made of it, and that an invalid list
+// keeps both current lists.
+func TestReloadCooldownExempt(t *testing.T) {
+	cfg := config.Default()
+	cfg.BaseURL = "http://proxy.test"
+	cfg.Cooldown.Exempt = []config.DenylistEntry{{PURL: "pkg:npm/left-pad@1.3.0"}}
+	db, store := setupEvictionTest(t)
+	proxy := handler.NewProxy(db, store, nil, fetch.NewResolver(), discardLogger())
+	s := &Server{cfg: cfg}
+	if err := ConfigureDenylist(cfg, proxy); err != nil {
+		t.Fatal(err)
+	}
+	s.proxy.Store(proxy)
+	view := proxy.WithCooldown(&cooldown.Config{}, 0, func(string) time.Duration { return 0 })
+	exempts := func(want map[string]bool) {
+		t.Helper()
+		for purl, exempt := range want {
+			for name, p := range map[string]*handler.Proxy{"proxy": proxy, "view": view} {
+				if got := p.CooldownExempt.Denied(purl); got != exempt {
+					t.Errorf("%s: exempt(%s) = %t, want %t", name, purl, got, exempt)
+				}
+			}
+		}
+	}
+	exempts(map[string]bool{"pkg:npm/left-pad@1.3.0": true})
+
+	next := config.Default()
+	next.Denylist.Packages = []config.DenylistEntry{{PURL: "pkg:npm/other@1.0.0"}}
+	next.Cooldown.Exempt = []config.DenylistEntry{{PURL: "pkg:npm/left-pad@1.3.1"}}
+	if err := s.Reload(next); err != nil {
+		t.Fatal(err)
+	}
+	exempts(map[string]bool{"pkg:npm/left-pad@1.3.0": false, "pkg:npm/left-pad@1.3.1": true})
+
+	next = config.Default()
+	next.Cooldown.Exempt = []config.DenylistEntry{{PURL: "pkg:npm/left-pad"}}
+	if err := s.Reload(next); err == nil {
+		t.Error("reload accepted an unversioned exemption")
+	}
+	exempts(map[string]bool{"pkg:npm/left-pad@1.3.1": true})
+	if !proxy.Denylist.Denied("pkg:npm/other@1.0.0") {
+		t.Error("a rejected exemption list replaced the denylist")
 	}
 }

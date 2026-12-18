@@ -234,8 +234,12 @@ type Proxy struct {
 	// universe filter looks for recent releases.
 	LongestCooldown func(ecosystem string) time.Duration
 	Denylist        *denylist.Policy
-	CacheMetadata   bool
-	MetadataTTL     time.Duration
+	// CooldownExempt names the versions cooldown lets through whatever
+	// their age (cooldown.exempt). Like Denylist it can be replaced while
+	// serving, so views share the same *Policy.
+	CooldownExempt *denylist.Policy
+	CacheMetadata  bool
+	MetadataTTL    time.Duration
 	// MetadataRefreshWait is how long a request for a document past its TTL
 	// waits for upstream before it is answered with the cached copy, and
 	// MetadataStaleMaxAge how long after its last fetch a copy may be served
@@ -252,13 +256,19 @@ type Proxy struct {
 	// NPMFullMetadata requests full npm packuments from upstream even when
 	// cooldown is disabled, so served metadata carries publish times.
 	NPMFullMetadata bool
-	DirectServe     bool
-	DirectServeTTL  time.Duration
-	HTTPClient      *http.Client
+	// ProbeArtifactHeaders enables upstream HEAD when the fetcher has no body size limit.
+	ProbeArtifactHeaders bool
+	DirectServe          bool
+	DirectServeTTL       time.Duration
+	HTTPClient           *http.Client
 
 	// RateLimits is the gate under the upstream clients. Artifact fetches
 	// check it before calling Fetcher, so held hosts never reach its breaker.
 	RateLimits UpstreamHolds
+
+	// HexSigning makes the Hex handler sign the registry with keys of its
+	// own; nil relays upstream's signed files.
+	HexSigning *HexSigning
 
 	// HostedNPMScopes and HostedComposerVendors name namespaces served from
 	// pushed packages alone, without asking the upstream.
@@ -295,13 +305,15 @@ type Proxy struct {
 
 	// inFlightMeta does the same for metadata misses. Keyed by
 	// metadataCoalesceKey.
-	metaMu       sync.Mutex
-	inFlightMeta map[string]*inflightMetadata
+	metaMu          sync.Mutex
+	inFlightMeta    map[string]*inflightMetadata
+	simpleRootFills sync.Map
 
 	// metaDetachSlots caps the metadata fetches that keep running after
 	// their caller went away (see coalesceMetadata). Guarded by metaMu
 	// while it is created.
-	metaDetachSlots chan struct{}
+	metaDetachSlots        chan struct{}
+	retainMetadataDeadline bool
 
 	// refreshing holds the metadata refreshes running in the background
 	// (see refreshInBackground), guarded by metaMu, and refreshes counts
@@ -320,6 +332,10 @@ type Proxy struct {
 	// publishIndexes keeps publish times read out of large metadata
 	// documents for the download cooldown check; see publishIndex.
 	publishIndexes publishIndexCache
+
+	// timedPublish reuses parsed publish times maps across warm RubyGems and
+	// Hex metadata requests when upstream and document bytes match.
+	timedPublish timedPublishCache
 
 	// now is the clock rewritten metadata is dated by, and started the time
 	// the process started; see metadataDate.
@@ -433,10 +449,11 @@ func (p *Proxy) HasCachedArtifact(ctx context.Context, ecosystem, name, version,
 	if p.StreamArtifacts {
 		return false, nil
 	}
-	artifact, err := p.DB.GetCachedArtifact(pkgPURL, versionPURL, filename)
+	found, err := p.DB.FindArtifact(pkgPURL, versionPURL, filename)
 	if err != nil {
 		return false, fmt.Errorf("checking artifact cache: %w", err)
 	}
+	artifact := found.Cached
 	if artifact == nil {
 		return false, nil
 	}
@@ -467,14 +484,14 @@ func (p *Proxy) ClearCachedArtifact(ecosystem, name, version, filename string) e
 	if err != nil {
 		return err
 	}
-	cached, err := p.DB.GetCachedArtifact(pkgPURL, versionPURL, filename)
+	found, err := p.DB.FindArtifact(pkgPURL, versionPURL, filename)
 	if err != nil {
 		return fmt.Errorf("looking up cached artifact: %w", err)
 	}
-	if cached == nil {
+	if found.Cached == nil {
 		return nil
 	}
-	return p.DB.DiscardArtifact(versionPURL, filename, cached.StoragePath)
+	return p.DB.DiscardArtifact(versionPURL, filename, found.Cached.StoragePath)
 }
 
 // checkCache looks up an artifact in the cache. Returns nil if not cached.
@@ -484,21 +501,26 @@ func (p *Proxy) ClearCachedArtifact(ecosystem, name, version, filename string) e
 // A miss on a pushed artifact is an error rather than a miss: the caller would
 // otherwise fetch the upstream copy and replace the pushed one with it.
 func (p *Proxy) checkCache(ctx context.Context, pkgPURL, versionPURL, filename string) (*CacheResult, error) {
-	result, err := p.lookupCache(ctx, pkgPURL, versionPURL, filename)
+	result, found, err := p.lookupCache(ctx, pkgPURL, versionPURL, filename)
 	if err != nil || result != nil || p.StreamArtifacts {
 		return result, err
 	}
-	return nil, p.localArtifactMiss(versionPURL, filename)
+	return nil, p.localArtifactMiss(found, pkgPURL, versionPURL, filename)
 }
 
 // localArtifactMiss returns ErrHostedArtifactUnavailable when the artifact
 // was pushed and is stored but couldn't be served, ErrHostedArtifactMissing
-// when it was pushed and its stored object is gone, and nil otherwise.
-func (p *Proxy) localArtifactMiss(versionPURL, filename string) error {
-	record, err := p.DB.GetArtifact(versionPURL, filename)
-	if err != nil {
-		return fmt.Errorf("checking artifact source: %w", err)
+// when it was pushed and its stored object is gone, and nil otherwise. It
+// goes by what a lookup found, and looks the artifact up again when found
+// is nil.
+func (p *Proxy) localArtifactMiss(found *database.FoundArtifact, pkgPURL, versionPURL, filename string) error {
+	if found == nil {
+		var err error
+		if found, err = p.DB.FindArtifact(pkgPURL, versionPURL, filename); err != nil {
+			return fmt.Errorf("checking artifact source: %w", err)
+		}
 	}
+	record := found.Record
 	if record == nil || record.Source != database.SourceLocal {
 		return nil
 	}
@@ -508,37 +530,41 @@ func (p *Proxy) localArtifactMiss(versionPURL, filename string) error {
 	return fmt.Errorf("%w: %s %s", ErrHostedArtifactMissing, versionPURL, filename)
 }
 
-// lookupCache looks up an artifact in the cache. Returns nil if not cached.
-func (p *Proxy) lookupCache(ctx context.Context, pkgPURL, versionPURL, filename string) (*CacheResult, error) {
+// lookupCache looks up an artifact in the cache. Returns nil if not cached,
+// and then what the lookup found, as readStored does.
+func (p *Proxy) lookupCache(ctx context.Context, pkgPURL, versionPURL, filename string) (*CacheResult, *database.FoundArtifact, error) {
 	if err := p.denial(versionPURL); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if p.StreamArtifacts {
-		return nil, nil
+		return nil, nil, nil
 	}
-	if cached, err := p.readStored(ctx, pkgPURL, versionPURL, filename); err != nil || cached != nil {
-		return cached, err
+	cached, found, err := p.readStored(ctx, pkgPURL, versionPURL, filename)
+	if err != nil || cached != nil {
+		return cached, nil, err
 	}
 	if moved, err := p.rekeyLegacyGoArtifact(pkgPURL, versionPURL, filename); err != nil || !moved {
-		return nil, err
+		return nil, found, err
 	}
 	return p.readStored(ctx, pkgPURL, versionPURL, filename)
 }
 
 // readStored opens the stored object of an artifact, whether or not
 // StreamArtifacts is set, and counts the hit. Returns nil if no usable object
-// is stored.
-func (p *Proxy) readStored(ctx context.Context, pkgPURL, versionPURL, filename string) (*CacheResult, error) {
-	a, err := p.findStored(pkgPURL, versionPURL, filename)
+// is stored, and then what the lookup found when the record had no object.
+// When it had one that couldn't be served, what was found is nil, as
+// serving it may have discarded the record.
+func (p *Proxy) readStored(ctx context.Context, pkgPURL, versionPURL, filename string) (*CacheResult, *database.FoundArtifact, error) {
+	a, found, err := p.findStored(pkgPURL, versionPURL, filename)
 	if err != nil || a == nil {
-		return nil, err
+		return nil, found, err
 	}
 	result, err := p.Open(ctx, a)
 	if err != nil || result == nil {
-		return nil, err
+		return nil, nil, err
 	}
 	p.recordCacheHit(ctx, a.ecosystem, versionPURL, filename)
-	return result, nil
+	return result, nil, nil
 }
 
 // recordCacheHit counts a cache hit. A mirror run's read leaves the
@@ -726,7 +752,7 @@ func (p *Proxy) storeArtifact(ctx context.Context, ecosystem, name, version, fil
 		}
 		// Continue anyway - we have the file. Queue it for deletion in case
 		// no record points at it; the queue skips it while one does.
-		if qErr := p.DB.QueuePendingDelete(storagePath); qErr != nil && !p.recordedAt(versionPURL, filename, storagePath) {
+		if qErr := p.DB.QueuePendingDelete(storagePath); qErr != nil && !p.recordedAt(pkgPURL, versionPURL, filename, storagePath) {
 			p.Logger.Warn("failed to queue unrecorded artifact for deletion, deleting it once served",
 				"path", storagePath, "error", qErr)
 			return sharedArtifact, storagePath, errUnrecorded
@@ -743,9 +769,13 @@ func (p *Proxy) storeArtifact(ctx context.Context, ecosystem, name, version, fil
 // recordedAt reports whether the artifact's record points at storagePath. A
 // commit can apply and still report an error, so storeArtifact checks before
 // treating an object as unrecorded. A failed lookup counts as not recorded.
-func (p *Proxy) recordedAt(versionPURL, filename, storagePath string) bool {
-	a, err := p.DB.GetArtifact(versionPURL, filename)
-	return err == nil && a != nil && a.StoragePath.Valid && a.StoragePath.String == storagePath
+func (p *Proxy) recordedAt(pkgPURL, versionPURL, filename, storagePath string) bool {
+	found, err := p.DB.FindArtifact(pkgPURL, versionPURL, filename)
+	if err != nil || found.Record == nil {
+		return false
+	}
+	a := found.Record
+	return a.StoragePath.Valid && a.StoragePath.String == storagePath
 }
 
 // errUnrecorded comes back from storeArtifact together with a usable artifact
@@ -814,10 +844,11 @@ func artifactCoalesceKey(versionPURL, filename, downloadURL, upstreamHash, decla
 // record keeps that caller from fetching it a second time. A lookup error is
 // reported as a miss, which costs a redundant fetch rather than a failure.
 func (p *Proxy) cachedArtifactRecord(pkgPURL, versionPURL, filename, upstreamHash string) (artifacts.Artifact, string, bool) {
-	record, err := p.DB.GetCachedArtifact(pkgPURL, versionPURL, filename)
-	if err != nil || record == nil {
+	found, err := p.DB.FindArtifact(pkgPURL, versionPURL, filename)
+	if err != nil || found.Cached == nil {
 		return artifacts.Artifact{}, "", false
 	}
+	record := found.Cached
 	if !artifactHashMatches(record.Artifact.Digest.Encoded(), upstreamHash) {
 		return artifacts.Artifact{}, "", false
 	}
@@ -1628,6 +1659,18 @@ func (p *Proxy) serveArtifactError(w http.ResponseWriter, err error, clientMsg s
 // errStale304 is returned when upstream sends 304 but the cached file is missing.
 var errStale304 = fmt.Errorf("upstream returned 304 but cached file is missing")
 
+// ForSourceResolution isolates candidate credentials from in-flight requests
+// and keeps the resolver deadline on cache misses.
+func (p *Proxy) ForSourceResolution(client *http.Client) *Proxy {
+	resolver := NewProxy(p.DB, p.Storage, nil, nil, p.Logger)
+	resolver.HTTPClient = client
+	resolver.CacheMetadata = p.CacheMetadata
+	resolver.MetadataTTL = p.MetadataTTL
+	resolver.MetadataMaxSize = p.MetadataMaxSize
+	resolver.retainMetadataDeadline = true
+	return resolver
+}
+
 // FetchOrCacheMetadata fetches metadata from upstream with caching.
 // On success it returns the raw response bytes and content type.
 // If upstream fails and a cached copy exists, the cached version is returned.
@@ -1998,7 +2041,7 @@ func (p *Proxy) coalesceMetadata(ctx context.Context, key string, fetch func(con
 		close(f.done)
 	}()
 	fetchCtx := ctx
-	if p.acquireMetadataDetachSlot() {
+	if !p.retainMetadataDeadline && p.acquireMetadataDetachSlot() {
 		defer p.releaseMetadataDetachSlot()
 		fetchCtx = context.WithoutCancel(ctx)
 	}
@@ -2208,30 +2251,17 @@ func (p *Proxy) refreshMetadataBlob(ecosystem, cacheKey string, meta *upstreamMe
 	if entry == nil || p.DB == nil || !entry.ContentDigest.Valid {
 		return "", nil
 	}
-	refreshed, err := p.DB.RefreshMetadataCache(ecosystem, cacheKey, entry.ContentDigest.String, time.Now())
+	confirmed, err := p.DB.ConfirmMetadataCache(ecosystem, cacheKey, entry.ContentDigest.String, meta.url, time.Now())
 	if err != nil {
 		// The bytes were checked against the row and upstream confirmed
 		// them; only fetched_at stays behind, so they are still served.
 		p.Logger.Warn("failed to refresh cached metadata", "ecosystem", ecosystem, "key", cacheKey, "error", err)
 		return entry.ContentDigest.String, nil
 	}
-	if !refreshed {
+	if confirmed == nil {
 		return "", errStale304
 	}
-	p.recordMetadataUpstreamURL(ecosystem, cacheKey, entry, meta.url)
-	p.recordMetadataRead(entry)
 	return entry.ContentDigest.String, nil
-}
-
-// recordMetadataUpstreamURL records upstreamURL on the cache row entry, a
-// row upstream confirmed with 304, when the row has none yet.
-func (p *Proxy) recordMetadataUpstreamURL(ecosystem, cacheKey string, entry *database.MetadataCacheEntry, upstreamURL string) {
-	if entry.UpstreamURL.Valid || upstreamURL == "" {
-		return
-	}
-	if err := p.DB.SetMetadataUpstreamURL(ecosystem, cacheKey, upstreamURL); err != nil {
-		p.Logger.Warn("failed to record metadata upstream URL", "ecosystem", ecosystem, "key", cacheKey, "error", err)
-	}
 }
 
 // cacheMetadataBlob stores metadata bytes in storage and updates the
@@ -2497,15 +2527,15 @@ func (p *Proxy) proxyMetadataStream(w http.ResponseWriter, r *http.Request, upst
 // cacheFilenameKeepingLegacy returns legacy when an artifact recorded under
 // it was fetched from downloadURL, and filename otherwise.
 func (p *Proxy) cacheFilenameKeepingLegacy(ecosystem, name, version, filename, legacy, downloadURL string) (string, error) {
-	_, versionPURL, err := packagePURLStrings(ecosystem, name, version)
+	pkgPURL, versionPURL, err := packagePURLStrings(ecosystem, name, version)
 	if err != nil {
 		return "", err
 	}
-	record, err := p.DB.GetArtifact(versionPURL, legacy)
+	found, err := p.DB.FindArtifact(pkgPURL, versionPURL, legacy)
 	if err != nil {
 		return "", fmt.Errorf("checking artifact cache: %w", err)
 	}
-	if record != nil && record.UpstreamURL == downloadURL {
+	if found.Record != nil && found.Record.UpstreamURL == downloadURL {
 		return legacy, nil
 	}
 	return filename, nil
@@ -2645,12 +2675,13 @@ func (p *Proxy) refetchArtifactFromURL(ctx context.Context, ecosystem, name, ver
 // upstreamHash, queueing its object for deletion. It runs under the coalescing
 // key, after the recheck, so an entry a previous fetch refreshed is kept.
 func (p *Proxy) discardStaleArtifact(pkgPURL, versionPURL, filename, upstreamHash string) {
-	record, err := p.DB.GetCachedArtifact(pkgPURL, versionPURL, filename)
+	found, err := p.DB.FindArtifact(pkgPURL, versionPURL, filename)
 	if err != nil {
 		p.Logger.Warn("failed to read cache record before refetch",
 			"purl", versionPURL, "filename", filename, "error", err)
 		return
 	}
+	record := found.Cached
 	if record == nil || artifactHashMatches(record.Artifact.Digest.Encoded(), upstreamHash) {
 		return
 	}

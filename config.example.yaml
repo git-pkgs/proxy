@@ -1,8 +1,12 @@
 # Proxy server configuration
 # Copy to config.yaml and modify as needed
 
-# Server listen address
+# Server listen address, or a Unix socket written as "unix:/run/proxy/proxy.sock".
+# A Unix socket requires base_url to be set.
 listen: ":8080"
+
+# Permissions of the Unix socket. Default: "0660".
+# listen_mode: "0660"
 
 # Public URL where package endpoints are reachable.
 # Used for rewriting package metadata URLs and shown in install guide snippets
@@ -96,7 +100,7 @@ storage:
 
   # Local filesystem path (used when url is empty)
   # Deprecated: Use url with file:// scheme instead
-  path: "./cache/artifacts"
+  # path: "./cache/artifacts"
 
   # Maximum cache size (e.g., "10GB", "500MB")
   # When exceeded, least recently used artifacts are evicted
@@ -490,6 +494,19 @@ gradle:
     # How often eviction runs when max_age or max_size is set
     sweep_interval: "10m"
 
+# Sign the Hex registry with keys of your own, so Hex clients keep verifying
+# it while cooldown filters it (see docs/configuration.md#hex-registry-signing).
+# Clients: mix hex.repo set hexpm --url <base_url>/hex --root-key root.pub.pem
+# hex:
+#   signing:
+#     root_keys:
+#       - private_key_file: /secrets/hex-root.pem   # ECDSA P-256 or P-384
+#     # intermediate_keys, signing_keys and freshness_keys default to the tier above
+#     # generation: 0                  # raise with every change of keys
+#     # disable_freshness: false
+#     # upstream_root_keys: []         # default: the hex.pm root keys
+#     # upstream_root_threshold: 2
+
 # Pushing package archives to /api/hosted (disabled by default).
 # A pushed version replaces the upstream one for every client, so a token is
 # required to push and delete.
@@ -567,6 +584,14 @@ cooldown:
   # Per-package glob overrides, after exact packages and before ecosystems.
   # package_patterns:
   #   "pkg:npm/@example/*": "0"
+
+  # Exact versions cooldown lets through whatever their age, such as a
+  # release that fixes a vulnerability. Same entries as the denylist, without
+  # `vers` ranges; applies to every profile. Send SIGHUP to reload.
+  # exempt:
+  #   - "pkg:npm/lodash@4.17.22"
+  #   - purl: "pkg:pypi/requests@2.32.4"
+  #     reason: "CVE-2026-xxxx"
 
 # Versions to deny, exact or by VERS range, independently of cooldown and scanning.
 # Metadata filtering: npm, PyPI and Cargo. Shared artifact downloads, including

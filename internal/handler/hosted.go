@@ -258,7 +258,7 @@ func (p *Proxy) PushLocalArtifact(ctx context.Context, ecosystem string, target 
 // refused too. A cached upstream copy is fine to replace. Recording the push
 // checks again atomically, for concurrent pushes.
 func (p *Proxy) CheckPush(ecosystem string, target HostedTarget) error {
-	_, versionPURL, err := packagePURLStrings(ecosystem, target.Name, target.Version)
+	pkgPURL, versionPURL, err := packagePURLStrings(ecosystem, target.Name, target.Version)
 	if err != nil {
 		return err
 	}
@@ -267,12 +267,12 @@ func (p *Proxy) CheckPush(ecosystem string, target HostedTarget) error {
 	}
 	var existing []database.Artifact
 	if hostedEcosystems[ecosystem].multiFile() {
-		record, err := p.DB.GetArtifact(versionPURL, target.Filename)
+		found, err := p.DB.FindArtifact(pkgPURL, versionPURL, target.Filename)
 		if err != nil {
 			return fmt.Errorf("checking existing artifact: %w", err)
 		}
-		if record != nil {
-			existing = append(existing, *record)
+		if found.Record != nil {
+			existing = append(existing, *found.Record)
 		}
 	} else if existing, err = p.DB.GetArtifactsByVersionPURL(versionPURL); err != nil {
 		return fmt.Errorf("checking existing artifacts: %w", err)
@@ -481,19 +481,19 @@ func (p *Proxy) GetLocalArtifact(ctx context.Context, ecosystem, name, version, 
 	if err != nil {
 		return nil, err
 	}
-	record, err := p.DB.GetArtifact(versionPURL, filename)
+	found, err := p.DB.FindArtifact(pkgPURL, versionPURL, filename)
 	if err != nil {
 		return nil, fmt.Errorf("checking artifact source: %w", err)
 	}
-	if record == nil || record.Source != database.SourceLocal {
+	if found.Record == nil || found.Record.Source != database.SourceLocal {
 		return nil, nil
 	}
 	if err := p.denial(versionPURL); err != nil {
 		return nil, err
 	}
-	result, err := p.readStored(ctx, pkgPURL, versionPURL, filename)
+	result, found, err := p.readStored(ctx, pkgPURL, versionPURL, filename)
 	if err != nil || result != nil {
 		return result, err
 	}
-	return nil, p.localArtifactMiss(versionPURL, filename)
+	return nil, p.localArtifactMiss(found, pkgPURL, versionPURL, filename)
 }

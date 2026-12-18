@@ -373,11 +373,11 @@ func (h *GenericHandler) legacyArtifact(ctx context.Context, repository, downloa
 		return nil, err
 	}
 	filename := repository + "/" + artifact.filename
-	record, err := h.proxy.DB.GetArtifact(versionPURL, filename)
+	found, err := h.proxy.DB.FindArtifact(pkgPURL, versionPURL, filename)
 	if err != nil {
 		return nil, fmt.Errorf("checking artifact cache: %w", err)
 	}
-	if record == nil || record.UpstreamURL != downloadURL {
+	if found.Record == nil || found.Record.UpstreamURL != downloadURL {
 		return nil, nil
 	}
 	return h.proxy.checkCache(ctx, pkgPURL, versionPURL, filename)

@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -141,5 +142,60 @@ func TestRejectsInvalidCooldownFromEnv(t *testing.T) {
 	cfg.LoadFromEnv()
 	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "cooldown: invalid default") {
 		t.Fatalf("Validate = %v, want invalid cooldown default", err)
+	}
+}
+
+func TestLoadCooldownExempt(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"yaml", `cooldown:
+  default: 7d
+  exempt:
+    - "pkg:npm/lodash@4.17.22"
+    - purl: "pkg:pypi/requests@2.32.4"
+      reason: "CVE-2026-0001"
+`},
+		{"json", `{"cooldown":{"default":"7d","exempt":["pkg:npm/lodash@4.17.22",{"purl":"pkg:pypi/requests@2.32.4","reason":"CVE-2026-0001"}]}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := loadDenylistConfig(t, tc.name, tc.body)
+			want := []DenylistEntry{{PURL: "pkg:npm/lodash@4.17.22"}, {PURL: "pkg:pypi/requests@2.32.4", Reason: "CVE-2026-0001"}}
+			if !slices.Equal(cfg.Cooldown.Exempt, want) {
+				t.Fatalf("exempt = %+v", cfg.Cooldown.Exempt)
+			}
+			if err := cfg.Validate(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestRejectsInvalidCooldownExempt(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  func(*CooldownConfig)
+		want string
+	}{
+		{"unversioned", func(c *CooldownConfig) { c.Exempt = []DenylistEntry{{PURL: "pkg:npm/lodash"}} }, "cooldown.exempt: invalid cooldown exemption package"},
+		{"conda channel", func(c *CooldownConfig) {
+			c.Exempt = []DenylistEntry{{PURL: "pkg:conda/numpy@1.26.0?channel=conda-forge"}}
+		}, "cooldown.exempt"},
+		{"in a profile", func(c *CooldownConfig) {
+			c.Profiles = map[string]CooldownConfig{"strict": {Default: "14d", Exempt: []DenylistEntry{{PURL: "pkg:npm/lodash@4.17.22"}}}}
+		}, "cooldown.profiles.strict.exempt"},
+		{"versioned package override", func(c *CooldownConfig) {
+			c.Packages = map[string]string{"pkg:npm/lodash@4.17.22": "0"}
+		}, "invalid packages.pkg:npm/lodash@4.17.22: overrides apply to every version"},
+		{"versioned package override in a profile", func(c *CooldownConfig) {
+			c.Profiles = map[string]CooldownConfig{"strict": {Packages: map[string]string{"pkg:npm/lodash@4.17.22": "0"}}}
+		}, "cooldown.profiles.strict: invalid packages.pkg:npm/lodash@4.17.22"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := Default()
+			tc.set(&cfg.Cooldown)
+			err := cfg.Validate()
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Validate = %v, want an error containing %q", err, tc.want)
+			}
+		})
 	}
 }

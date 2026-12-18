@@ -269,7 +269,7 @@ func TestSwiftSourceArchiveRejectsChecksumMismatch(t *testing.T) {
 		t.Errorf("mismatched archive remained in storage: %v", store.files)
 	}
 	packagePURL, versionPURL := packageurl.MakeCacheStrings("swift", "apple/example", "1.2.3")
-	cached, err := db.GetCachedArtifact(packagePURL, versionPURL, "example-1.2.3.zip")
+	cached, err := cachedArtifact(db, packagePURL, versionPURL, "example-1.2.3.zip")
 	if err != nil {
 		t.Fatalf("checking cache: %v", err)
 	}
@@ -385,7 +385,7 @@ func TestSwiftSourceArchiveHeadLeavesStaleCacheForTheFetch(t *testing.T) {
 	if len(store.files) != 1 {
 		t.Errorf("HEAD must leave the stale archive in storage, got %v", store.files)
 	}
-	if rec, _ := db.GetCachedArtifact(packagePURL, versionPURL, "example-1.2.3.zip"); rec == nil {
+	if rec, _ := cachedArtifact(db, packagePURL, versionPURL, "example-1.2.3.zip"); rec == nil {
 		t.Error("HEAD must leave the stale cache record in place")
 	}
 
@@ -398,7 +398,7 @@ func TestSwiftSourceArchiveHeadLeavesStaleCacheForTheFetch(t *testing.T) {
 	if w.Body.String() != "upstream archive" {
 		t.Errorf("GET body = %q, want the refreshed archive", w.Body.String())
 	}
-	rec, _ := db.GetCachedArtifact(packagePURL, versionPURL, "example-1.2.3.zip")
+	rec, _ := cachedArtifact(db, packagePURL, versionPURL, "example-1.2.3.zip")
 	if rec == nil || rec.Artifact.Digest.Encoded() != hex.EncodeToString(upstreamChecksum[:]) {
 		t.Errorf("cache record after GET = %+v, want the upstream checksum", rec)
 	}

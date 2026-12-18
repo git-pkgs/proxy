@@ -63,6 +63,26 @@ func (r imageManifestRow) refs() []string {
 	return strings.Fields(r.Refs)
 }
 
+// NoteImageManifest records a manifest served for a repository, as
+// RecordImageManifest does, but writes only when that changes the record:
+// when m.TaggedAt is later than the recorded tag time, or the manifest's
+// references are not known yet and m has them. A manifest served again
+// from the cache leaves the one writer SQLite has alone.
+func (db *DB) NoteImageManifest(m ImageManifest) error {
+	tagged, _, hasRefs, err := db.ImageManifestState(m.PackagePURL, m.Digest)
+	if err != nil {
+		return fmt.Errorf("reading image manifest record: %w", err)
+	}
+	if hasRefs {
+		m.Refs = nil
+	}
+	// Tag times are stored in milliseconds.
+	if m.TaggedAt.UnixMilli() <= tagged.UnixMilli() && len(m.Refs) == 0 {
+		return nil
+	}
+	return db.RecordImageManifest(m)
+}
+
 // RecordImageManifest stores a manifest's references. For one recorded
 // before it moves the tag time forward, and fills in the references if none
 // were known: a tag seen through a HEAD is recorded before its manifest is
@@ -209,9 +229,9 @@ func (db *DB) PruneImageManifests(packagePURL string, n int, before time.Time) e
 	return tx.Commit()
 }
 
-// ImageManifestRefs returns the digests a recorded manifest of a repository
+// imageManifestRefs returns the digests a recorded manifest of a repository
 // references, or none for one that is not recorded.
-func (db *DB) ImageManifestRefs(packagePURL, digest string) ([]string, error) {
+func (db *DB) imageManifestRefs(packagePURL, digest string) ([]string, error) {
 	var row imageManifestRow
 	err := db.Get(&row, db.Rebind(`
 		SELECT digest, refs FROM image_manifests WHERE package_purl = ? AND digest = ?

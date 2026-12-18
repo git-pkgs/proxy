@@ -12,6 +12,8 @@ import (
 	shared "github.com/git-pkgs/enrichment"
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/enrichment"
+	"github.com/git-pkgs/proxy/internal/handler"
+	"github.com/git-pkgs/proxy/internal/packageurl"
 	"github.com/git-pkgs/purl"
 	"github.com/go-chi/chi/v5"
 )
@@ -265,6 +267,7 @@ func (h *APIHandler) getVersion(w http.ResponseWriter, r *http.Request, ecosyste
 		return
 	}
 
+	view := h.cooldown.current()
 	resp := &EnrichmentResponse{
 		IsOutdated:      result.IsOutdated,
 		LicenseCategory: string(result.LicenseCategory),
@@ -281,7 +284,7 @@ func (h *APIHandler) getVersion(w http.ResponseWriter, r *http.Request, ecosyste
 			Homepage:        result.Package.Homepage,
 			Repository:      result.Package.Repository,
 			RegistryURL:     result.Package.RegistryURL,
-			Cooldown:        h.packageCooldown(ecosystem, name),
+			Cooldown:        view.packageCooldown(ecosystem, name),
 		}
 	}
 
@@ -297,7 +300,8 @@ func (h *APIHandler) getVersion(w http.ResponseWriter, r *http.Request, ecosyste
 		}
 		if published := result.Version.PublishedAt; !published.IsZero() {
 			resp.Version.PublishedAt = published.UTC().Format(apiTimeFormat)
-			if at := h.cooldown.availableAt(ecosystem, name, published, time.Now()); !at.IsZero() {
+			versionPURL := packageurl.WithVersionString(handler.CooldownPackagePURL(ecosystem, name), result.Version.Number)
+			if at := view.availableAt(ecosystem, name, versionPURL, published, time.Now()); !at.IsZero() {
 				resp.Version.AvailableAt = at.UTC().Format(apiTimeFormat)
 			}
 		}
@@ -320,7 +324,11 @@ func (h *APIHandler) getVersion(w http.ResponseWriter, r *http.Request, ecosyste
 // packageCooldown returns the cooldown for a package in the configuration's
 // syntax, or "" with cooldown off or not applied to the ecosystem.
 func (h *APIHandler) packageCooldown(ecosystem, name string) string {
-	c := h.cooldown.forPackage(ecosystem, name)
+	return h.cooldown.current().packageCooldown(ecosystem, name)
+}
+
+func (v *cooldownView) packageCooldown(ecosystem, name string) string {
+	c := v.forPackage(ecosystem, name)
 	switch {
 	case c == nil:
 		return ""

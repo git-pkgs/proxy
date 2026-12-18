@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -29,7 +31,8 @@ const (
 )
 
 const serveEnvHelp = `Environment Variables:
-  PROXY_LISTEN           Listen address
+  PROXY_LISTEN           Listen address, or unix:/path for a Unix socket
+  PROXY_LISTEN_MODE      Permissions of the Unix socket (default 0660)
   PROXY_BASE_URL         Public URL
   PROXY_STORAGE_URL      Storage URL (file:// or s3://)
   PROXY_STORAGE_PATH     Storage directory (deprecated)
@@ -80,7 +83,8 @@ type serveOptions struct {
 	configPath, listen, baseURL, storageURL, storagePath string
 	databaseDriver, databasePath, databaseURL            string
 	logLevel, logFormat, accessLogPath                   string
-	version                                              bool
+	controlSocket                                        string
+	version, test, dump, quiet                           bool
 }
 
 func newServeCmd(build Build) *cobra.Command {
@@ -90,11 +94,33 @@ func newServeCmd(build Build) *cobra.Command {
 		Short: "Start the proxy server",
 		Long:  "Start the proxy server.\n\n" + serveEnvHelp,
 		Args:  cobra.ArbitraryArgs,
-		Run:   func(*cobra.Command, []string) { runServe(opts, build) },
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if opts.test || opts.dump {
+				if err := cobra.NoArgs(cmd, args); err != nil {
+					return err
+				}
+				return inspectConfig(opts)
+			}
+			if opts.quiet {
+				return fmt.Errorf("--quiet requires --test or --dump")
+			}
+			return runServe(opts, build)
+		},
 	}
+	opts.addFlags(cmd)
+	controlFlag(cmd, &opts.controlSocket)
 	fs := cmd.Flags()
-	fs.StringVar(&opts.configPath, "config", "", "Path to configuration file (YAML or JSON)")
-	fs.StringVar(&opts.listen, "listen", "", "Address to listen on")
+	fs.BoolVarP(&opts.test, "test", "t", false, "Check configuration and exit")
+	fs.BoolVarP(&opts.dump, "dump", "T", false, "Check and print redacted configuration and exit")
+	fs.BoolVar(&opts.version, "version", false, "Print version and exit")
+	return cmd
+}
+
+func (opts *serveOptions) addFlags(cmd *cobra.Command) {
+	fs := cmd.Flags()
+	fs.BoolVarP(&opts.quiet, "quiet", "q", false, "Suppress non-error diagnostics during configuration checks")
+	fs.StringVarP(&opts.configPath, "config", "c", "", "Path to configuration file (YAML or JSON)")
+	fs.StringVar(&opts.listen, "listen", "", "Address to listen on, or unix:/path for a Unix socket")
 	fs.StringVar(&opts.baseURL, "base-url", "", "Public URL of this proxy")
 	fs.StringVar(&opts.storageURL, "storage-url", "", "Storage URL (file:// or s3://)")
 	fs.StringVar(&opts.storagePath, "storage-path", "", "Path to artifact storage directory (deprecated, use --storage-url)")
@@ -104,25 +130,42 @@ func newServeCmd(build Build) *cobra.Command {
 	fs.StringVar(&opts.logLevel, "log-level", "", "Log level: debug, info, warn, error")
 	fs.StringVar(&opts.logFormat, "log-format", "", "Log format: text, json")
 	fs.StringVar(&opts.accessLogPath, "access-log", "", "Path to the JSONL access log")
-	fs.BoolVar(&opts.version, "version", false, "Print version and exit")
-	return cmd
 }
 
-func runServe(opts *serveOptions, build Build) {
+func runServe(opts *serveOptions, build Build) error {
 	if opts.version {
 		fmt.Printf("proxy %s (%s)\n", build.Version, build.Commit)
-		os.Exit(0)
+		return nil
 	}
 
-	cfg, err := loadServeConfig(opts)
+	cfg, err := loadServeConfig(opts, false)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "%v\n", err)
-		os.Exit(1)
+		return err
 	}
 
 	// Setup logger
 	logger := setupLogger(cfg.Log.Level, cfg.Log.Format)
 	memlimit.Apply(logger)
+
+	var listener net.Listener
+	if opts.controlSocket != "" {
+		listener, err = listenControl(opts.controlSocket)
+		if err != nil {
+			return fmt.Errorf("control socket: %w", err)
+		}
+		defer func() { _ = listener.Close() }()
+	}
+
+	// The server binds a TCP address itself; a Unix socket is bound here.
+	var serveListeners []net.Listener
+	if path, ok := cfg.UnixSocket(); ok {
+		ln, err := listenUnix(path, cfg.SocketMode())
+		if err != nil {
+			return fmt.Errorf("listen socket: %w", err)
+		}
+		defer func() { _ = ln.Close() }()
+		serveListeners = append(serveListeners, ln)
+	}
 
 	// Create and start server
 	srv, err := server.New(cfg, logger, server.BuildInfo{
@@ -130,57 +173,75 @@ func runServe(opts *serveOptions, build Build) {
 		Commit:  build.Commit,
 	})
 	if err != nil {
-		logger.Error("failed to create server", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("failed to create server: %w", err)
 	}
 
-	// Reload the denylist on SIGHUP.
+	control := &configControl{
+		opts: opts, active: *cfg, srv: srv, logger: logger,
+		quit: make(chan net.Conn), stopped: make(chan struct{}),
+	}
+	if listener != nil {
+		go control.serve(listener)
+	}
+	hupCh := make(chan os.Signal, 1)
+	signal.Notify(hupCh, syscall.SIGHUP)
+	defer signal.Stop(hupCh)
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 	go func() {
-		hupCh := make(chan os.Signal, 1)
-		signal.Notify(hupCh, syscall.SIGHUP)
-		for range hupCh {
-			reloadDenylist(opts, srv, logger)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-hupCh:
+				logger.Info("received SIGHUP, reloading configuration", "config", opts.configPath)
+				control.run("sighup", time.Time{})
+			}
 		}
 	}()
-
-	// Handle shutdown signals
-	ctx, cancel := context.WithCancel(context.Background())
-
-	go func() {
-		sigCh := make(chan os.Signal, 1)
-		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-		<-sigCh
-		logger.Info("received shutdown signal")
-		cancel()
-	}()
-
-	// Start server in goroutine
 	errCh := make(chan error, 1)
-	go func() {
-		errCh <- srv.Start()
-	}()
-
-	// Wait for shutdown or error
+	go func() { errCh <- srv.Start(serveListeners...) }()
+	var quit net.Conn
 	select {
 	case <-ctx.Done():
-		cancel()
-		if err := srv.Shutdown(context.Background()); err != nil {
-			logger.Error("shutdown error", "error", err)
-		}
+		logger.Info("received shutdown signal")
+	case quit = <-control.quit:
+		logger.Info("received quit command")
 	case err := <-errCh:
-		cancel()
 		if err != nil {
-			logger.Error("server error", "error", err)
-			os.Exit(1)
+			return fmt.Errorf("server error: %w", err)
 		}
+		return nil
 	}
+	close(control.stopped)
+	if listener != nil {
+		_ = listener.Close()
+	}
+	control.mu.Lock()
+	defer control.mu.Unlock()
+	err = srv.Shutdown(context.Background())
+	if quit != nil {
+		reply := controlReply{Message: "Proxy shut down.\n"}
+		if err != nil {
+			reply = controlReply{Error: err.Error()}
+		}
+		control.reply(quit, reply)
+	}
+	return err
 }
 
 // loadServeConfig loads serve's configuration: the file, then environment
 // variables, then command line flags, which take priority. The result has
 // passed Validate.
-func loadServeConfig(opts *serveOptions) (*config.Config, error) {
-	cfg, err := loadConfig(opts.configPath)
+func loadServeConfig(opts *serveOptions, strict bool) (*config.Config, error) {
+	var cfg *config.Config
+	var err error
+	if strict && opts.configPath != "" {
+		cfg, err = config.LoadStrict(opts.configPath)
+	} else {
+		cfg, err = loadConfig(opts.configPath)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("error loading config: %w", err)
 	}
@@ -224,23 +285,6 @@ func loadServeConfig(opts *serveOptions) (*config.Config, error) {
 		return nil, fmt.Errorf("invalid configuration: %w", err)
 	}
 	return cfg, nil
-}
-
-// reloadDenylist loads serve's configuration again, validated as at startup,
-// and applies its denylist to srv. Anything else that changed takes a
-// restart. A configuration that fails to load or validate is rejected and the
-// current denylist kept.
-func reloadDenylist(opts *serveOptions, srv *server.Server, logger *slog.Logger) {
-	logger.Info("received SIGHUP, reloading denylist", "config", opts.configPath)
-	cfg, err := loadServeConfig(opts)
-	if err == nil {
-		err = srv.ReloadDenylist(cfg)
-	}
-	if err != nil {
-		logger.Error("denylist reload rejected, keeping the current denylist", "error", err)
-		return
-	}
-	logger.Info("reloaded denylist", "entries", len(cfg.Denylist.Packages))
 }
 
 type statsOptions struct {

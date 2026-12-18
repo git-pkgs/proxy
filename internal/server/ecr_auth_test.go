@@ -218,7 +218,7 @@ func TestECRAuthFailureReturnsBasicChallengeResponse(t *testing.T) {
 			},
 		}},
 	}
-	client := &http.Client{Transport: httpclient.NewTransport(http.DefaultTransport, s.authForURL)}
+	client := &http.Client{Transport: httpclient.NewTransport(http.DefaultTransport, s.authFunc(s.cfg.Upstream.Auth))}
 
 	resp, err := client.Get(upstream.URL + "/v2/repo/manifests/latest")
 	if err != nil {
@@ -284,7 +284,7 @@ func TestAuthForURLInfersECRRegion(t *testing.T) {
 		}},
 	}
 
-	name, value := s.authForURL("https://123456789012.dkr.ecr.eu-west-1.amazonaws.com/v2/repo")
+	name, value := s.authFunc(s.cfg.Upstream.Auth)("https://123456789012.dkr.ecr.eu-west-1.amazonaws.com/v2/repo")
 	if name != "Authorization" || value != "Basic QVdTOnNlY3JldA==" {
 		t.Fatalf("authForURL() = %q, %q", name, value)
 	}
@@ -317,17 +317,17 @@ func TestAuthForURLRoutesECRType(t *testing.T) {
 		},
 	}
 
-	name, value := s.authForURL("https://123456789012.dkr.ecr.eu-west-1.amazonaws.com/v2/my/repo/manifests/latest")
+	name, value := s.authFunc(s.cfg.Upstream.Auth)("https://123456789012.dkr.ecr.eu-west-1.amazonaws.com/v2/my/repo/manifests/latest")
 	if name != "Authorization" || value != "Basic QVdTOnNlY3JldA==" {
 		t.Fatalf("ecr authForURL() = %q, %q", name, value)
 	}
 
-	name, value = s.authForURL("https://ghcr.io/v2/owner/repo/blobs/sha256:abc")
+	name, value = s.authFunc(s.cfg.Upstream.Auth)("https://ghcr.io/v2/owner/repo/blobs/sha256:abc")
 	if name != "Authorization" || value != "Bearer ghcr-token" {
 		t.Fatalf("bearer authForURL() = %q, %q", name, value)
 	}
 
-	name, value = s.authForURL("https://registry-1.docker.io/v2/")
+	name, value = s.authFunc(s.cfg.Upstream.Auth)("https://registry-1.docker.io/v2/")
 	if name != "" || value != "" {
 		t.Fatalf("unmatched authForURL() = %q, %q; want empty", name, value)
 	}
@@ -389,7 +389,7 @@ func TestAuthForURLFetchesFromAWS(t *testing.T) {
 		"https://123456789012.dkr.ecr.eu-west-1.amazonaws.com/v2/repo/manifests/1":  "Basic cHJpdmF0ZQ==",
 		"https://210987654321.dkr.ecr.us-east-1.amazonaws.com/v2/repo/manifests/1":  "Basic cHJpdmF0ZQ==",
 	} {
-		if _, value := s.authForURL(u); value != want {
+		if _, value := s.authFunc(s.cfg.Upstream.Auth)(u); value != want {
 			t.Errorf("authForURL(%q) = %q, want %q", u, value, want)
 		}
 	}
@@ -467,7 +467,7 @@ func TestECRPublicPull(t *testing.T) {
 			base.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
 				return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
 			}
-			client := &http.Client{Transport: httpclient.NewTransport(base, s.authForURL)}
+			client := &http.Client{Transport: httpclient.NewTransport(base, s.authFunc(s.cfg.Upstream.Auth))}
 
 			resp, err := client.Get("https://public.ecr.aws/v2/docker/library/redis/manifests/7-alpine")
 			if err != nil {

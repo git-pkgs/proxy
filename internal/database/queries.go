@@ -9,9 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/git-pkgs/artifacts"
 	"github.com/git-pkgs/purl"
-	"github.com/opencontainers/go-digest"
 )
 
 // Package queries
@@ -342,28 +340,6 @@ func (db *DB) GetArtifact(versionPURL, filename string) (*Artifact, error) {
 	return &a, nil
 }
 
-// GetCachedArtifact returns the fields needed to serve a cached artifact.
-func (db *DB) GetCachedArtifact(packagePURL, versionPURL, filename string) (*CachedArtifact, error) {
-	var row cachedArtifactRow
-	query := db.Rebind(`
-		SELECT packages.ecosystem, artifacts.storage_path, artifacts.content_hash, artifacts.size,
-		       artifacts.content_type, versions.integrity
-		FROM artifacts
-		JOIN versions ON versions.purl = artifacts.version_purl
-		JOIN packages ON packages.purl = versions.package_purl
-		WHERE packages.purl = ? AND artifacts.version_purl = ? AND artifacts.filename = ?
-		  AND artifacts.storage_path IS NOT NULL AND artifacts.fetched_at IS NOT NULL
-	`)
-	err := db.Get(&row, query, packagePURL, versionPURL, filename)
-	if err == sql.ErrNoRows {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return row.artifact(versionPURL, filename), nil
-}
-
 // StoredContent is a stored object with a given content hash.
 type StoredContent struct {
 	StoragePath string         `db:"storage_path"`
@@ -390,34 +366,6 @@ func (db *DB) FindStoredContent(hash string) (*StoredContent, error) {
 		return nil, err
 	}
 	return &found, nil
-}
-
-type cachedArtifactRow struct {
-	Ecosystem   string         `db:"ecosystem"`
-	StoragePath string         `db:"storage_path"`
-	ContentHash sql.NullString `db:"content_hash"`
-	Size        sql.NullInt64  `db:"size"`
-	ContentType sql.NullString `db:"content_type"`
-	Integrity   sql.NullString `db:"integrity"`
-}
-
-// artifact converts a cached artifact row to a CachedArtifact without
-// validation. A malformed hash or integrity value is handled by
-// checkCache, which clears the record and treats the request as a cache
-// miss so the client is served a fresh fetch instead of an error.
-func (row cachedArtifactRow) artifact(versionPURL, filename string) *CachedArtifact {
-	return &CachedArtifact{
-		Ecosystem:   row.Ecosystem,
-		StoragePath: row.StoragePath,
-		Integrity:   row.Integrity,
-		Artifact: artifacts.Artifact{
-			PURL:      versionPURL,
-			Digest:    digest.Digest("sha256:" + row.ContentHash.String),
-			Size:      row.Size.Int64,
-			Filename:  filename,
-			MediaType: row.ContentType.String,
-		},
-	}
 }
 
 func (db *DB) GetArtifactByPath(storagePath string) (*Artifact, error) {
@@ -1406,11 +1354,7 @@ func (db *DB) GetMetadataCacheStats() ([]MetadataCacheStats, error) {
 
 func (db *DB) GetMetadataCache(ecosystem, name string) (*MetadataCacheEntry, error) {
 	var entry MetadataCacheEntry
-	query := db.Rebind(`
-		SELECT id, ecosystem, name, storage_path, etag, link, content_type, content_encoding,
-		       content_digest, upstream_url, size, last_modified, fetched_at, last_accessed_at, created_at, updated_at
-		FROM metadata_cache WHERE ecosystem = ? AND name = ?
-	`)
+	query := db.Rebind(`SELECT ` + metadataCacheColumns + ` FROM metadata_cache WHERE ecosystem = ? AND name = ?`)
 	err := db.Get(&entry, query, ecosystem, name)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -1441,28 +1385,42 @@ func (db *DB) RecentMetadataDocuments(ecosystem string, cutoff time.Time) ([]Met
 	return docs, err
 }
 
-// RefreshMetadataCache sets fetched_at on the metadata cache row for ecosystem
-// and name, provided the row still records digest, and reports whether it did.
-// It is for an upstream 304, which leaves the stored document as it is.
-func (db *DB) RefreshMetadataCache(ecosystem, name, digest string, fetchedAt time.Time) (bool, error) {
-	// fetched_at is stored in UTC, as in UpsertMetadataCache.
-	res, err := db.Exec(db.Rebind(`
-		UPDATE metadata_cache SET fetched_at = ?, updated_at = ?
-		WHERE ecosystem = ? AND name = ? AND content_digest = ?
-	`), fetchedAt.UTC(), time.Now(), ecosystem, name, digest)
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	return n > 0, err
-}
+// metadataCacheColumns are the columns of a metadata cache row, in the
+// order MetadataCacheEntry scans them.
+const metadataCacheColumns = `id, ecosystem, name, storage_path, etag, link, content_type, content_encoding,
+		       content_digest, upstream_url, size, last_modified, fetched_at, last_accessed_at, created_at, updated_at`
 
-// SetMetadataUpstreamURL records the upstream URL of the metadata cache row
-// for ecosystem and name, for rows cached before URLs were recorded.
-func (db *DB) SetMetadataUpstreamURL(ecosystem, name, upstreamURL string) error {
-	_, err := db.Exec(db.Rebind(`UPDATE metadata_cache SET upstream_url = ? WHERE ecosystem = ? AND name = ?`),
-		upstreamURL, ecosystem, name)
-	return err
+// ConfirmMetadataCache records that upstream confirmed the cached document
+// for ecosystem and name as current, as an upstream 304 does, provided the
+// row still records digest. It moves fetched_at on to fetchedAt, records
+// upstreamURL when the row has no URL yet, and marks the document served
+// now, all in one statement, and returns the row as it then is. It returns
+// nil when the row no longer records digest: a concurrent fetch has replaced
+// the document, and the caller's copy is stale. The stored bytes are left
+// as they are.
+func (db *DB) ConfirmMetadataCache(ecosystem, name, digest, upstreamURL string, fetchedAt time.Time) (*MetadataCacheEntry, error) {
+	now := time.Now()
+	var entry MetadataCacheEntry
+	// fetched_at and last_accessed_at are stored in UTC, as in
+	// UpsertMetadataCache and RecordMetadataHit; the access time only moves
+	// forward, as a hit's does. The statement writes, so it runs on the
+	// writer rather than the reader pool Get uses.
+	err := db.DB.Get(&entry, db.Rebind(`
+		UPDATE metadata_cache
+		SET fetched_at = ?, updated_at = ?,
+		    upstream_url = COALESCE(upstream_url, ?),
+		    last_accessed_at = CASE WHEN last_accessed_at IS NULL OR last_accessed_at < ? THEN ? ELSE last_accessed_at END
+		WHERE ecosystem = ? AND name = ? AND content_digest = ?
+		RETURNING `+metadataCacheColumns),
+		fetchedAt.UTC(), now, sql.NullString{String: upstreamURL, Valid: upstreamURL != ""},
+		now.UTC(), now.UTC(), ecosystem, name, digest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &entry, nil
 }
 
 // MoveMetadataCache points the metadata cache row for ecosystem and name at

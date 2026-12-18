@@ -3,14 +3,107 @@ package handler
 import (
 	"bytes"
 	"compress/gzip"
+	"container/list"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
+
+const (
+	maxTimedPublishEntries = 512
+	maxTimedPublishBytes   = 16 << 20
+	minPublishTimesBytes   = 128
+	publishTimeEntryBytes  = 128
+)
+
+type timedPublishKey struct {
+	ecosystem string
+	upstream  string
+	digest    [sha256.Size]byte
+}
+
+type timedPublishEntry struct {
+	key       timedPublishKey
+	published publishTimes
+	bytes     int64
+}
+
+// timedPublishCache reuses immutable publishTimes maps across warm requests
+// when both the upstream URL and SHA-256 digest of the times document match.
+type timedPublishCache struct {
+	mu      sync.Mutex
+	entries map[timedPublishKey]*list.Element
+	order   *list.List
+	bytes   int64
+}
+
+func estimatePublishTimesBytes(m publishTimes) int64 {
+	var total int64
+	for version := range m {
+		total += publishTimeEntryBytes + int64(len(version))
+	}
+	return max(minPublishTimesBytes, total)
+}
+
+func (c *timedPublishCache) get(key timedPublishKey) (publishTimes, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if elem, ok := c.entries[key]; ok {
+		c.order.MoveToFront(elem)
+		return elem.Value.(*timedPublishEntry).published, true
+	}
+	return nil, false
+}
+
+func (c *timedPublishCache) put(key timedPublishKey, parsed publishTimes) publishTimes {
+	entryBytes := estimatePublishTimesBytes(parsed)
+	if entryBytes > maxTimedPublishBytes {
+		return parsed
+	}
+	// Copy into a map sized to the unique keys so parsers that hint make(map, len(input))
+	// do not retain oversized hash buckets on duplicate-heavy documents.
+	compact := make(publishTimes, len(parsed))
+	maps.Copy(compact, parsed)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = make(map[timedPublishKey]*list.Element)
+		c.order = list.New()
+	}
+	if elem, ok := c.entries[key]; ok {
+		old := elem.Value.(*timedPublishEntry)
+		c.bytes -= old.bytes
+		old.published = compact
+		old.bytes = entryBytes
+		c.bytes += entryBytes
+		c.order.MoveToFront(elem)
+	} else {
+		elem := c.order.PushFront(&timedPublishEntry{
+			key:       key,
+			published: compact,
+			bytes:     entryBytes,
+		})
+		c.entries[key] = elem
+		c.bytes += entryBytes
+	}
+	for len(c.entries) > maxTimedPublishEntries || c.bytes > maxTimedPublishBytes {
+		back := c.order.Back()
+		if back == nil {
+			break
+		}
+		evicted := c.order.Remove(back).(*timedPublishEntry)
+		delete(c.entries, evicted.key)
+		c.bytes -= evicted.bytes
+	}
+	return compact
+}
 
 // publishTimes maps each version a times document lists to its publish
 // time. A version whose time didn't parse maps to the zero time and is let
@@ -100,12 +193,23 @@ func (p *Proxy) fetchTimedMetadata(ctx context.Context, t timedMetadata, listed 
 func (p *Proxy) fetchTimedMetadataFor(ctx context.Context, t timedMetadata, listed func(metadataResult) ([]string, error), refetch bool) (timedDocuments, error) {
 	var res timedDocuments
 	var published publishTimes
+	cache := &p.sharedProxy().timedPublish
 	validate := func(body []byte) error {
-		parsed, err := t.parseTimes(body)
-		if err == nil {
-			published = parsed
+		key := timedPublishKey{
+			ecosystem: t.ecosystem,
+			upstream:  t.timesURL,
+			digest:    sha256.Sum256(body),
 		}
-		return err
+		if cached, ok := cache.get(key); ok {
+			published = cached
+			return nil
+		}
+		parsed, err := t.parseTimes(body)
+		if err != nil {
+			return err
+		}
+		published = cache.put(key, parsed)
+		return nil
 	}
 
 	done := make(chan struct{})

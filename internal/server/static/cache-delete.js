@@ -11,11 +11,19 @@ document.querySelectorAll('.cache-delete').forEach(button => {
             button.textContent = 'Click again to delete';
             return;
         }
-        const errorBox = document.getElementById('cache-delete-error');
-        let url = button.closest('[data-cache-url]').dataset.cacheUrl;
+        const group = button.closest('[data-cache-url]');
+        // The version page has an error line per group of files, the git
+        // repositories page one for the page.
+        const errorBox = group.querySelector('.cache-delete-error') || document.getElementById('cache-delete-error');
+        const params = new URLSearchParams();
         if (button.dataset.filename) {
-            url += '?filename=' + encodeURIComponent(button.dataset.filename);
+            params.set('filename', button.dataset.filename);
         }
+        if (group.dataset.repository) {
+            params.set('repository', group.dataset.repository);
+        }
+        const query = params.toString();
+        const url = group.dataset.cacheUrl + (query ? '?' + query : '');
         button.disabled = true;
         button.textContent = 'Deleting…';
         try {

@@ -292,7 +292,7 @@ func FilterShard(raw []byte, o Options) ([]byte, error) {
 			if err := msgpack.Unmarshal(rec.value, &fields); err != nil {
 				return nil, fmt.Errorf("record %q: %w", rec.key, err)
 			}
-			if _, withheld := o.decide(fields.Name, msgpackNumber(fields.Timestamp)); withheld {
+			if _, withheld := o.decide(fields.Name, fields.Version, msgpackNumber(fields.Timestamp)); withheld {
 				o.filtered(rec.key, fields.Name, fields.Version)
 				continue
 			}

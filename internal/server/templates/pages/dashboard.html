@@ -47,6 +47,30 @@
 </div>
 {{end}}{{end}}
 
+{{with .Limits}}
+<div class="bg-white dark:bg-gray-900 rounded-xl p-6 shadow-sm border border-gray-200 dark:border-gray-800 mb-8" id="cache-limits">
+    <h2 class="text-lg font-semibold mb-1">Cache limits</h2>
+    <p class="text-sm text-gray-500 dark:text-gray-400 mb-4">{{if or .MaxSize .Retention.Enabled}}When cached package files are evicted. An evicted file is fetched again on the next request.{{else}}Cached package files are never evicted: neither <code class="font-mono">storage.max_size</code> nor a <code class="font-mono">storage.retention</code> rule is set.{{end}} The git cache and the Gradle build cache have limits of their own.</p>
+    <dl class="flex flex-wrap gap-x-8 gap-y-2 text-sm">
+        {{if .MaxSize}}<div><dt class="inline text-gray-500 dark:text-gray-400">Max size:</dt> <dd class="inline font-mono">{{.MaxSize}}</dd> <span class="text-gray-500 dark:text-gray-400">({{.Size}} of files and metadata, {{.Used}}; least recently used go first)</span></div>{{end}}
+        {{with .Retention}}
+        {{if .Enabled}}
+        <div><dt class="inline text-gray-500 dark:text-gray-400">Retention default:</dt> <dd class="inline font-mono">{{.Default}}</dd></div>
+        {{range .Ecosystems}}
+        <div><dt class="inline text-gray-500 dark:text-gray-400">{{.Ecosystem}}:</dt> <dd class="inline font-mono">{{.Duration}}</dd></div>
+        {{end}}
+        {{if .PackageOverrides}}<div><dt class="inline text-gray-500 dark:text-gray-400">Package overrides:</dt> <dd class="inline">{{.PackageOverrides}}</dd></div>{{end}}
+        {{if .KeepLatest}}<div><dt class="inline text-gray-500 dark:text-gray-400">Newest versions kept:</dt> <dd class="inline">{{.KeepLatest}}</dd></div>{{end}}
+        <div><dt class="inline text-gray-500 dark:text-gray-400">Swept every:</dt> <dd class="inline font-mono">{{.SweepInterval}}</dd></div>
+        {{end}}
+        {{if .Metadata}}<div><dt class="inline text-gray-500 dark:text-gray-400">Records of evicted versions kept:</dt> <dd class="inline font-mono">{{.Metadata}}</dd></div>{{end}}
+        {{end}}
+        {{with .Git}}<div><dt class="inline text-gray-500 dark:text-gray-400">Git cache:</dt> <dd class="inline">{{if .MaxSize}}<span class="font-mono">{{.MaxSize}}</span>{{else}}no limit{{end}}{{if .MaxRepoSize}}, <span class="font-mono">{{.MaxRepoSize}}</span> per repository{{end}}</dd> <span class="text-gray-500 dark:text-gray-400">(retention doesn't apply)</span></div>{{end}}
+    </dl>
+    {{if .Retention.Enabled}}<p class="text-xs text-gray-500 dark:text-gray-400 mt-3">Retention covers {{.Retention.Covered}}; the default doesn't apply to generic. The upstreams page shows the retention of each ecosystem.</p>{{end}}
+</div>
+{{end}}
+
 <!-- Two Column Layout -->
 <div class="grid grid-cols-1 md:grid-cols-2 gap-8 mb-8 items-start">
     <!-- Popular Packages -->

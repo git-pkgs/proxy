@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -486,5 +487,26 @@ func TestMsgpackNumber(t *testing.T) {
 	}
 	if got := msgpackNumber("5"); got != 0 {
 		t.Errorf("msgpackNumber(string) = %v", got)
+	}
+}
+
+func TestFilterKeepsExemptEntries(t *testing.T) {
+	var filtered []string
+	f := NewFilter(Options{
+		Cooldown: &policy{age: 24 * time.Hour}, EvaluatedAt: evaluatedAt,
+		Exempt: func(name, version string) bool { return name == "new" && version == "2.0" },
+		OnCooldownFilter: func(filename, _, _ string) {
+			filtered = append(filtered, filename)
+		},
+	})
+	var out bytes.Buffer
+	if err := f.Copy(strings.NewReader(repodata(t)), &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), `"new-2.0-0.tar.bz2"`) {
+		t.Errorf("exempt new-2.0-0.tar.bz2 left out: %s", out.String())
+	}
+	if want := []string{"newer-3.0-0.conda"}; !slices.Equal(filtered, want) {
+		t.Errorf("filtered %v, want %v", filtered, want)
 	}
 }

@@ -20,15 +20,18 @@
     {{if .Package.LatestVersion.Valid}}
     <p class="text-sm text-gray-600 dark:text-gray-400">Latest version: <span class="font-mono">{{.Package.LatestVersion.String}}</span></p>
     {{end}}
-    {{if .HasCachedArtifact}}
-    <div class="mt-4">
-        <a href="/ui/package/{{.Package.Ecosystem}}/{{.Package.Name}}/{{.Version.EscapedVersion}}/browse"
+    {{$browsable := false}}{{range .Artifacts}}{{if .Browsable}}{{$browsable = true}}{{end}}{{end}}
+    {{if $browsable}}
+    <div class="mt-4 flex flex-wrap gap-2">
+        {{range .Artifacts}}{{if .Browsable}}
+        <a href="/ui/package/{{$.Package.Ecosystem}}/{{$.Package.Name}}/{{$.Version.EscapedVersion}}/browse{{if .Repository}}?repository={{.Repository}}{{end}}"
            class="inline-flex items-center px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors">
             <svg class="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"></path>
             </svg>
-            Browse Source Code
+            Browse Source Code{{if .Repository}} from {{.Repository}}{{end}}
         </a>
+        {{end}}{{end}}
     </div>
     {{end}}
 </div>
@@ -71,25 +74,25 @@
     {{end}}
 </div>
 
-{{if .Artifacts}}
-<div class="bg-white dark:bg-gray-900 rounded-xl shadow-sm border border-gray-200 dark:border-gray-800"{{if .CacheDelete}} data-cache-url="/ui/api/cache/{{.Package.Ecosystem}}/{{.Package.Name}}/{{.Version.EscapedVersion}}"{{end}}>
+{{range .Artifacts}}
+<div class="mb-6 bg-white dark:bg-gray-900 rounded-xl shadow-sm border border-gray-200 dark:border-gray-800"{{if $.CacheDelete}} data-cache-url="/ui/api/cache/{{$.Package.Ecosystem}}/{{$.Package.Name}}/{{$.Version.EscapedVersion}}"{{if .Repository}} data-repository="{{.Repository}}"{{end}}{{end}}>
     <div class="px-6 py-4 border-b border-gray-200 dark:border-gray-800 flex items-center justify-between gap-4">
-        <h2 class="text-lg font-semibold">Artifacts ({{len .Artifacts}})</h2>
-        {{if and .CacheDelete .HasDeletableArtifact}}
+        <h2 class="text-lg font-semibold">{{if .Repository}}Artifacts from repository <span class="font-mono">{{.Repository}}</span>{{else}}Artifacts{{end}} ({{len .Artifacts}})</h2>
+        {{if and $.CacheDelete .Deletable}}
         <button type="button" class="cache-delete text-sm px-3 py-1.5 rounded-lg border border-red-300 text-red-700 hover:bg-red-50 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-950" data-label="Delete all cached files">Delete all cached files</button>
         {{end}}
     </div>
-    <p id="cache-delete-error" class="hidden px-6 py-3 text-sm text-red-700 dark:text-red-400 border-b border-gray-200 dark:border-gray-800"></p>
+    <p class="cache-delete-error hidden px-6 py-3 text-sm text-red-700 dark:text-red-400 border-b border-gray-200 dark:border-gray-800"></p>
     <div class="divide-y divide-gray-200 dark:divide-gray-800">
         {{range .Artifacts}}
         <div class="px-6 py-4">
             <div class="flex items-center justify-between mb-2">
-                <div class="font-mono text-sm">{{.Filename}}</div>
+                <div class="font-mono text-sm">{{.UpstreamFilename}}</div>
                 <div class="flex items-center gap-4 text-sm text-gray-500 dark:text-gray-400">
                     {{if .Size.Valid}}<span>{{.Size.Int64}} bytes</span>{{end}}
                     {{if gt .HitCount 0}}<span>{{.HitCount}} cache hits</span>{{end}}
                     {{if and $.CacheDelete .StoragePath.Valid (ne .Source "local")}}
-                    <button type="button" class="cache-delete text-xs px-2 py-1 rounded border border-red-300 text-red-700 hover:bg-red-50 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-950" data-filename="{{.Filename}}" data-label="Delete">Delete</button>
+                    <button type="button" class="cache-delete text-xs px-2 py-1 rounded border border-red-300 text-red-700 hover:bg-red-50 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-950" data-filename="{{.UpstreamFilename}}" data-label="Delete">Delete</button>
                     {{end}}
                 </div>
             </div>
@@ -110,12 +113,12 @@
         {{end}}
     </div>
 </div>
-{{if .CacheDelete}}
-<script src="/ui/static/cache-delete.js" defer></script>
-{{end}}
 {{else}}
 <div class="bg-white dark:bg-gray-900 rounded-xl shadow-sm border border-gray-200 dark:border-gray-800 p-12 text-center text-gray-500 dark:text-gray-400">
     No artifacts cached yet
 </div>
+{{end}}
+{{if and .CacheDelete .Artifacts}}
+<script src="/ui/static/cache-delete.js" defer></script>
 {{end}}
 {{end}}

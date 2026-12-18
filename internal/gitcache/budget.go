@@ -36,7 +36,6 @@ type reservation struct {
 	ended bool
 }
 
-// errReservationEnded is returned by cover once the fetch has ended.
 var errReservationEnded = errors.New("fetch has ended")
 
 func (c *Cache) newReservation() *reservation {

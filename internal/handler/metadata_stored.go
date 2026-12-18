@@ -193,13 +193,11 @@ func (p *Proxy) storeUpstreamMetadata(ctx context.Context, ecosystem, cacheKey, 
 		if !p.storedCopyConfirmed(ctx, entry, acceptEncoding != "") {
 			return nil, errStale304
 		}
-		refreshed, err := p.DB.RefreshMetadataCache(ecosystem, cacheKey, entry.ContentDigest.String, time.Now())
-		if err != nil || !refreshed {
+		confirmed, err := p.DB.ConfirmMetadataCache(ecosystem, cacheKey, entry.ContentDigest.String, upstreamURL, time.Now())
+		if err != nil || confirmed == nil {
 			return nil, errStale304
 		}
-		p.recordMetadataUpstreamURL(ecosystem, cacheKey, entry, upstreamURL)
-		p.recordMetadataRead(entry)
-		return p.currentMetadataEntry(ecosystem, cacheKey, entry), nil
+		return confirmed, nil
 	}
 	if err := upstreamMetadataStatus(resp); err != nil {
 		return nil, err

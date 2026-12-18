@@ -121,7 +121,10 @@ const (
 
 // Server is the main proxy server.
 type Server struct {
-	cfg         *config.Config
+	cfg *config.Config
+	// started is when New made the server; the UI and /health report how
+	// long it has been running from it.
+	started     time.Time
 	db          *database.DB
 	storage     storage.Storage
 	logger      *slog.Logger
@@ -141,9 +144,12 @@ type Server struct {
 	scheduler   *mirror.Scheduler
 	git         *gitcache.Cache
 	cooldown    *cooldownView
+	hexSigning  *handler.HexSigning
 
-	// proxy is the proxy serve configured, once it has, for ReloadDenylist.
-	proxy atomic.Pointer[handler.Proxy]
+	// proxy is the proxy serve configured, once it has, for Reload.
+	proxy         atomic.Pointer[handler.Proxy]
+	authTransport rotatingTransport
+	activeAuth    config.UpstreamConfig
 	// reloadMu keeps denylist reloads in order, so the last one requested
 	// is the one that stays in place.
 	reloadMu sync.Mutex
@@ -162,8 +168,27 @@ type Server struct {
 	waitDetached func()
 }
 
+func (s *Server) Ready() bool { return s.proxy.Load() != nil }
+
+// Started reports when the server was created.
+func (s *Server) Started() time.Time { return s.started }
+
+func (s *Server) ReopenAccessLog() error {
+	if s.accessLog == nil {
+		return errors.New("access log is disabled")
+	}
+	return s.accessLog.Reopen()
+}
+
 // New creates a new Server with the given configuration.
 func New(cfg *config.Config, logger *slog.Logger, buildInfo BuildInfo) (*Server, error) {
+	// The keys are read first, so a key that can't be read stops the
+	// server before it opens anything.
+	hexSigning, err := handler.LoadHexSigning(cfg.Hex.Signing)
+	if err != nil {
+		return nil, fmt.Errorf("configuring hex signing: %w", err)
+	}
+
 	var activityLog *accesslog.Logger
 	if cfg.AccessLog.Path != "" {
 		var err error
@@ -181,7 +206,6 @@ func New(cfg *config.Config, logger *slog.Logger, buildInfo BuildInfo) (*Server,
 
 	// Initialize database
 	var db *database.DB
-	var err error
 
 	switch cfg.Database.Driver {
 	case "postgres":
@@ -234,6 +258,7 @@ func New(cfg *config.Config, logger *slog.Logger, buildInfo BuildInfo) (*Server,
 
 	server := &Server{
 		cfg:         cfg,
+		started:     time.Now(),
 		db:          db,
 		storage:     store,
 		logger:      logger,
@@ -243,6 +268,7 @@ func New(cfg *config.Config, logger *slog.Logger, buildInfo BuildInfo) (*Server,
 		accessLog:   activityLog,
 		ecr:         newECRTokens(logger),
 		activity:    upstreamhttp.NewUpstreamActivity(upstreamHosts(&cfg.Upstream)),
+		hexSigning:  hexSigning,
 	}
 	closeAccessLog = false
 	return server, nil
@@ -319,35 +345,25 @@ func (s *Server) serve(listener net.Listener) error {
 	configureMirrorResolvers(proxy, s.cfg.Upstream)
 	proxy.HTTPClient = metadataClient
 	proxy.RateLimits = s.rateLimits
-	cooldownPolicy, err := s.cfg.Cooldown.Policy()
+	view, err := buildCooldown(s.cfg.Cooldown)
 	if err != nil {
-		return fmt.Errorf("configuring cooldown policy: %w", err)
+		return fmt.Errorf("configuring cooldown: %w", err)
 	}
-	proxy.Cooldown = cooldownPolicy
-	proxy.ShortestCooldown = s.cfg.Cooldown.Shortest()
-	proxy.LongestCooldown = s.cfg.Cooldown.Longest
-	if s.cooldown, err = newCooldownView(s.cfg.Cooldown, cooldownPolicy); err != nil {
-		return err
-	}
+	s.cooldown = view
+	policy := liveCooldown{root: view}
+	proxy.Cooldown = policy
+	proxy.LongestCooldown = policy.Longest
 	scanGroup, err := configureScanning(proxy, s.cfg.Scanning, s.cfg.BaseURL, s.logger)
 	if err != nil {
 		return fmt.Errorf("configuring scanners: %w", err)
 	}
 	configureMetadata(proxy, s.cfg)
 	s.waitDetached = proxy.WaitForDetached
-	proxy.GradleReadOnly = s.cfg.Gradle.BuildCache.ReadOnly
-	proxy.HostedEnabled = s.cfg.Hosted.Enabled
-	proxy.HostedNPMScopes = s.cfg.Hosted.NPMScopes
-	proxy.HostedComposerVendors = s.cfg.Hosted.ComposerVendors
-	proxy.NPMFullMetadata = s.cfg.Upstream.NPMFullMetadata
-	proxy.GradleMaxUploadSize = s.cfg.ParseGradleBuildCacheMaxUploadSize()
-	proxy.DirectServe = s.cfg.Storage.DirectServe
-	proxy.DirectServeTTL = s.cfg.ParseDirectServeTTL()
-	proxy.StreamArtifacts = !s.cfg.Storage.CacheArtifacts
-	if err := ConfigureDenylist(s.cfg, proxy); err != nil {
+	configureEcosystems(proxy, s.cfg, s.hexSigning)
+	configureArtifacts(proxy, s.cfg)
+	if err := s.configureDenylist(proxy); err != nil {
 		return err
 	}
-	s.proxy.Store(proxy)
 
 	if err := s.configureGitCache(artifactClient); err != nil {
 		return err
@@ -380,6 +396,7 @@ func (s *Server) serve(listener net.Listener) error {
 
 	// Health, stats, and metrics endpoints
 	r.Get("/health", s.handleHealth)
+	r.Get("/favicon.ico", faviconHandler().ServeHTTP)
 	r.Get("/stats", s.handleStats)
 	r.Get("/openapi.json", s.handleOpenAPIJSON)
 	r.Get("/metrics", func(w http.ResponseWriter, r *http.Request) {
@@ -480,7 +497,7 @@ func (s *Server) serve(listener net.Listener) error {
 		storageURL = u.Redacted()
 	}
 	s.logger.Info("starting server",
-		"listen", s.cfg.Listen,
+		"listen", s.cfg.ListenAddress(),
 		"base_url", s.cfg.BaseURL,
 		"ui_url", s.cfg.UIBaseURL,
 		"storage", storageURL,
@@ -501,6 +518,7 @@ func (s *Server) serve(listener net.Listener) error {
 		s.git.Warm(gitHandler.WarmsRepository)
 	}
 
+	s.proxy.Store(proxy)
 	if listener != nil {
 		return s.http.Serve(listener)
 	}
@@ -568,10 +586,10 @@ func (s *Server) newUpstreamClients(artifactTimeout time.Duration) (metadataClie
 		holdStore = s.db
 	}
 	s.rateLimits = upstreamhttp.NewSharedRateLimitGate(gate, holdStore, s.logger)
-	authTransport := upstreamhttp.NewTransport(s.rateLimits, upstreamhttp.AuthFunc(s.authForURL))
+	s.setCredentials(s.cfg.Upstream.Auth)
 	metadata := *safeClient
 	metadata.Timeout = s.cfg.ParseHTTPTimeout()
-	metadata.Transport = authTransport
+	metadata.Transport = &s.authTransport
 	artifact := metadata
 	artifact.Timeout = artifactTimeout
 	return &metadata, &artifact
@@ -621,6 +639,26 @@ func configureMetadata(proxy *handler.Proxy, cfg *config.Config) {
 	proxy.MetadataMaxSize = cfg.ParseMetadataMaxSize()
 	proxy.MetadataStreamMaxSize = cfg.ParseMetadataStreamMaxSize()
 	proxy.SetMetadataRewriteCacheSize(cfg.ParseMetadataRewriteCacheSize())
+}
+
+// configureEcosystems sets the proxy's settings for single ecosystems and
+// for hosted packages.
+func configureEcosystems(proxy *handler.Proxy, cfg *config.Config, hexSigning *handler.HexSigning) {
+	proxy.GradleReadOnly = cfg.Gradle.BuildCache.ReadOnly
+	proxy.GradleMaxUploadSize = cfg.ParseGradleBuildCacheMaxUploadSize()
+	proxy.HexSigning = hexSigning
+	proxy.HostedEnabled = cfg.Hosted.Enabled
+	proxy.HostedNPMScopes = cfg.Hosted.NPMScopes
+	proxy.HostedComposerVendors = cfg.Hosted.ComposerVendors
+	proxy.NPMFullMetadata = cfg.Upstream.NPMFullMetadata
+}
+
+// configureArtifacts applies the artifact serving settings to proxy.
+func configureArtifacts(proxy *handler.Proxy, cfg *config.Config) {
+	proxy.ProbeArtifactHeaders = cfg.ParseArtifactMaxSize() == 0
+	proxy.DirectServe = cfg.Storage.DirectServe
+	proxy.DirectServeTTL = cfg.ParseDirectServeTTL()
+	proxy.StreamArtifacts = !cfg.Storage.CacheArtifacts
 }
 
 func configureScanning(proxy *handler.Proxy, cfg config.ScanningConfig, baseURL string, logger *slog.Logger) (*scanner.Group, error) {
@@ -802,23 +840,40 @@ func (s *Server) waitForBackground(ctx context.Context) {
 	}
 }
 
-// authForURL returns the authentication header for a given URL based on config.
-func (s *Server) authForURL(url string) (headerName, headerValue string) {
-	auth := s.cfg.Upstream.AuthForURL(url)
-	if auth == nil {
-		return "", ""
-	}
-	if strings.EqualFold(auth.Type, "ecr") {
-		if ecrPublic(url) {
-			return s.ecr.publicHeader(url)
+// Each request keeps its transport so late OCI token responses can only
+// populate the cache belonging to the credentials used to fetch them.
+type rotatingTransport struct {
+	current atomic.Pointer[upstreamhttp.Transport]
+}
+
+func (t *rotatingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return t.current.Load().RoundTrip(req)
+}
+
+func (s *Server) setCredentials(auth map[string]config.AuthConfig) {
+	s.activeAuth.Auth = auth
+	s.authTransport.current.Store(upstreamhttp.NewTransport(s.rateLimits, s.authFunc(auth)))
+}
+
+func (s *Server) authFunc(scopes map[string]config.AuthConfig) upstreamhttp.AuthFunc {
+	upstream := config.UpstreamConfig{Auth: scopes}
+	return func(url string) (string, string) {
+		auth := upstream.AuthForURL(url)
+		if auth == nil {
+			return "", ""
 		}
-		region := auth.Region
-		if region == "" {
-			region = ecrRegion(url)
+		if strings.EqualFold(auth.Type, "ecr") {
+			if ecrPublic(url) {
+				return s.ecr.publicHeader(url)
+			}
+			region := auth.Region
+			if region == "" {
+				region = ecrRegion(url)
+			}
+			return s.ecr.header(region)
 		}
-		return s.ecr.header(region)
+		return auth.Header()
 	}
-	return auth.Header()
 }
 
 func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
@@ -858,7 +913,8 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 			TotalVersions:   stats.TotalVersions,
 		},
 		EnrichmentStats: enrichmentStatsView(enrichStats),
-		Cooldown:        s.cooldown.summary(),
+		Cooldown:        s.cooldown.current().summary(),
+		Limits:          s.cacheLimits(),
 		GitCache:        s.gitCacheStats(),
 	}
 
@@ -1206,13 +1262,14 @@ func (s *Server) showPackage(w http.ResponseWriter, r *http.Request, ecosystem, 
 		vulns = []database.Vulnerability{}
 	}
 
+	view := s.cooldown.current()
 	data := PackageShowData{
 		Layout:          s.layoutFor(r),
 		Package:         pkg,
-		Versions:        s.cooldown.packageVersions(pkg, versions, fetched, time.Now()),
+		Versions:        view.packageVersions(pkg, versions, fetched, time.Now()),
 		Vulnerabilities: vulns,
 		LicenseCategory: categorizeLicense(pkg.License),
-		Cooldown:        s.cooldown.forPackage(pkg.Ecosystem, pkg.Name),
+		Cooldown:        view.forPackage(pkg.Ecosystem, pkg.Name),
 	}
 	data.UsedBy = s.packageUsedBy(pkg, versions)
 	if pkg.Ecosystem == "oci" {
@@ -1256,10 +1313,6 @@ func (s *Server) showVersion(w http.ResponseWriter, r *http.Request, ecosystem, 
 
 	isOutdated := pkg.LatestVersion.Valid && pkg.LatestVersion.String != version
 
-	// A version whose only cached artifact is a metadata sidecar cannot be
-	// browsed, so it must not be advertised as cached.
-	hasCached := firstBrowsableArtifact(artifacts) != nil
-
 	var imageTags []string
 	if pkg.Ecosystem == "oci" {
 		if imageTags, err = s.db.ImageTagsContaining(pkg.PURL, version, maxImageTagsShown); err != nil {
@@ -1268,16 +1321,14 @@ func (s *Server) showVersion(w http.ResponseWriter, r *http.Request, ecosystem, 
 	}
 
 	data := VersionShowData{
-		Layout:               s.layoutFor(r),
-		Package:              pkg,
-		Version:              ver,
-		Artifacts:            artifacts,
-		Vulnerabilities:      vulns,
-		IsOutdated:           isOutdated,
-		LicenseCategory:      categorizeLicense(ver.License),
-		HasCachedArtifact:    hasCached,
-		HasDeletableArtifact: hasDeletableArtifact(artifacts),
-		ImageTags:            imageTags,
+		Layout:          s.layoutFor(r),
+		Package:         pkg,
+		Version:         ver,
+		Artifacts:       artifactGroups(artifacts),
+		Vulnerabilities: vulns,
+		IsOutdated:      isOutdated,
+		LicenseCategory: categorizeLicense(ver.License),
+		ImageTags:       imageTags,
 	}
 
 	if err := s.templates.Render(w, "version_show", data); err != nil {
@@ -1285,13 +1336,32 @@ func (s *Server) showVersion(w http.ResponseWriter, r *http.Request, ecosystem, 
 	}
 }
 
-func hasDeletableArtifact(artifacts []database.Artifact) bool {
+// artifactGroups groups a version's files by the upstream they were cached
+// from, the default upstream's first and then the named repositories' by
+// name, keeping each group's files in the order given.
+func artifactGroups(artifacts []database.Artifact) []ArtifactGroup {
+	var groups []ArtifactGroup
+	index := map[string]int{}
 	for _, art := range artifacts {
+		repository, upstreamFilename := handler.ArtifactRepository(art.Filename)
+		i, ok := index[repository]
+		if !ok {
+			i = len(groups)
+			index[repository] = i
+			groups = append(groups, ArtifactGroup{Repository: repository})
+		}
+		groups[i].Artifacts = append(groups[i].Artifacts, VersionArtifact{Artifact: art, UpstreamFilename: upstreamFilename})
 		if art.StoragePath.Valid && art.Source != database.SourceLocal {
-			return true
+			groups[i].Deletable = true
 		}
 	}
-	return false
+	for i := range groups {
+		// A group whose only cached file is a metadata sidecar cannot be
+		// browsed, so it must not be advertised as cached.
+		groups[i].Browsable = firstBrowsableArtifact(artifacts, groups[i].Repository) != nil
+	}
+	slices.SortStableFunc(groups, func(a, b ArtifactGroup) int { return strings.Compare(a.Repository, b.Repository) })
+	return groups
 }
 
 func (s *Server) cachedVersionPURL(ecosystem, name, version string) string {
@@ -1309,6 +1379,7 @@ func (s *Server) showBrowseSource(w http.ResponseWriter, r *http.Request, ecosys
 		PackageName:    name,
 		Version:        version,
 		EscapedVersion: url.PathEscape(version),
+		Repository:     r.URL.Query().Get("repository"),
 	}
 
 	if err := s.templates.Render(w, "browse_source", data); err != nil {
@@ -1333,6 +1404,7 @@ func (s *Server) showComparePage(w http.ResponseWriter, r *http.Request, ecosyst
 		ToVersion:          parts[1],
 		EscapedFromVersion: url.PathEscape(parts[0]),
 		EscapedToVersion:   url.PathEscape(parts[1]),
+		Repository:         r.URL.Query().Get("repository"),
 	}
 
 	if err := s.templates.Render(w, "compare_versions", data); err != nil {
@@ -1357,6 +1429,11 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		Checks:          map[string]HealthCheck{},
 		CircuitBreakers: s.breakers.snapshot(),
 		UpstreamHolds:   formatHolds(s.rateLimits.Holds()),
+	}
+	if !s.started.IsZero() {
+		resp.StartedAt = s.started.UTC().Format(time.RFC3339)
+		uptime := int64(time.Since(s.started).Seconds())
+		resp.UptimeSeconds = &uptime
 	}
 
 	// Database check (short-circuit; do not waste a storage probe call when DB is down).

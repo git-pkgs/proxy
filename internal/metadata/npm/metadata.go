@@ -42,7 +42,10 @@ type Options struct {
 	Cooldown CooldownPolicy
 	// Denied reports whether the denylist names a version of the package.
 	// nil means it names none, and the document needs no denylist filtering.
-	Denied        func(version string) bool
+	Denied func(version string) bool
+	// Exempt reports the versions cooldown lets through whatever their age
+	// (cooldown.exempt). Nil exempts none.
+	Exempt        func(version string) bool
 	EvaluatedAt   time.Time
 	LocalVersions []LocalVersion
 	// Optional callbacks report changes synchronously without retaining events.
@@ -495,7 +498,8 @@ func (h *transformer) applyCooldownFiltering(metadata map[string]any, versions m
 		if err != nil {
 			continue
 		}
-		if !h.Cooldown.Evaluate("npm", packagePURL, publishedAt, h.EvaluatedAt).Allowed {
+		if !h.Cooldown.Evaluate("npm", packagePURL, publishedAt, h.EvaluatedAt).Allowed &&
+			(h.Exempt == nil || !h.Exempt(version)) {
 			if h.OnCooldownFilter != nil {
 				h.OnCooldownFilter(version, publishedStr)
 			}

@@ -78,7 +78,7 @@ The proxy never uploads artifact bytes to a scanner. Each scanner is notified wi
 
 Cooldown requires publish timestamps in metadata. Registries without a "Yes" in the cooldown column either don't expose timestamps or haven't been wired up yet.
 
-\* Hex cooldown requires disabling registry signature verification (`HEX_UNSAFE_REGISTRY=1`) since the proxy re-encodes the protobuf payload. Origin verification can stay enabled.
+\* Hex cooldown requires disabling registry signature verification (`HEX_UNSAFE_REGISTRY=1`) since the proxy re-encodes the protobuf payload, unless the proxy [signs the registry itself](docs/configuration.md#hex-registry-signing). Origin verification can stay enabled.
 
 † Go cooldown uses the time in each version's `.info`, which is the commit time of the tagged revision, not when the tag was pushed.
 
@@ -319,6 +319,16 @@ export HEX_UNSAFE_REGISTRY=1
 Filtering releases removes the registry signature. The proxy preserves the package name and repository fields, so origin verification can stay enabled. Without a cooldown, leave signature verification enabled too.
 
 Registry metadata served without cooldown and the signing key lists are relayed directly from upstream, including the signed `x-hex-freshness` header on `200` and `304` responses. These requests require upstream access even with `cache_metadata` enabled. Tarball caching is unchanged.
+
+To keep signature verification on with a cooldown, let the proxy [sign the registry](docs/configuration.md#hex-registry-signing) with root keys of its own and point Hex (v2.8.0 or later) at them instead of using a mirror:
+
+```bash
+unset HEX_UNSAFE_REGISTRY
+mix hex.config unsafe_registry --delete
+mix hex.repo set hexpm --url http://localhost:8080/hex --root-key proxy-root.pub.pem
+```
+
+This replaces `HEX_UNSAFE_REGISTRY` above: with it set, or `unsafe_registry` stored in the Hex config, Hex doesn't check the signatures at all.
 
 ### pub.dev (Dart/Flutter)
 
@@ -1475,7 +1485,7 @@ Registered when `cache_delete` is set. It has no authentication of its own.
 
 | Endpoint | Description |
 |----------|-------------|
-| `DELETE /api/cache/{ecosystem}/{name}/{version}` | Delete a version's cached files, or only `?filename=` |
+| `DELETE /api/cache/{ecosystem}/{name}/{version}` | Delete a version's cached files from the default upstream or `?repository=`, or only `?filename=` |
 | `DELETE /api/git/{upstream}/{repo}` | Delete a repository from the git cache |
 
 ### Enrichment API
@@ -1673,7 +1683,7 @@ Response:
 
 The proxy serves a web UI under `/ui`. No separate frontend build is needed -- templates and assets are embedded in the binary. `GET /` redirects to `/ui/`. The UI is mounted under its own prefix so a reverse proxy can apply different access rules to it than to the package endpoints (for example, requiring auth for `PathPrefix(/ui)` while leaving `/npm`, `/pypi` etc. open to build machines).
 
-- **Dashboard** (`/ui/`) -- cache stats, popular packages, recently cached artifacts, and vulnerability overview. With `upstream.git` set, a Git Cache tile shows the size and count of cached repositories, which Total Size leaves out.
+- **Dashboard** (`/ui/`) -- cache stats, popular packages, recently cached artifacts, and vulnerability overview. With `upstream.git` set, a Git Cache tile shows the size and count of cached repositories, which Total Size leaves out. A Cache limits card shows when cached files are evicted: `storage.max_size` and how much of it is used, the `storage.retention` default and ecosystem overrides, how many package overrides there are (their names aren't shown), `keep_latest`, `metadata` and the sweep interval, and `git.max_size` and `git.max_repo_size`, which retention doesn't cover.
 - **Analytics** (`/ui/analytics`) -- accumulated download size as a ring broken down by ecosystem with the total in the middle, the cache size, artifact, package and version counts, a per-ecosystem table, the vulnerability overview, and a Runtime card mirroring every counter `/metrics` exposes. See [Analytics](#analytics).
 - **Install guide** (`/ui/install`) -- per-ecosystem configuration instructions, so you don't have to look them up here.
 - **Upstreams** (`/ui/upstreams`) -- the upstreams each ecosystem's requests go to, as configured: the config key, the entry name for a map, and the proxy path clients use. Upstream URLs and whether credentials apply aren't shown, since `/ui` has no auth of its own. Each upstream has a status light, and each ecosystem shows its worst:
@@ -1682,12 +1692,12 @@ The proxy serves a web UI under `/ui`. No separate frontend build is needed -- t
   - green: it answered its requests in that window, or its last one before it;
   - grey: no request reached it since the proxy started.
 
-  Timeouts, connection errors, 429 and 5xx answers count as failures; a 404 or an auth challenge counts as answered. Requests are counted in memory, so each instance shows its own. The page also shows, per ecosystem, what the cache holds, how many file requests it served since start, the cooldown that applies, and whether `mirror.refresh` or `mirror.schedules` cover it.
+  Timeouts, connection errors, 429 and 5xx answers count as failures; a 404 or an auth challenge counts as answered. Requests are counted in memory, so each instance shows its own. The page also shows, per ecosystem, what the cache holds, how many file requests it served since start, the cooldown that applies, the retention that applies to files without a package rule (or that retention doesn't cover the ecosystem), and whether `mirror.refresh` or `mirror.schedules` cover it.
 - **Package browser** (`/ui/packages`) -- browse all cached packages with filtering by ecosystem and sorting by hits, size, name, or vulnerability count.
 - **Search** (`/ui/search?q=...`) -- search cached packages by name.
 - **Package detail** (`/ui/package/{ecosystem}/{name}`) -- metadata, license, vulnerabilities, and version list for a package. You can select two versions to compare.
-- **Version detail** (`/ui/package/{ecosystem}/{name}/{version}`) -- per-version metadata, integrity hash, artifact cache status, and hit counts.
-- **Source browser** (`/ui/package/{ecosystem}/{name}/{version}/browse`) -- browse files inside cached archives with syntax highlighting for text files and image previews.
+- **Version detail** (`/ui/package/{ecosystem}/{name}/{version}`) -- per-version metadata, integrity hash, artifact cache status, and hit counts. Files from a [named repository](docs/configuration.md#named-repositories) are listed in a group of their own.
+- **Source browser** (`/ui/package/{ecosystem}/{name}/{version}/browse`) -- browse files inside cached archives with syntax highlighting for text files and image previews. `?repository={name}` browses a named repository's files instead of the default upstream's; the version diff takes it too.
 - **Version diff** (`/ui/package/{ecosystem}/{name}/compare/{v1}...{v2}`) -- side-by-side diff of two cached versions showing added, removed, and changed files.
 - **Projects** (`/ui/projects`) -- with the [project inventory](docs/configuration.md#project-inventory) enabled, the package versions each repository's uploaded SBOM lists, marked when outdated. Package pages then show which projects use each version.
 
@@ -1708,6 +1718,8 @@ The proxy exposes Prometheus metrics at `GET /metrics`. All metric names are pre
 | `proxy_metadata_cache_entries` | gauge | `ecosystem` | Number of cached metadata documents per ecosystem. |
 | `proxy_git_cache_size_bytes` | gauge | | Size of the cached Git repositories. Git LFS objects are artifacts and count under `proxy_cache_size_bytes`. |
 | `proxy_git_cached_repositories` | gauge | | Number of cached Git repositories. |
+| `proxy_git_refresh_duration_seconds` | histogram | `trigger`, `result` | Refreshes of cached [Git repositories](docs/configuration.md#git-repositories), started by a `request` or in the `background`, by what they did: `unchanged`, `fetched`, `cloned` or `failed` |
+| `proxy_git_served_cached_total` | counter | `reason` | Git requests served the cached copy without waiting for their refresh, because the check was `slow` (past `refresh_wait`) or the refresh `failed` |
 | `proxy_artifacts_evicted_total` | counter | `reason`, `ecosystem` | Artifacts evicted by the size limit (`lru`) or by age (`retention`) |
 | `proxy_metadata_evicted_total` | counter | `ecosystem` | Cached metadata documents evicted by the size limit |
 | `proxy_metadata_expired_by_change_feed_total` | counter | `ecosystem` | Cached metadata documents set to revalidate because an upstream [change feed](docs/configuration.md#change-feeds) listed them |
@@ -1835,7 +1847,9 @@ It carries three ecosystem filters rather than one, because `ecosystem` means th
   },
   "upstream_holds": {
     "repo1.maven.org": "2026-10-14T11:15:29Z"
-  }
+  },
+  "started_at": "2026-10-14T08:02:11Z",
+  "uptime_seconds": 11598
 }
 ```
 
@@ -1844,6 +1858,8 @@ Failing checks include an `"error"` field. Storage failures also include a `"ste
 `circuit_breakers` reports the state of each upstream's artifact-fetch circuit breaker (`"open"` or `"closed"`), keyed by upstream host — or by the `hostless-url-<digest>` placeholder described under [Monitoring](#monitoring) where the fetch URL has no host to read. The key is omitted until the proxy has fetched an artifact from at least one upstream, and a host appears only once a breaker has been created for it. Breakers trip after repeated upstream failures and retry the upstream after an exponential backoff. While one is open, artifact downloads for that host return HTTP 502 on a cache miss without contacting the upstream; already-cached artifacts are still served from storage, since the cache is checked before the fetcher. A breaker is reported as `"open"` throughout its backoff, including the half-open window in which it admits one probe request to test recovery. Breaker state is per process and in memory, so a restart clears it, but a restart is not needed for recovery: the backoff keeps retrying for as long as the breaker is open, so it closes on its own once the upstream serves again.
 
 `upstream_holds` lists upstream hosts that answered the proxy with HTTP 429, or 503 with a `Retry-After`, and the time until which the proxy sends them nothing. Every request to a held host, metadata and artifacts alike, fails locally for the duration the upstream asked for (capped at one hour), or for one minute doubling up to fifteen when the upstream gave no `Retry-After`. Cached metadata is served stale during a hold, and anything uncached returns HTTP 503 with the remaining `Retry-After` so a client can pace itself too. Metadata requests do not go through the circuit breaker, so without the hold a rate-limited upstream would keep receiving one request per cache miss, which is exactly the traffic it is asking the proxy to stop sending. The first non-limited response after a hold ends clears it, and `proxy_upstream_rate_limit_holds_total` counts the holds placed. Holds are recorded in the database, so instances sharing one honour each other's holds and list them here too. The key is omitted while no host is held.
+
+`started_at` is when this process started and `uptime_seconds` how many whole seconds ago that was. Both reset on a restart; the UI footer and the **Runtime** card on `/ui/analytics` show the same.
 
 An open breaker does **not** set `status` to `"error"` or change the HTTP status code: it reports a specific upstream refusing to serve, not this proxy being unfit to receive traffic, and failing the readiness probe over one unhealthy upstream would pull the pod out of rotation for every other ecosystem too. Use `proxy_circuit_breaker_state` for alerting on it.
 

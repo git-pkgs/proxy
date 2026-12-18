@@ -209,6 +209,9 @@ func (h *CondaHandler) handleRepodata(w http.ResponseWriter, r *http.Request) {
 
 	cacheKey := h.metadataCacheKey(r.URL.Path)
 	now := time.Now()
+	// Read before filtering: a reload while filtering leaves the copy
+	// remembered with the generations it may predate.
+	policies := h.repodataPolicies()
 	res := h.repodata(r.Context(), cacheKey, upstreamURL, false)
 	body, encoding, err := h.openRepodata(r.Context(), cacheKey, upstreamURL, &res)
 	if streamRepodataDirectly(err) {
@@ -221,8 +224,8 @@ func (h *CondaHandler) handleRepodata(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = body.Close() }()
 	markStale(w, res.stale)
-	if !h.repodataNotModified(w, r, cacheKey, res.digest, now) {
-		h.writeFilteredRepodata(w, upstreamURL, cacheKey, res.digest, body, encoding, now)
+	if !h.repodataNotModified(w, r, cacheKey, res.digest, now, policies) {
+		h.writeFilteredRepodata(w, upstreamURL, cacheKey, res.digest, body, encoding, now, policies)
 	}
 }
 
@@ -312,7 +315,7 @@ func (h *CondaHandler) streamRepodata(w http.ResponseWriter, r *http.Request, up
 
 	// Explicitly requesting gzip disables the transport's automatic decoding,
 	// so writeFilteredRepodata decodes it.
-	h.writeFilteredRepodata(w, upstreamURL, "", "", resp.Body, resp.Header.Get(headerContentEncoding), time.Now())
+	h.writeFilteredRepodata(w, upstreamURL, "", "", resp.Body, resp.Header.Get(headerContentEncoding), time.Now(), repodataPolicies{})
 }
 
 // writeFilteredRepodata writes repodata.json from src, decoded by
@@ -320,7 +323,7 @@ func (h *CondaHandler) streamRepodata(w http.ResponseWriter, r *http.Request, up
 // the document in the metadata cache under cacheKey, and is empty when it
 // isn't cached; when known, the ETag of the filtered copy is remembered for
 // the next request.
-func (h *CondaHandler) writeFilteredRepodata(w http.ResponseWriter, upstreamURL, cacheKey, digest string, src io.Reader, contentEncoding string, now time.Time) {
+func (h *CondaHandler) writeFilteredRepodata(w http.ResponseWriter, upstreamURL, cacheKey, digest string, src io.Reader, contentEncoding string, now time.Time, policies repodataPolicies) {
 	// Cooldown needs JSON, so decode here and bound the decompressed size too.
 	reader := src
 	if strings.EqualFold(strings.TrimSpace(contentEncoding), "gzip") {
@@ -353,7 +356,7 @@ func (h *CondaHandler) writeFilteredRepodata(w http.ResponseWriter, upstreamURL,
 		panic(http.ErrAbortHandler)
 	}
 	if digest != "" {
-		h.rememberRepodata(cacheKey, digest, filter)
+		h.rememberRepodata(cacheKey, digest, filter, policies)
 	}
 }
 
@@ -366,22 +369,40 @@ type repodataState struct {
 	// until is when the first entry left out leaves cooldown, or zero when
 	// none was left out.
 	until time.Time
+	// policies are the generations of the policies the copy was filtered
+	// with.
+	policies repodataPolicies
+}
+
+// repodataPolicies are the generations of cooldown.exempt and the denylist,
+// which decides whether an exemption applies. A reload raises them, and a
+// copy filtered before it may leave out a version that is now exempt.
+type repodataPolicies struct {
+	exempt, denylist uint64
+}
+
+func (h *CondaHandler) repodataPolicies() repodataPolicies {
+	return repodataPolicies{
+		exempt:   h.proxy.CooldownExempt.Snapshot().Generation,
+		denylist: h.proxy.Denylist.Snapshot().Generation,
+	}
 }
 
 // repodataNotModified sets the ETag of the filtered copy of the document
 // identified by digest when the proxy knows it, and answers a conditional
 // request it matches with 304, reporting whether it did. The ETag is known
 // once the document has been filtered, until an entry it left out leaves
-// cooldown. Filtering a large document costs seconds, and sending it
-// hundreds of MB, so this is what makes revalidating clients cheap.
-func (h *CondaHandler) repodataNotModified(w http.ResponseWriter, r *http.Request, cacheKey, digest string, now time.Time) bool {
+// cooldown or a reload changes policies. Filtering a large document costs
+// seconds, and sending it hundreds of MB, so this is what makes revalidating
+// clients cheap.
+func (h *CondaHandler) repodataNotModified(w http.ResponseWriter, r *http.Request, cacheKey, digest string, now time.Time, policies repodataPolicies) bool {
 	if digest == "" {
 		return false
 	}
 	h.repodataMu.Lock()
 	state, ok := h.repodataStates[cacheKey]
 	h.repodataMu.Unlock()
-	if !ok || state.digest != digest || (!state.until.IsZero() && !now.Before(state.until)) {
+	if !ok || state.digest != digest || state.policies != policies || (!state.until.IsZero() && !now.Before(state.until)) {
 		return false
 	}
 	w.Header().Set(headerETag, state.etag)
@@ -394,9 +415,9 @@ func (h *CondaHandler) repodataNotModified(w http.ResponseWriter, r *http.Reques
 
 // rememberRepodata records the ETag of a filtered copy of the document
 // identified by digest. The copy depends only on the document, the startup
-// configuration and which entries were left out, and those stay left out
-// until the first of them leaves cooldown.
-func (h *CondaHandler) rememberRepodata(cacheKey, digest string, filter *conda.Filter) {
+// configuration, the policies a reload replaces and which entries were left
+// out, and those stay left out until the first of them leaves cooldown.
+func (h *CondaHandler) rememberRepodata(cacheKey, digest string, filter *conda.Filter, policies repodataPolicies) {
 	until, known := filter.Until()
 	if !known {
 		return
@@ -407,7 +428,7 @@ func (h *CondaHandler) rememberRepodata(cacheKey, digest string, filter *conda.F
 	if h.repodataStates == nil {
 		h.repodataStates = make(map[string]repodataState)
 	}
-	h.repodataStates[cacheKey] = repodataState{digest: digest, etag: etag, until: until}
+	h.repodataStates[cacheKey] = repodataState{digest: digest, etag: etag, until: until, policies: policies}
 }
 
 // countingWriter counts the bytes written through it, such as whether
@@ -445,6 +466,7 @@ func (h *CondaHandler) cooldownOptions(now time.Time) conda.Options {
 	return conda.Options{
 		Cooldown:         h.proxy.cooldown(),
 		EvaluatedAt:      now,
+		Exempt:           h.proxy.cooldownExemption("conda"),
 		OnCooldownFilter: h.cooldownFiltered,
 	}
 }

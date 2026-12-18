@@ -44,3 +44,20 @@ func TestFileSHA256(t *testing.T) {
 		}
 	}
 }
+
+func TestSimpleFileSHA256MatchesEscapedURL(t *testing.T) {
+	const name = "demo-1.0+local-py3-none-any.whl"
+	wheel, sidecar := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	body := []byte(`{"files":[{"filename":"` + name + `","url":"https://files.test/packages/ab/demo-1.0%2Blocal-py3-none-any.whl#sha256=` + wheel + `","hashes":{"sha256":"` + wheel + `"},"core-metadata":{"sha256":"` + sidecar + `"}}]}`)
+	target := "https://files.test/packages/ab/" + name
+	for _, tt := range []struct{ filename, target, want string }{
+		{name, target, wheel},
+		{name + MetadataSuffix, target + MetadataSuffix, sidecar},
+		{name, "https://other.test/packages/ab/" + name, ""},
+		{name, "https://files.test/packages/cd/" + name, ""},
+	} {
+		if got := SimpleFileSHA256(body, tt.filename, tt.target, "https://pypi.test/simple/demo/"); got != tt.want {
+			t.Errorf("SimpleFileSHA256(%q, %q) = %q, want %q", tt.filename, tt.target, got, tt.want)
+		}
+	}
+}

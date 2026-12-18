@@ -16,6 +16,7 @@ type DashboardData struct {
 	Stats           DashboardStats
 	EnrichmentStats EnrichmentStatsView
 	Cooldown        CooldownSummary
+	Limits          CacheLimits
 	// GitCache is nil without upstream.git. Its repositories are not
 	// artifacts, so the other figures leave them out.
 	GitCache        *GitCacheStats
@@ -86,19 +87,38 @@ type PackageShowData struct {
 // VersionShowData contains data for rendering the version show page.
 type VersionShowData struct {
 	Layout
-	Package           *database.Package
-	Version           *database.Version
-	Artifacts         []database.Artifact
-	Vulnerabilities   []database.Vulnerability
-	IsOutdated        bool
-	LicenseCategory   string
-	HasCachedArtifact bool
-	// HasDeletableArtifact is true when a stored artifact was fetched from
-	// the upstream rather than pushed.
-	HasDeletableArtifact bool
+	Package         *database.Package
+	Version         *database.Version
+	Vulnerabilities []database.Vulnerability
+	IsOutdated      bool
+	LicenseCategory string
+	// Artifacts are the version's files, the default upstream's first, then
+	// each named repository's.
+	Artifacts []ArtifactGroup
 	// ImageTags names the tags whose cached image contains a container
 	// image's blob.
 	ImageTags []string
+}
+
+// ArtifactGroup is a version's files from one upstream: the default one, or
+// a named repository of upstream.repositories, which records its files under
+// the same version PURL.
+type ArtifactGroup struct {
+	// Repository is the named repository, "" for the default upstream.
+	Repository string
+	Artifacts  []VersionArtifact
+	// Browsable is true when a cached file can be opened as an archive.
+	Browsable bool
+	// Deletable is true when a stored file was fetched from the upstream
+	// rather than pushed.
+	Deletable bool
+}
+
+// VersionArtifact is a cached file and the name its upstream serves it
+// under, without a named repository's prefix.
+type VersionArtifact struct {
+	database.Artifact
+	UpstreamFilename string
 }
 
 // SearchPageData contains data for rendering the search results page.

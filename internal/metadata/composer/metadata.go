@@ -56,6 +56,9 @@ type Options struct {
 	// the default repository; its versions don't report installs to the
 	// default repository.
 	Routed func(packageName string) bool
+	// Exempt reports whether cooldown lets a version of a package through
+	// whatever its age (cooldown.exempt). Nil exempts none.
+	Exempt func(name, version string) bool
 	// OnCooldownFilter is called synchronously for each version cooldown
 	// holds back, with its publish time.
 	OnCooldownFilter func(packageName, version string, publishedAt time.Time)
@@ -257,7 +260,8 @@ func (o Options) heldBack(packagePURL, packageName, version string, published []
 		return false
 	}
 	publishedAt, ok := PublishTime(published)
-	if !ok || o.Cooldown.Evaluate("composer", packagePURL, publishedAt, o.EvaluatedAt).Allowed {
+	if !ok || o.Cooldown.Evaluate("composer", packagePURL, publishedAt, o.EvaluatedAt).Allowed ||
+		o.Exempt != nil && o.Exempt(packageName, version) {
 		return false
 	}
 	if o.OnCooldownFilter != nil {

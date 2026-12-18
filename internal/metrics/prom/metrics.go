@@ -291,6 +291,26 @@ var (
 		},
 	)
 
+	// GitRefreshDuration counts and times the refreshes of cached Git
+	// repositories. Its buckets reach the git cache's hour-long fetch
+	// timeout, since a clone of a large repository can take that long.
+	GitRefreshDuration = prometheus.NewHistogramVec(
+		prometheus.HistogramOpts{
+			Name:    "proxy_git_refresh_duration_seconds",
+			Help:    "Refreshes of cached Git repositories in seconds, by what started them and how they ended",
+			Buckets: []float64{.25, .5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1200, 1800, 3600},
+		},
+		[]string{"trigger", "result"},
+	)
+
+	GitServedCached = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "proxy_git_served_cached_total",
+			Help: "Git requests served the cached copy without the refresh they started, by reason (slow or failed)",
+		},
+		[]string{"reason"},
+	)
+
 	ResponseBytes = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "proxy_response_bytes_total",
@@ -378,6 +398,8 @@ func init() {
 		MetadataCacheEntries,
 		GitCacheSize,
 		GitCachedRepositories,
+		GitRefreshDuration,
+		GitServedCached,
 		ResponseBytes,
 		ClientRequests,
 		ClientResponseBytes,
@@ -466,6 +488,18 @@ func RecordMetadataExpiredByChangeFeed(ecosystem string, n int) {
 // cache's, like the cache hit counter.
 func RecordMetadataServedWhileRefreshing(ecosystem string) {
 	MetadataServedWhileRefreshing.WithLabelValues(purl.NormalizeEcosystem(ecosystem)).Inc()
+}
+
+// RecordGitRefresh tracks a refresh of a cached Git repository by what
+// started it and how it ended.
+func RecordGitRefresh(trigger, result string, duration time.Duration) {
+	GitRefreshDuration.WithLabelValues(trigger, result).Observe(duration.Seconds())
+}
+
+// RecordGitServedCached counts a Git request served the cached copy without
+// the refresh it started.
+func RecordGitServedCached(reason string) {
+	GitServedCached.WithLabelValues(reason).Inc()
 }
 
 // RecordFetchLeaseWait counts a cache miss that found another instance

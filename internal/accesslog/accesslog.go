@@ -82,6 +82,19 @@ func (l *Logger) Write(entry Entry) error {
 	return nil
 }
 
+// Reopen swaps files only after the replacement opens successfully.
+func (l *Logger) Reopen() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	next, err := Open(l.file.Name())
+	if err != nil {
+		return err
+	}
+	old := l.file
+	l.file, l.encoder = next.file, next.encoder
+	return old.Close()
+}
+
 // Close closes the log file after any active writer finishes.
 func (l *Logger) Close() error {
 	l.mu.Lock()

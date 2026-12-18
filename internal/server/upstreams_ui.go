@@ -2,8 +2,10 @@ package server
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/handler"
 	"github.com/git-pkgs/proxy/internal/metrics/prom"
+	"github.com/git-pkgs/proxy/internal/retention"
 )
 
 // UpstreamsData is the upstreams page: the upstreams each ecosystem's
@@ -52,6 +55,10 @@ type UpstreamRow struct {
 	host string
 }
 
+func (r UpstreamRow) namedRepository() bool {
+	return strings.HasPrefix(r.Setting, "upstream.repositories.")
+}
+
 func (s *Server) handleUpstreams(w http.ResponseWriter, r *http.Request) {
 	data := UpstreamsData{
 		Layout:     s.layoutFor(r),
@@ -72,18 +79,22 @@ func (s *Server) handleUpstreams(w http.ResponseWriter, r *http.Request) {
 		s.logger.Error("failed to gather runtime metrics", "error", err)
 	}
 	ecosystemCaches(data.Ecosystems, stats, snap)
-	ecosystemPolicies(data.Ecosystems, s.cooldown, &s.cfg.Mirror)
+	ecosystemPolicies(data.Ecosystems, s.cooldown.current(), &s.cfg.Mirror, retention.Default, s.retentionRules())
 	if err := s.templates.Render(w, "upstreams", data); err != nil {
 		s.logger.Error("failed to render upstreams", "error", err)
 	}
 }
 
 // sortUpstreamsByActivity puts non-idle ecosystems and rows first, even
-// when a quiet or blocked upstream has no recent requests.
+// when a quiet or blocked upstream has no recent requests. An ecosystem's
+// default upstreams stay before its named repositories'.
 func sortUpstreamsByActivity(ecosystems []UpstreamEcosystem) {
 	for _, eco := range ecosystems {
 		rows := eco.Upstreams
 		sort.SliceStable(rows, func(i, j int) bool {
+			if a, b := rows[i].namedRepository(), rows[j].namedRepository(); a != b {
+				return b
+			}
 			return rows[i].Status.Level != statusIdle && rows[j].Status.Level == statusIdle
 		})
 	}
@@ -114,6 +125,20 @@ func upstreamEcosystems(baseURL string, u *config.UpstreamConfig) []UpstreamEcos
 		git[name] = upstream.URL
 	}
 	single := func(key, path, url string) upstreamSetting { return upstreamSetting{key: key, path: path, url: url} }
+	repositories := func(key string) []upstreamSetting {
+		eco := config.RepositoryEcosystems[slices.IndexFunc(config.RepositoryEcosystems, func(e config.RepositoryEcosystem) bool { return e.Key == key })]
+		var settings []upstreamSetting
+		for _, name := range slices.Sorted(maps.Keys(u.Repositories)) {
+			repo := u.Repositories[name]
+			if repo[eco.Key] == "" {
+				continue
+			}
+			path := "/repo/" + name + "/" + key + "/"
+			field := "upstream.repositories." + name + "."
+			settings = append(settings, single(field+eco.Key, path, repo[eco.Key]), single(field+eco.DownloadKey, path, repo[eco.DownloadKey]))
+		}
+		return settings
+	}
 	named := func(key, path string, m map[string]string) upstreamSetting {
 		return upstreamSetting{key: key, path: path, named: m}
 	}
@@ -127,7 +152,7 @@ func upstreamEcosystems(baseURL string, u *config.UpstreamConfig) []UpstreamEcos
 		settings  []upstreamSetting
 	}{
 		{"npm", "npm", []upstreamSetting{single("upstream.npm", "/npm/", u.NPM), named("upstream.npm_routes", "/npm/", u.NPMRoutes)}},
-		{"Cargo", "cargo", []upstreamSetting{single("upstream.cargo", "/cargo/", u.Cargo), single("upstream.cargo_download", "/cargo/", u.CargoDownload)}},
+		{"Cargo", "cargo", append([]upstreamSetting{single("upstream.cargo", "/cargo/", u.Cargo), single("upstream.cargo_download", "/cargo/", u.CargoDownload)}, repositories("cargo")...)},
 		{"RubyGems", "gem", []upstreamSetting{single("upstream.gem", "/gem/", u.Gem)}},
 		{"Go", "golang", []upstreamSetting{
 			single("upstream.go", "/go/", u.Go),
@@ -136,7 +161,7 @@ func upstreamEcosystems(baseURL string, u *config.UpstreamConfig) []UpstreamEcos
 		}},
 		{"Hex", "hex", []upstreamSetting{single("upstream.hex", "/hex/", u.Hex), single("upstream.hex_api", "/hex/", u.HexAPI)}},
 		{"pub.dev", "pub", []upstreamSetting{single("upstream.pub", "/pub/", u.Pub)}},
-		{"PyPI", "pypi", []upstreamSetting{single("upstream.pypi", "/pypi/", u.PyPI), single("upstream.pypi_download", "/pypi/", u.PyPIDownload)}},
+		{"PyPI", "pypi", append([]upstreamSetting{single("upstream.pypi", "/pypi/", u.PyPI), single("upstream.pypi_download", "/pypi/", u.PyPIDownload)}, repositories("pypi")...)},
 		{"Maven", "maven", []upstreamSetting{
 			single("upstream.maven", "/maven/", u.Maven),
 			named("upstream.maven_repositories", "/maven/{name}/", u.MavenRepositories),

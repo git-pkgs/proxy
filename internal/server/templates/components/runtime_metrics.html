@@ -8,6 +8,7 @@
             instead, and survives a restart — so a low count here alongside a large one
             above just means the proxy started recently.
         </p>
+        {{with .Uptime}}<p class="text-sm text-gray-500 dark:text-gray-400 mt-1">Running for <span class="font-medium text-gray-700 dark:text-gray-300">{{.For}}</span>, since {{.Since}}.</p>{{end}}
     </div>
 
     <div class="p-6 space-y-8">
@@ -62,6 +63,8 @@
             {{template "runtime_counts" dict "Title" "Evicted metadata" "Rows" .MetadataEvictions "Empty" "None"}}
             {{template "runtime_counts" dict "Title" "Metadata changed upstream" "Rows" .ChangeFeedExpired "Empty" "None"}}
             {{template "runtime_counts" dict "Title" "Metadata served while refreshing" "Rows" .ServedRefreshing "Empty" "None"}}
+            {{template "runtime_stats" dict "Title" "Git refreshes" "Rows" .GitRefreshes "Empty" "No Git refreshes yet"}}
+            {{template "runtime_counts" dict "Title" "Git served from cache while refreshing" "Rows" .GitServedCached "Empty" "None"}}
             {{template "runtime_counts" dict "Title" "Circuit breaker trips" "Rows" .BreakerTrips "Empty" "None"}}
 
             <div>

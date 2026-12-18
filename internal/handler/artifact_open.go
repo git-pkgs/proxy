@@ -52,21 +52,23 @@ func (a *ApprovedArtifact) Release() {
 }
 
 // findStored returns the artifact cached under pkgPURL, versionPURL and
-// filename, or nil when none is. A record whose integrity metadata can't
-// be used is discarded and reported as a miss, so the caller fetches the
-// artifact again. It doesn't look at the stored object.
-func (p *Proxy) findStored(pkgPURL, versionPURL, filename string) (*ApprovedArtifact, error) {
-	record, err := p.DB.GetCachedArtifact(pkgPURL, versionPURL, filename)
+// filename, or nil when none is, and what the lookup found. A record whose
+// integrity metadata can't be used is discarded and reported as a miss, so
+// the caller fetches the artifact again; what was found is then nil, as the
+// record has changed since. It doesn't look at the stored object.
+func (p *Proxy) findStored(pkgPURL, versionPURL, filename string) (*ApprovedArtifact, *database.FoundArtifact, error) {
+	found, err := p.DB.FindArtifact(pkgPURL, versionPURL, filename)
 	if err != nil {
-		return nil, fmt.Errorf("checking artifact cache: %w", err)
+		return nil, nil, fmt.Errorf("checking artifact cache: %w", err)
 	}
+	record := found.Cached
 	if record == nil {
-		return nil, nil
+		return nil, found, nil
 	}
 	checks, err := newIntegrityChecks(record.Artifact.Digest.Encoded(), record.Integrity.String)
 	if err != nil {
 		p.rejectUnusableCacheRecord(record, versionPURL, filename, err)
-		return nil, nil
+		return nil, nil, nil
 	}
 	return &ApprovedArtifact{
 		Artifact:    record.Artifact,
@@ -74,7 +76,7 @@ func (p *Proxy) findStored(pkgPURL, versionPURL, filename string) (*ApprovedArti
 		cached:      true,
 		ecosystem:   record.Ecosystem,
 		checks:      checks,
-	}, nil
+	}, found, nil
 }
 
 // Open delivers an approved artifact. It returns nil for a cached one that

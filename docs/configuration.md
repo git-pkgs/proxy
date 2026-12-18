@@ -12,13 +12,72 @@ Create a YAML or JSON file and pass it with `-config`:
 proxy serve -config config.yaml
 ```
 
-See `config.example.yaml` in the repository root for a complete example.
+Try the commands below with `config.example.yaml` in the repository root.
+Both accept the same configuration flags as `serve` and apply the same environment overrides.
+
+```bash
+proxy config test -c config.example.yaml
+proxy config dump -c config.example.yaml --listen :9000
+```
+
+`proxy config test` (also `proxy config validate` or `proxy -t`) runs startup validation
+and rejects unknown keys. For example, `cooldwon` produces a suggestion to use
+`cooldown`. Use `-q` to print only errors in CI. A failed check exits with a nonzero
+status. The check runs offline without opening the database or creating cache files.
+
+`proxy config dump` (or `proxy -T`) runs the same checks and writes the resulting
+settings as JSON to stdout. Warnings go to stderr. The output masks credentials,
+scanner headers and the database connection string, and strips URL user information,
+queries and fragments. Check paths and internal hostnames before sharing a dump.
+Without `-c` or `--config`, both commands use defaults plus environment variables and flags.
+
+## Comparing and reloading configuration
+
+On Unix, start the proxy with a control socket in a private directory owned by
+the account running the proxy. The socket is disabled by default. Anyone who
+can connect to it can reload the configuration or shut down the server.
+
+```bash
+mkdir -m 700 "$HOME/.proxy-run"
+proxy serve -c config.yaml --control-socket "$HOME/.proxy-run/control.sock"
+```
+
+After editing `config.yaml`, run these commands in another terminal under the
+same account. You can also pass `--control-socket` to each command.
+
+```bash
+export PROXY_CONTROL_SOCKET="$HOME/.proxy-run/control.sock"
+proxy status
+proxy config diff
+proxy reload
+```
+
+`proxy config diff` compares the file on disk with the running settings without
+applying changes. The server reads its own file with its original environment
+and flags. Both commands reject unknown keys.
+
+`proxy reload` applies the denylist, cooldown rules and changes to
+[upstream credentials](#authentication). You can change durations and package
+overrides in the default policy and in existing profiles. Adding or removing
+a profile requires a restart. Until then, a profile removed from the file
+keeps its previous rules. If the server rejects the configuration, the current
+settings stay in effect and the command exits with a nonzero status.
+
+`proxy status` reports the running process ID, listen address, uptime and
+entry counts for the denylist and cooldown exemptions. It works even if
+the file on disk contains errors.
+
+After rotating the JSONL access log, run `proxy reopen` to write to the
+original path again. If opening the new file fails, the proxy continues
+writing to the old file. To stop accepting requests and let active downloads
+finish before shutdown, run `proxy quit`.
 
 ## Server Settings
 
 | Config | Environment | Flag | Default | Description |
 |--------|-------------|------|---------|-------------|
-| `listen` | `PROXY_LISTEN` | `-listen` | `:8080` | Address to listen on |
+| `listen` | `PROXY_LISTEN` | `-listen` | `:8080` | Address to listen on, or `unix:/path/to/proxy.sock` for a [Unix socket](#unix-socket) |
+| `listen_mode` | `PROXY_LISTEN_MODE` | - | `0660` | Octal permissions of the Unix socket named by `listen` |
 | `base_url` | `PROXY_BASE_URL` | `-base-url` | `http://localhost:8080` | Public URL package managers use to reach this proxy |
 | `ui_base_url` | `PROXY_UI_URL` | - | (defaults to `base_url`) | Public URL where the web UI is reached. Set separately when the UI lives behind a different hostname than package endpoints (e.g. public domain vs Docker network alias). Used for canonical/og:url tags and the install guide banner. The proxy still serves package endpoints on the same listener, so any reverse proxy fronting the UI publicly should restrict the public route to `PathPrefix(/ui)` to avoid exposing package endpoints. |
 | `trust_forwarded_for` | `PROXY_TRUST_FORWARDED_FOR` | - | `false` | Attribute requests to the leftmost `X-Forwarded-For` entry instead of the TCP peer address, in the structured log, the access log and the request-source table on `/ui/analytics`. |
@@ -40,6 +99,40 @@ scanning:
 ```
 
 These are independent limits, not reserved time slices: a download approaching 10 minutes followed by a 16-minute scan would still exceed an 18-minute response deadline. Any reverse proxy in front of the server also needs sufficient timeout allowance. The upstream transport's existing response-header timeout remains unchanged.
+
+### Unix socket
+
+When the proxy runs behind nginx, Caddy or another reverse proxy on the same host, it can listen on a Unix socket instead of a TCP port:
+
+```yaml
+listen: "unix:/run/proxy/proxy.sock"
+listen_mode: "0660"
+base_url: "https://proxy.example.com"
+```
+
+The proxy creates the socket at startup and removes it on shutdown. A socket file left behind by a proxy that has exited is replaced; if another proxy is still serving on the path, startup fails. The directory must exist and be writable by the proxy's user.
+
+`listen_mode` sets the socket's permissions and defaults to `0660`, which admits the proxy's user and group. When the reverse proxy runs as another user, put it in the proxy's group, or set `listen_mode: "0666"` when the directory already limits who can reach the socket. Quote the value in YAML.
+
+`base_url` must be set: its default, `http://localhost:8080`, does not reach a proxy that listens on a socket alone. Set it to the URL the reverse proxy serves. Requests over the socket have no client address, so set `trust_forwarded_for: true` to attribute them by the reverse proxy's `X-Forwarded-For` header. Unix sockets are not supported on Windows.
+
+nginx:
+
+```nginx
+upstream proxy {
+    server unix:/run/proxy/proxy.sock;
+}
+```
+
+Caddy:
+
+```
+proxy.example.com {
+    reverse_proxy unix//run/proxy/proxy.sock
+}
+```
+
+`proxy status` and the startup log show the socket path as the listen address.
 
 ### Memory limit
 
@@ -117,7 +210,7 @@ storage:
 
 Each cached file ages on its own, counted from the last time the proxy served it, or from when it was fetched if it has not been served since. The blobs of an image that `mirror.schedules` keeps current also count from the last run that found them cached, so the schedule keeps them; for `max_size` eviction such a run doesn't count as use. A newer release of the same package does not shorten the life of older versions. Durations take a `d` suffix for days, and `"0"` or an empty value means never evict by age. With no retention configured, artifacts stay until `max_size` evicts them. `sweep_interval` must be at least `1m`.
 
-A package rule wins over an ecosystem rule, which wins over `default`. Package rules are keyed by package PURL without a version, written in one of the forms the table below lists for the ecosystem. The ecosystems and package rules can only name ecosystems that support retention in the running version; anything else, including a typo, stops the proxy at startup with an error naming the setting. `default` applies only to supported ecosystems, except `generic`, which requires an explicit rule. Support is added one ecosystem at a time, so a later release can make an existing `default` cover more ecosystems. On startup the proxy logs which ecosystems retention supports (`covered`) and which ones `default` does not reach (`default_not_applied`), including `generic`.
+A package rule wins over an ecosystem rule, which wins over `default`. Package rules are keyed by package PURL without a version, written in one of the forms the table below lists for the ecosystem. The ecosystems and package rules can only name ecosystems that support retention in the running version; anything else, including a typo, stops the proxy at startup with an error naming the setting. `default` applies only to supported ecosystems, except `generic`, which requires an explicit rule. Support is added one ecosystem at a time, so a later release can make an existing `default` cover more ecosystems. On startup the proxy logs which ecosystems retention supports (`covered`) and which ones `default` does not reach (`default_not_applied`), including `generic`. The web UI's dashboard shows the retention settings next to `storage.max_size`, with package rules only counted since the UI has no authentication, and the upstreams page shows the retention that applies to each ecosystem's files without a package rule.
 
 `keep_latest` keeps the newest versions of each package, however long ago they were served:
 
@@ -1117,6 +1210,17 @@ refused, and those the configuration no longer serves, are skipped. `warm_max_id
 checks off. They run in `proxy serve` only, each process for its own
 `cache_dir`.
 
+Every refresh, whether a request or the background checks started it, is
+counted and timed in `proxy_git_refresh_duration_seconds`, by `trigger`
+(`request` or `background`) and `result`: `unchanged` when the branches and
+tags were as cached, `fetched`, `cloned` or `failed`. A request served the
+cached copy without waiting for its refresh is counted in
+`proxy_git_served_cached_total`, by `reason`: `slow` when the check took
+longer than `refresh_wait`, `failed` when the refresh failed. The log gives a
+clone's duration, and once a refresh that a request did not wait for
+finishes, how long it took and what it did. Both metrics are also on
+`/ui/analytics` and in the Git cache row of the bundled Grafana dashboard.
+
 For a site cut off from its Git servers on purpose, or an outage that
 outlasts `stale_max_age`, `offline: true` on an `upstream.git` entry serves
 the repositories cached for it without contacting it; `git.offline: true`
@@ -1183,6 +1287,9 @@ directories of upstreams no longer configured are only logged, so remove
 those yourself. The proxy locks `cache_dir` while it runs, through a
 `.gitcache-lock` file in it, so a second process given the same directory,
 such as another replica on a shared volume, fails to start; give each its own.
+Repository directories are created with mode `0750`, subject to the process
+umask, so under a umask such as `022` or `027` members of the proxy's group can
+read cached repositories, including ones fetched with `upstream.auth`.
 
 Each repository's directory is named by its path as requested. Where
 `cache_dir` ignores case in file names, as on macOS and Windows by default,
@@ -1206,7 +1313,8 @@ serves neither. Branches and commits are read with git, one repository at a
 time and for at most two seconds per view, and kept until a fetch changes
 the repository; the page says how many it hasn't read yet, and each reload
 reads more. The request counts and errors are kept in memory and start over
-when the proxy restarts. Like the rest of the UI the page has no
+when the proxy restarts. The page also shows `git.max_size` and
+`git.max_repo_size`. Like the rest of the UI the page has no
 authentication, so it shows everyone who can reach it the names, default
 branches and newest commit subjects of repositories from upstreams with
 credentials. `/git` lets the same people clone them, but where `/ui` and
@@ -1218,7 +1326,8 @@ Cache tile and `git_cache` in `GET /stats`, and clones and fetches
 count as cache hits or misses under `ecosystem="git"`.
 
 Git LFS objects are cached in the artifact cache, so they use the configured
-storage backend and retention rather than `cache_dir`. git-lfs finds the LFS
+storage backend rather than `cache_dir` and count under `storage.max_size`.
+Retention doesn't cover them. git-lfs finds the LFS
 API under the rewritten remote, at `/git/{name}/{repo}.git/info/lfs`, with no
 further configuration. A batch request is passed to the upstream, which
 decides which objects the repository has, and each download is pointed at
@@ -1427,14 +1536,32 @@ and versions it holds back are not listed on the package page.
 [Cooldown profiles](#cooldown-profiles) apply to repositories too:
 `/cooldown/3d/repo/corp/cargo/` serves the `corp` repository under the `3d`
 policy. Credentials for a repository's upstreams go in `upstream.auth` like
-any other (see [URL matching](#url-matching)). `proxy mirror`, the mirror
-API and the upstreams page don't know named repositories yet.
+any other (see [URL matching](#url-matching)). `proxy mirror` and the mirror
+API don't know named repositories yet.
+
+The upstreams page lists a repository's upstreams under their ecosystem, as
+`upstream.repositories.corp.cargo` at `/repo/corp/cargo/`. Its files are
+recorded under the same package versions as the default upstream's, so the
+version page lists them in a group of their own, and browsing, comparing and
+deleting a version's files take a `repository` parameter to reach them
+(`/ui/package/cargo/demo/1.0.0/browse?repository=corp`). Without it they
+work on the default upstream's files.
 
 This field has no environment variable, as with the other named upstream maps.
 
 ## Authentication
 
 Configure authentication for private upstream registries. The same authentication-aware client is used for metadata and artifact downloads, and credentials can reference environment variables using `${VAR_NAME}` syntax.
+
+To rotate credentials for an existing `upstream.auth` URL, edit the bearer
+token, basic username or password, or custom header value in the file. Run
+`proxy reload` or send `SIGHUP` to each replica. New requests use the updated
+credentials and a fresh OCI token cache. Changing an environment variable in
+your shell leaves the running server's environment unchanged.
+
+Adding or removing a URL scope requires a restart. The same applies to changing
+the authentication type, custom header name or ECR region. Until then the
+previous settings for those scopes remain active.
 
 The `type` is `bearer`, `basic`, `header` or `ecr`; any other value fails the configuration check. An entry that ends up with nothing to send, such as a token whose `${VAR_NAME}` is unset, is still the match for its scope, so requests under it go out without credentials. The proxy logs a warning naming each such entry at startup, except an `ecr` entry: it gets its token from AWS when a request needs one, and a failed fetch is logged as an error then.
 
@@ -1596,7 +1723,7 @@ For the `3d` profile, use these paths after your proxy's base URL:
 | Cargo registry | `sparse+https://your-proxy.example/cooldown/3d/cargo/` |
 | Bundler RubyGems mirror | `/cooldown/3d/gem` |
 
-The prefix works with all package protocol routes. Cooldown has an effect only for [registries with cooldown support](../README.md#supported-registries). Each profile defines its own `default`, `ecosystems`, `packages` and `package_patterns`; it does not inherit the global cooldown overrides. Existing unprefixed URLs, the UI, APIs and background mirror jobs use the global policy.
+The prefix works with all package protocol routes. Cooldown has an effect only for [registries with cooldown support](../README.md#supported-registries). Each profile defines its own `default`, `ecosystems`, `packages` and `package_patterns`; it does not inherit the global cooldown overrides. [`cooldown.exempt`](#cooldown) applies to every profile and can't be set in one. Existing unprefixed URLs, the UI, APIs and background mirror jobs use the global policy.
 
 Profile names contain lowercase letters, digits, hyphens and underscores, and start with a letter or digit. Profiles must be configured before startup; an unknown profile returns 404. Nested profiles are rejected. Profile paths expose package protocols only, so `/cooldown/3d/ui/` and `/cooldown/3d/api/` return 404.
 
@@ -1617,6 +1744,10 @@ cooldown:
     "pkg:npm/@babel/core": "14d"
   package_patterns:
     "pkg:npm/@example/*": "0"
+  exempt:
+    - "pkg:npm/lodash@4.17.22"
+    - purl: "pkg:pypi/requests@2.32.4"
+      reason: "CVE-2026-xxxx"
 ```
 
 | Config | Environment | Description |
@@ -1625,6 +1756,7 @@ cooldown:
 | `cooldown.ecosystems` | - | Per-ecosystem overrides |
 | `cooldown.packages` | - | Per-package overrides (keyed by PURL) |
 | `cooldown.package_patterns` | - | Per-package glob overrides (keyed by PURL glob) |
+| `cooldown.exempt` | - | Exact versions cooldown lets through whatever their age |
 
 Durations support days (`7d`), hours (`48h`), and minutes (`30m`). Set to `0` to disable. Other units such as weeks (`1w`) are not supported. Invalid durations are rejected at startup, wherever they appear.
 
@@ -1636,7 +1768,9 @@ Go module names in exact cooldown overrides are matched case-insensitively. If b
 
 Exact `packages` entries take precedence over patterns. When several patterns match, longer patterns win after excluding `*` and `?` from the length. Ties use lexical order of the normalized patterns.
 
-Resolution order: exact package override, then package pattern, then ecosystem override, then global default. This lets you set a conservative default while exempting trusted package families.
+Resolution order: exact package override, then package pattern, then ecosystem override, then global default. This lets you set a conservative default while exempting trusted package families. Overrides apply to every version of a package, so a key with a version, such as `pkg:npm/lodash@4.17.22`, is rejected at startup; list single versions under `exempt`.
+
+`exempt` lists single versions that cooldown lets through whatever their age, such as a release that fixes a vulnerability, so every client gets it at once without a change on their side. Entries take the same form as [denylist](#version-denylist) entries: a versioned PURL, or an object with `purl` and an optional `reason`, which is only for the operator. Names are canonicalized and versions match exactly, as for the denylist, but an entry can't give a `vers` range. A conda entry can't name a channel, as a qualifier or as the namespace, since cooldown treats a conda package alike in every channel. NuGet versions match without build metadata (`1.0.0+build` is `1.0.0`), as NuGet compares them, in the denylist too. Invalid entries prevent startup. An exempt version is listed in metadata and its downloads are served; a download of one doesn't look up its publish time. Ecosystems that check versions from the newest back to the first old enough (Go, Maven, Chef and Swift) step over an exempt version and keep checking the ones below it. Only cooldown is lifted: a version on the denylist is not exempt, so it stays withheld by cooldown as well as blocked, also where a path doesn't check the denylist, such as a Swift manifest. `exempt` is set at the top level only and applies to every [cooldown profile](#cooldown-profiles) too. A `SIGHUP` applies a changed list without a restart, as for the [denylist](#version-denylist). An entry is no longer needed once its version is out of cooldown, and can then be removed.
 
 The web UI's dashboard shows the default and the ecosystem overrides, and how many package overrides and patterns there are; their names aren't shown, since the UI has no authentication. A package's page shows the cooldown that applies to it and which kind of rule it comes from; it shows none for ecosystems without cooldown support, and the dashboard marks an ecosystem override for one as not supported. The version list marks versions held back with when they become available, and leaves out versions the proxy only saw in metadata once they're out of cooldown. When a metadata filter holds a version back, the proxy stores its publish time, so the version is listed even if nobody tried to download it, and a package with no downloads yet gets a page too. Conda and Helm don't record these versions: a conda build has a time of its own, and Helm charts are stored per repository. Neither do a Maven named repository, routed Maven groups and routed npm and Composer packages, whose publish times are kept apart from the default registry's, nor a Go module with capitals in its path, whose times are stored under the escaped path. `/api/package/{ecosystem}/{name}` returns the package's `cooldown` in the configuration's syntax, and a held-back version has `available_at`.
 
@@ -1644,7 +1778,7 @@ Currently supported for npm, PyPI, pub.dev, Composer, Cargo, NuGet, Conda, RubyG
 
 Go has no publish time. The module proxy's `.info` gives the commit time of the revision a version points at, so a version tagged on an old commit counts as old. The proxy reads each listed version's `.info` once, stores the time, and leaves versions in cooldown out of `@v/list` and `@latest`. When upstream's `@latest` is in cooldown, it serves the newest release out of cooldown instead. Requests for a version in cooldown, including its `.info`, `.mod` and `.zip`, and a branch or commit query that resolves to one, get 403 rather than 404, because the go command moves on to the next `GOPROXY` entry, such as `direct`, after a 404. If a version's `.info` can't be fetched, the list or download fails with 502 instead of letting the version through.
 
-Maven metadata has no publish time per version. The proxy uses the `Last-Modified` header of each version's `.pom`, which on Maven Central is the time the version was deployed. It reads the header once per version and stores the time, for each repository under `upstream.maven_repositories` separately: from the response when the `.pom` or Gradle `.module` itself is downloaded, which clients do before a version's other files, and otherwise with a `HEAD` request. A `.pom` or `.module` refused this way is still cached, so it counts toward `max_size` before the version leaves cooldown. To keep requests to the upstream down, it only checks versions that can still be in cooldown: none when the metadata's `<lastUpdated>` is older than the cooldown, and otherwise the versions from the end of the list back to the first one that is old enough. Versions in cooldown are left out of `maven-metadata.xml`, `<latest>` and `<release>` are set to the last versions left, and the metadata's `.md5`, `.sha1`, `.sha256` and `.sha512` files are computed from what is served, as they are without cooldown. Requests for any file of a version in cooldown get 403, as for a version on the denylist. If a `.pom` can't be checked, the metadata or download fails with 502 instead of letting the version through, or with 503 and `Retry-After` when the upstream rate-limits the proxy; a version without a `.pom` is let through.
+Maven metadata has no publish time per version. The proxy uses the `Last-Modified` header of each version's `.pom`, which on Maven Central is the time the version was deployed. It reads the header once per version and stores the time, for each repository under `upstream.maven_repositories` separately: from the response when the `.pom` or Gradle `.module` itself is downloaded, which clients do before a version's other files, and otherwise with a `HEAD` request. The proxy sends that time as `Last-Modified` on the version's `.pom` and `.module`, with or without cooldown. A `.pom` or `.module` refused this way is still cached, so it counts toward `max_size` before the version leaves cooldown. To keep requests to the upstream down, it only checks versions that can still be in cooldown: none when the metadata's `<lastUpdated>` is older than the cooldown, and otherwise the versions from the end of the list back to the first one that is old enough. Versions in cooldown are left out of `maven-metadata.xml`, `<latest>` and `<release>` are set to the last versions left, and the metadata's `.md5`, `.sha1`, `.sha256` and `.sha512` files are computed from what is served, as they are without cooldown. Requests for any file of a version in cooldown get 403, as for a version on the denylist. If a `.pom` can't be checked, the metadata or download fails with 502 instead of letting the version through, or with 503 and `Retry-After` when the upstream rate-limits the proxy; a version without a `.pom` is let through.
 
 Maven caveats:
 
@@ -1677,7 +1811,52 @@ In pub.dev package metadata, when `latest` is in cooldown it names the newest st
 
 Conda cooldown covers `repodata.json`, `current_repodata.json`, `repodata_from_packages.json` and sharded repodata (CEP 16). Other forms of the repodata, such as `repodata.json.zst`, `repodata.json.bz2` and `repodata.jlap` patches, would list versions still in cooldown, so with cooldown on they are answered 404 and conda and mamba fall back to `repodata.json`. With `cache_metadata`, `repodata.json` is read through the metadata cache as it is without cooldown: within `metadata_ttl` the stored copy is filtered as it is read from storage, after it the upstream is asked with its ETag, and while the upstream is down the stale copy is filtered. Once a document has been filtered, the proxy remembers the ETag of the result until the first entry it left out leaves cooldown, so a client revalidating with `If-None-Match` gets `304 Not Modified` without the document being filtered or sent again. The first response for each document has no ETag, as it is sent while it is filtered. Without `cache_metadata`, `repodata.json` is fetched and filtered on every request. Clients cache shards by the hash in the shard index, so with cooldown on the proxy serves a rewritten index whose shard hashes change every hour and filters each shard as it is fetched. Versions leaving cooldown show up within the hour, and clients fetch the shards they need again once an hour. If a channel's shard index points packages or shards somewhere the proxy doesn't route, the proxy answers 404 for it and clients fall back to `repodata.json`.
 
-Hex cooldown requires `HEX_UNSAFE_REGISTRY=1` because filtering releases re-encodes the protobuf payload without the original signature. The proxy preserves the package name and repository fields, so origin verification can stay enabled. `HEX_NO_VERIFY_REPO_ORIGIN` controls origin verification and does not disable signature verification. Without a cooldown, leave signature verification enabled too.
+Hex cooldown requires `HEX_UNSAFE_REGISTRY=1` because filtering releases re-encodes the protobuf payload without the original signature, unless the proxy [signs the registry itself](#hex-registry-signing). The proxy preserves the package name and repository fields, so origin verification can stay enabled. `HEX_NO_VERIFY_REPO_ORIGIN` controls origin verification and does not disable signature verification. Without a cooldown, leave signature verification enabled too. Hex registry files go out without a `Content-Encoding`, as repo.hex.pm serves them: Hex v2.8.0 and later decode a body labelled gzip-encoded and then find no gzip data in the file, which they report as `untrusted_signature`, also with `HEX_UNSAFE_REGISTRY=1`.
+
+## Hex registry signing
+
+Hex verifies registry files with a chain of keys ([registry signing keys](https://github.com/hexpm/specifications/blob/main/registry-signing-keys.md), Hex v2.8.0 and hex_core v0.22.0): root keys configured in the client sign the intermediate key list (`keys/intermediate`), its intermediate keys sign the signing key list (`keys/signing`), and the signing keys it lists sign `names`, `versions` and `packages/NAME`. Freshness keys, also in the signing key list, sign the `x-hex-freshness` header that shows a response is current. Upstream signatures can't cover a file the proxy filtered, so with `hex.signing` the proxy becomes a repository with root keys of its own:
+
+```yaml
+hex:
+  signing:
+    root_keys:
+      - private_key_file: /secrets/hex-root.pem
+```
+
+Clients are configured with the root public key and keep signature verification on:
+
+```bash
+openssl ec -in hex-root.pem -pubout -out hex-root.pub.pem
+mix hex.repo set hexpm --url https://proxy.example.com/hex --root-key hex-root.pub.pem
+```
+
+Keys are ECDSA P-256 or P-384 private keys in PEM, SEC 1 or PKCS #8 (`openssl ecparam -name prime256v1 -genkey -noout -out hex-root.pem`). With signing on, the proxy:
+
+- verifies every `names`, `versions` and `packages/NAME` file it reads from `upstream.hex` with the upstream's key lists, which it checks against the upstream's root keys: the hex.pm root keys, with a threshold of two, unless `upstream_root_keys` and `upstream_root_threshold` name others. It checks the key lists again every hour, and when a file doesn't verify, as clients do after a signing key was added, at most once a minute. A file that doesn't verify, or key lists that don't, are answered with 502.
+- signs every one of those files with its own signing keys, filtered by cooldown or not, and serves its own `keys/intermediate` and `keys/signing`. Signatures are deterministic (RFC 6979), so replicas with the same keys serve the same bytes and ETags.
+- adds its own `x-hex-freshness` header to every `200` and `304` for those files, expiring 23 to 24 hours later.
+- leaves the releases in cooldown out of `versions`, and the packages whose every release is in cooldown out of `names` and `versions`. Only a package updated within the longest cooldown can have one, so the proxy reads the Hex API's package listing sorted by `updated_at` (`upstream.hex_api`) down to the first package updated before that, at most 100 pages of 100. On hex.pm, where about 145 packages are updated a day, that covers a longest cooldown of about 69 days; with a longer one, `names` and `versions` fail with 502. The listing is read fresh, as a cached page older than `versions` could miss its newest releases, and its first page is read again at the end, since a package updated during the read moves there. One read serves `names` and `versions` for a minute, but only files the proxy first saw before it started. The filtered file is kept in the rewrite cache until a release it leaves out comes out of cooldown, or `versions` changes upstream.
+
+Tarballs keep their upstream bytes and checksums. The `retired` and `with_advisories` indexes in `versions` are moved to the versions that are kept.
+
+| Key | Signs | Default |
+|---|---|---|
+| `root_keys` | The intermediate key list | Required |
+| `intermediate_keys` | The signing key list | The root keys |
+| `signing_keys` | The registry files | The intermediate keys |
+| `freshness_keys` | The `x-hex-freshness` header | The signing keys |
+
+Each key has `private_key_file`, and a `status` of `active` (the default), `retiring` (root keys only, with an optional `retires_at` in RFC 3339 that clients show in their warning; the proxy signs with the key until its status changes) or `revoked`. A revoked key needs only `public_key_file`, and stays in its list so that clients stop trusting it. A revoked intermediate key also needs `revoked_at`, when it was revoked (RFC 3339). Each tier has at most 16 usable keys. Every usable key of a tier signs. `disable_freshness: true` leaves the freshness keys out of the signing key list, which turns the freshness check off in clients.
+
+The intermediate key list is signed again every 180 days and is valid for 365, the signing key list every 7 days and valid for 30, both at fixed times, so replicas agree. A list's version comes from that period and from `generation` (0 to 65535). Clients reject two lists with the same version and different contents, so **raise `generation` with every change of keys or statuses**, on all replicas at once. To replace a signing key without clients noticing:
+
+1. Add the new key next to the old one and raise `generation`. Files are now signed by both.
+2. Once no client can hold a file signed by the old key only (clients revalidate within a day), mark the old key `revoked` and raise `generation` again.
+
+Freshness and intermediate keys are replaced the same way. An intermediate key marked `revoked` also sets the lowest signing key list version clients accept: that of the signing key list published at its `revoked_at`, so set it to when the key was revoked, not to a later date. Replacing a root key needs every client to get the new one with `mix hex.repo set hexpm --root-key`: add it next to the old one, then mark the old one `retiring` and, once clients have the new key, `revoked` with `revoked_at` set to when you revoked it. Without `intermediate_keys`, the root keys are the intermediate keys too, so a revoked root key needs `revoked_at` like a revoked intermediate key. Clients store key lists and check new ones against them, so don't lower `generation` or replace keys without raising it.
+
+The proxy keeps the upstream key lists it last verified in memory only: after a restart it checks the upstream's lists as a client without stored lists does. It verifies upstream signatures but not the upstream `x-hex-freshness` header; its own header states only that the proxy served the file. Organization repositories (`hexpm:ORG`) and dependency policies aren't served.
 
 ## Version denylist
 
@@ -1706,10 +1885,10 @@ An empty list disables the policy.
 To apply a changed list without a restart, send `serve` a `SIGHUP`
 (`kill -HUP <pid>`, or `docker kill --signal=HUP <container>`). The proxy loads
 its configuration again, from the file, environment variables and flags as at
-startup, validates all of it as at startup, and applies the new denylist; any
-other change still takes a restart. If the configuration is invalid, or a Swift
+startup, validates it and applies the new denylist, [cooldown rules](#cooldown)
+and [upstream credentials](#authentication). If the configuration is invalid, or a Swift
 source repository can't be resolved, the reload is rejected with an error in the
-log and the current denylist stays in place. A download already being sent is
+log and the current denylist and exemptions stay in place. A download already being sent is
 not cut off. Cached metadata is not fetched again: the next request for it is
 filtered by the new list. Each replica reloads on its own signal.
 
@@ -1735,7 +1914,8 @@ Names and versions are compared the way each ecosystem treats them:
 
 - PyPI names ignore case, and runs of `-`, `_` and `.` are equivalent (PEP 503),
   so `pkg:pypi/zope.interface@6.0` also covers `zope_interface-6.0-*.whl`.
-- NuGet ids and versions ignore case.
+- NuGet ids and versions ignore case, and versions are compared without build
+  metadata, so `pkg:nuget/Demo@1.0.0+build.5` also covers `1.0.0`.
 - Debian, RPM, Alpine, Arch and FreeBSD entries ignore the distribution
   namespace: `pkg:deb/debian/curl@8.5.0-2` and `pkg:deb/curl@8.5.0-2` are the
   same entry.
@@ -2001,7 +2181,7 @@ The route only exists when scanning is actually configured: it's not mounted at 
 
 By default the proxy fetches metadata fresh from upstream on every request. Enable `cache_metadata` to store metadata responses in the database and storage backend for offline fallback. When upstream is unreachable, the proxy serves the last cached copy. ETag-based revalidation avoids re-downloading unchanged metadata.
 
-Hex's `/names`, `/versions`, signing key lists and package records served without cooldown are relayed directly, including conditional requests and signed freshness headers. They require upstream access even with `cache_metadata` enabled. Hex package records used for cooldown filtering still use the metadata cache and require clients to disable signature verification; tarballs remain cached.
+Hex's `/names`, `/versions`, signing key lists and package records served without cooldown are relayed directly, including conditional requests and signed freshness headers. They require upstream access even with `cache_metadata` enabled. Hex package records used for cooldown filtering still use the metadata cache and require clients to disable signature verification; tarballs remain cached. With [Hex registry signing](#hex-registry-signing), `/names`, `/versions` and every package record go through the metadata cache, and the key lists are the proxy's own.
 
 OCI manifests and tag lists are always cached because cached image blobs cannot be pulled without their manifests and offline clients may need tag resolution. Digest-addressed manifests are immutable and served directly from cache. Tag-addressed manifests and tag lists follow `metadata_ttl`, revalidate when stale, and fall back to the last cached response when the registry is unavailable.
 
@@ -2103,7 +2283,7 @@ Or via environment variable: `PROXY_ARTIFACT_MAX_SIZE=2GB`.
 
 ### Rewritten metadata cache
 
-The npm, Composer, PyPI and Helm handlers rewrite every metadata document they serve, so that download URLs point at the proxy. That means decoding the whole document and encoding it again, and Composer's minified documents are also expanded, which together cost milliseconds per typical package and far more for very large ones; a large Helm `index.yaml` takes over a hundred milliseconds. The proxy keeps rewritten documents in memory, so each distinct upstream document is rewritten once and requests arriving while it is being rewritten wait for that rewrite. New bytes from upstream are rewritten again. A PyPI simple page is cached per representation (HTML or JSON) and per set of versions filtered out of it. With version cooldown enabled, a cached rewrite expires when the first version it held back leaves cooldown, since versions it let through stay allowed and a new upstream version changes the document. A rewrite that held nothing back is kept for the shortest cooldown configured, at least a minute and at most a day. Cached documents carry an `ETag` of their own, and are dated like any other, so clients that revalidate with `If-None-Match` or `If-Modified-Since`, such as Composer, get `304 Not Modified`. The RubyGems compact index and Hex packages filtered by cooldown are kept the same way; they are never served gzip-compressed.
+The npm, Composer, PyPI and Helm handlers rewrite every metadata document they serve, so that download URLs point at the proxy. That means decoding the whole document and encoding it again, and Composer's minified documents are also expanded, which together cost milliseconds per typical package and far more for very large ones; a large Helm `index.yaml` takes over a hundred milliseconds. The proxy keeps rewritten documents in memory, so each distinct upstream document is rewritten once and requests arriving while it is being rewritten wait for that rewrite. New bytes from upstream are rewritten again. A PyPI simple page is cached per representation (HTML or JSON) and per set of versions filtered out of it. With version cooldown enabled, a cached rewrite expires when the first version it held back leaves cooldown, since versions it let through stay allowed and a new upstream version changes the document. A rewrite that held nothing back is kept for the shortest cooldown configured, at least a minute and at most a day. Cached documents carry an `ETag` of their own, and are dated like any other, so clients that revalidate with `If-None-Match` or `If-Modified-Since`, such as Composer, get `304 Not Modified`. The RubyGems compact index and Hex packages filtered by cooldown are kept the same way; they are never served gzip-compressed. RubyGems `/versions` rewriting applies when `cache_metadata` is enabled, uses per-process state populated after each `/info/{name}` evaluation, and does not filter gems before their `/info/{name}` has been requested on that instance (or after a restart).
 
 Each cached document is kept gzip-compressed, when that makes it smaller, and served with `Content-Encoding: gzip` to clients that accept it, as npm, pnpm, Yarn and Composer do. A large packument is compressed once rather than on every request, by the proxy or by a reverse proxy in front of it. Only the compressed copy is kept, typically an eighth of the document, and it is decompressed for the clients that don't accept gzip. Documents rewritten outside the cache are served uncompressed.
 
@@ -2381,6 +2561,8 @@ curl -X DELETE 'http://localhost:8080/api/cache/maven/com.google.guava:guava/32.
 ```
 
 The name is the package name the UI shows, for example `group:artifact` for Maven. An RPM package's `filename` is its path under `upstream.rpm` (`updates/40/Everything/x86_64/Packages/c/curl-8.6.0-10.fc40.x86_64.rpm`), since repositories under one upstream can ship different files under one name. The response lists the deleted files. The next request for a deleted file fetches it from the upstream again. The stored bytes are removed after the same delay as a replaced artifact, so downloads already in progress can finish.
+
+A delete removes the default upstream's files. Add `repository=corp` to remove those of the [named repository](#named-repositories) `corp` instead, which are recorded under the same version: `?filename=demo-1.0.0.crate&repository=corp` deletes corp's crate and leaves the default upstream's.
 
 Pushed archives are not touched: a whole-version delete skips them, and naming one answers 409. Delete those through the [hosted API](#hosted-packages).
 

@@ -35,7 +35,7 @@ func seedCachedArtifact(t *testing.T, proxy *Proxy, store *mockStorage, content 
 // cachedDigest reports the digest the cache record holds, or "" without one.
 func cachedDigest(t *testing.T, proxy *Proxy) string {
 	t.Helper()
-	record, err := proxy.DB.GetCachedArtifact(stalePkgPURL, staleVersionPURL, staleFilename)
+	record, err := cachedArtifact(proxy.DB, stalePkgPURL, staleVersionPURL, staleFilename)
 	if err != nil {
 		t.Fatalf("reading cache record: %v", err)
 	}

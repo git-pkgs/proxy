@@ -222,6 +222,7 @@ func (h *ComposerHandler) rewriteMetadataWithLocal(body []byte, localPackage str
 		ProxyURL:      h.proxyURL,
 		Cooldown:      h.proxy.cooldown(),
 		EvaluatedAt:   time.Now(),
+		Exempt:        h.proxy.cooldownExemption("composer"),
 		LocalPackage:  localPackage,
 		LocalVersions: local,
 		Routed: func(packageName string) bool {
@@ -250,7 +251,8 @@ func (h *ComposerHandler) shouldFilterVersion(packagePURL, packageName, version 
 		return false
 	}
 	publishedAt, ok := composer.PublishTime(published)
-	if !ok || h.proxy.cooldown().IsAllowed("composer", packagePURL, publishedAt) {
+	if !ok || h.proxy.cooldown().IsAllowed("composer", packagePURL, publishedAt) ||
+		h.proxy.cooldownExempt("composer", packageName, version) {
 		return false
 	}
 	h.cooldownFiltered(packageName, version, publishedAt)
@@ -376,7 +378,7 @@ func (h *ComposerHandler) serveCachedRelease(w http.ResponseWriter, r *http.Requ
 	if !h.releaseTimeStored(packageName, version) {
 		return false
 	}
-	if h.proxy.Cooldown != nil && h.proxy.Cooldown.Enabled() {
+	if h.proxy.Cooldown != nil && h.proxy.Cooldown.Enabled() && !h.proxy.cooldownExempt("composer", packageName, version) {
 		published, ok := h.proxy.storedPublishTime(canonicalVersionPURL("composer", packageName, version))
 		if !ok {
 			return false
@@ -423,16 +425,17 @@ func (h *ComposerHandler) recordPublishTime(packageName, version string, publish
 // fix cached the branch head under whatever commit a lock file asked for. The
 // record is only cleared while it still points at the object checked here.
 func (h *ComposerHandler) discardOtherCommit(packageName, version, cacheFilename, commit string) {
-	_, versionPURL, err := packagePURLStrings("composer", packageName, version)
+	pkgPURL, versionPURL, err := packagePURLStrings("composer", packageName, version)
 	if err != nil {
 		return
 	}
-	record, err := h.proxy.DB.GetArtifact(versionPURL, cacheFilename)
+	found, err := h.proxy.DB.FindArtifact(pkgPURL, versionPURL, cacheFilename)
 	if err != nil {
 		h.proxy.Logger.Warn("failed to read composer cache record",
 			"purl", versionPURL, "filename", cacheFilename, "error", err)
 		return
 	}
+	record := found.Record
 	if record == nil || !record.StoragePath.Valid || strings.Contains(record.UpstreamURL, commit) {
 		return
 	}

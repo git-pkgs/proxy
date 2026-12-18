@@ -244,7 +244,7 @@ func TestArtifactCRUD(t *testing.T) {
 	})
 }
 
-func TestGetCachedArtifact(t *testing.T) {
+func TestFindArtifactCached(t *testing.T) {
 	runWithBothDatabases(t, func(t *testing.T, db *DB) {
 		const (
 			packagePURL = "pkg:npm/lodash"
@@ -253,9 +253,9 @@ func TestGetCachedArtifact(t *testing.T) {
 		)
 		seedCachedArtifactTestData(t, db, packagePURL, versionPURL, filename)
 
-		cached, err := db.GetCachedArtifact(packagePURL, versionPURL, filename)
+		cached, err := cachedArtifact(db, packagePURL, versionPURL, filename)
 		if err != nil {
-			t.Fatalf("GetCachedArtifact before cache failed: %v", err)
+			t.Fatalf("FindArtifact before cache failed: %v", err)
 		}
 		if cached != nil {
 			t.Fatalf("expected no cached artifact, got %+v", cached)
@@ -266,9 +266,9 @@ func TestGetCachedArtifact(t *testing.T) {
 			t.Fatalf("MarkArtifactCached failed: %v", err)
 		}
 
-		cached, err = db.GetCachedArtifact(packagePURL, versionPURL, filename)
+		cached, err = cachedArtifact(db, packagePURL, versionPURL, filename)
 		if err != nil {
-			t.Fatalf("GetCachedArtifact failed: %v", err)
+			t.Fatalf("FindArtifact failed: %v", err)
 		}
 		if cached == nil {
 			t.Fatal("expected cached artifact, got nil")
@@ -298,9 +298,9 @@ func TestGetCachedArtifact(t *testing.T) {
 			t.Errorf("expected cached integrity, got %q", cached.Integrity.String)
 		}
 
-		cached, err = db.GetCachedArtifact("pkg:npm/other", versionPURL, filename)
+		cached, err = cachedArtifact(db, "pkg:npm/other", versionPURL, filename)
 		if err != nil {
-			t.Fatalf("GetCachedArtifact with wrong package failed: %v", err)
+			t.Fatalf("FindArtifact with wrong package failed: %v", err)
 		}
 		if cached != nil {
 			t.Fatalf("expected package mismatch to miss cache, got %+v", cached)

@@ -413,8 +413,8 @@ func TestNPMTarballCooldownRefreshIgnoresSharedStale(t *testing.T) {
 	}
 	setFetchedAt := func(at time.Time) {
 		t.Helper()
-		if ok, err := p.DB.RefreshMetadataCache("npm", cacheKey, row.ContentDigest.String, at); err != nil || !ok {
-			t.Fatalf("setting fetched_at: %t, %v", ok, err)
+		if confirmed, err := p.DB.ConfirmMetadataCache("npm", cacheKey, row.ContentDigest.String, "", at); err != nil || confirmed == nil {
+			t.Fatalf("setting fetched_at: %+v, %v", confirmed, err)
 		}
 	}
 

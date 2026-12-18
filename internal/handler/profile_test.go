@@ -25,6 +25,8 @@ func TestWithCooldownCopiesProxyFields(t *testing.T) {
 	p.ShortestCooldown = 24 * time.Hour
 	p.LongestCooldown = func(string) time.Duration { return 48 * time.Hour }
 	p.Denylist = &denylist.Policy{}
+	p.CooldownExempt = &denylist.Policy{}
+	p.retainMetadataDeadline = true
 	p.CacheMetadata = true
 	p.MetadataTTL = time.Hour
 	p.MetadataRefreshWait = time.Second
@@ -35,9 +37,11 @@ func TestWithCooldownCopiesProxyFields(t *testing.T) {
 	p.HostedEnabled = true
 	p.GradleMaxUploadSize = 4096
 	p.NPMFullMetadata = true
+	p.ProbeArtifactHeaders = true
 	p.DirectServe = true
 	p.DirectServeTTL = time.Minute
 	p.RateLimits = registryclient.NewRateLimitGate(http.DefaultTransport)
+	p.HexSigning = &HexSigning{}
 	p.HostedNPMScopes = []string{"@example"}
 	p.HostedComposerVendors = []string{"example"}
 	p.StreamArtifacts = true
@@ -51,6 +55,7 @@ func TestWithCooldownCopiesProxyFields(t *testing.T) {
 	p.metaDetachSlots = make(chan struct{}, 1)
 	p.refreshing = map[string]*backgroundRefresh{"metadata": {}}
 	p.publishIndexes.entries = map[string]publishIndexEntry{"document": {}}
+	p.timedPublish.put(timedPublishKey{ecosystem: "gem"}, publishTimes{"1.0.0": time.Time{}})
 	p.cooldownWatch.active = map[*cooldownRecorder]struct{}{{}: {}}
 	p.recordedWithheld.until = map[string]time.Time{"version": {}}
 
@@ -66,7 +71,7 @@ func TestWithCooldownCopiesProxyFields(t *testing.T) {
 		switch name {
 		case "Cooldown", "ShortestCooldown", "LongestCooldown", "shared":
 			continue
-		case "fetchMu", "inFlight", "detachSlots", "metaMu", "inFlightMeta", "metaDetachSlots", "refreshing", "refreshes", "detached", "publishIndexes", "cooldownWatch", "recordedWithheld", "viewCooldown":
+		case "fetchMu", "inFlight", "detachSlots", "metaMu", "inFlightMeta", "simpleRootFills", "metaDetachSlots", "refreshing", "refreshes", "detached", "publishIndexes", "timedPublish", "cooldownWatch", "recordedWithheld", "viewCooldown":
 			if !after.IsZero() {
 				t.Errorf("view field %s is not empty", name)
 			}

@@ -188,6 +188,30 @@ func TestRuntimeViewShowsChangeFeedExpiries(t *testing.T) {
 	}
 }
 
+func TestRuntimeViewShowsGitRefreshes(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	refreshes := prometheus.NewHistogramVec(
+		prometheus.HistogramOpts{Name: "proxy_git_refresh_duration_seconds", Help: "t"}, []string{"trigger", "result"})
+	servedCached := prometheus.NewCounterVec(
+		prometheus.CounterOpts{Name: "proxy_git_served_cached_total", Help: "t"}, []string{"reason"})
+	reg.MustRegister(refreshes, servedCached)
+	refreshes.WithLabelValues("background", "fetched").Observe(2)
+	servedCached.WithLabelValues("slow").Add(3)
+
+	snap, err := prom.GatherFrom(reg)
+	if err != nil {
+		t.Fatalf("GatherFrom: %v", err)
+	}
+	v := runtimeView(snap, false)
+
+	if len(v.GitRefreshes) != 1 || v.GitRefreshes[0].Label != "background · fetched" || v.GitRefreshes[0].Count != "1" {
+		t.Errorf("GitRefreshes = %+v, want background · fetched = 1", v.GitRefreshes)
+	}
+	if len(v.GitServedCached) != 1 || v.GitServedCached[0].Label != "slow" || v.GitServedCached[0].Count != "3" {
+		t.Errorf("GitServedCached = %+v, want slow = 3", v.GitServedCached)
+	}
+}
+
 // A counter sitting at zero carries no information and would bury the rows
 // that do, so it is left out.
 func TestRuntimeViewDropsZeroCounters(t *testing.T) {

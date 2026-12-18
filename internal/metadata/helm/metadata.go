@@ -52,6 +52,9 @@ type Options struct {
 	OCIRegistries []OCIRegistry
 	Cooldown      CooldownPolicy
 	EvaluatedAt   time.Time
+	// Exempt reports whether cooldown lets a version of a chart through
+	// whatever its age (cooldown.exempt). Nil exempts none.
+	Exempt func(name, version string) bool
 	// OnMalformed is called synchronously for each release left out because
 	// it can't be read.
 	OnMalformed func(chart string, err error)
@@ -83,7 +86,8 @@ func Rewrite(body []byte, o Options) ([]byte, []string, error) {
 				}
 				continue
 			}
-			if inCooldown(o.Cooldown, chartName, chart.created, o.EvaluatedAt) {
+			if inCooldown(o.Cooldown, chartName, chart.created, o.EvaluatedAt) &&
+				(o.Exempt == nil || !o.Exempt(chartName, chart.version)) {
 				continue
 			}
 			for _, download := range chart.downloads {
@@ -159,6 +163,7 @@ type Lookup struct {
 // Entry is one release listed under a digest.
 type Entry struct {
 	Name      string
+	Version   string
 	Created   time.Time
 	Downloads []Download
 }
@@ -209,7 +214,7 @@ func BuildLookup(upstreamURL string, body []byte) (*Lookup, error) {
 }
 
 func (l *Lookup) add(chartName string, release *yaml.Node, chart chartRelease) {
-	entry := Entry{Name: chartName, Created: chart.created}
+	entry := Entry{Name: chartName, Version: chart.version, Created: chart.created}
 	if version := MappingValue(release, "version"); version != nil && version.Value != "" {
 		// helm takes the first release listed for a version.
 		key := Release{chartName, version.Value}
@@ -251,6 +256,7 @@ type download struct {
 }
 
 type chartRelease struct {
+	version   string
 	created   time.Time
 	digest    string
 	downloads []download
@@ -273,6 +279,9 @@ func parseRelease(chartName, upstreamURL string, release *yaml.Node) (chartRelea
 	}
 
 	chart := chartRelease{digest: digest}
+	if versionNode := MappingValue(release, "version"); versionNode != nil {
+		chart.version = versionNode.Value
+	}
 	if createdNode := MappingValue(release, "created"); createdNode != nil && createdNode.Value != "" {
 		chart.created, err = time.Parse(time.RFC3339Nano, createdNode.Value)
 		if err != nil {

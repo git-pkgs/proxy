@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/git-pkgs/cooldown"
+	"github.com/git-pkgs/proxy/internal/denylist"
 	"github.com/git-pkgs/registries/fetch"
 )
 
@@ -439,6 +440,21 @@ func TestNPMStreamedVersionMetadata(t *testing.T) {
 	}
 	if n := u.requests.Load(); n != 1 {
 		t.Errorf("upstream asked %d times, want once", n)
+	}
+}
+
+func TestNPMStreamedVersionMetadataDenied(t *testing.T) {
+	const reason = "GHSA-stream-1234-5678"
+	body := bigPackument(100)
+	u := newStreamUpstream(t, body)
+	proxy, _, handler := streamProxy(t, u)
+	proxy.MetadataMaxSize = int64(len(body) / 4)
+	setTestDenylistEntries(t, proxy, denylist.Entry{PURL: "pkg:npm/big@1.0.5", Reason: reason})
+
+	rec := serve(handler, "/big/1.0.5", nil)
+	want := ErrVersionDenied.Error() + ": pkg:npm/big@1.0.5 (reason: " + reason + ")"
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), want) {
+		t.Fatalf("status=%d body=%s, want 403 containing %q", rec.Code, rec.Body.String(), want)
 	}
 }
 

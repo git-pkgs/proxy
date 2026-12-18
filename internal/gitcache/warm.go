@@ -67,7 +67,6 @@ func (c *Cache) Warm(serves func(dir string) bool) {
 	}()
 }
 
-// warmEnabled reports whether Warm checks repositories at all.
 func (c *Cache) warmEnabled() bool {
 	return c.opts.WarmMaxIdle > 0 && c.warmInterval() >= warmMinInterval
 }

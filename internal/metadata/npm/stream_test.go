@@ -220,6 +220,10 @@ func TestLookupVersion(t *testing.T) {
 	if err != nil || !got.Abbreviated {
 		t.Errorf("abbreviated packument: %+v, %v", got, err)
 	}
+	got, err = LookupVersion(strings.NewReader(`{"versions":{"1.0.0":{"a":1},"1\u002e0.0":{"a":2}}}`), "1.0.0")
+	if err != nil || string(got.Entry) != `{"a":2}` {
+		t.Errorf("escaped duplicate key: %+v, %v", got, err)
+	}
 	if _, err := LookupVersion(strings.NewReader(`{"versions":{}`), "1.0.0"); err == nil {
 		t.Error("expected an error for truncated JSON")
 	}

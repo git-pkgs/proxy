@@ -209,3 +209,29 @@ func TestArchiveURL(t *testing.T) {
 		t.Errorf("ArchiveURL = %s", got)
 	}
 }
+
+func TestRewriteKeepsExemptVersions(t *testing.T) {
+	var filtered []string
+	out, err := Rewrite("demo", []byte(metadata), Options{
+		ProxyURL:    "https://proxy.example",
+		Cooldown:    &fixedPolicy{enabled: true, window: 3 * time.Hour},
+		EvaluatedAt: now,
+		Exempt:      func(name, version string) bool { return name == "demo" && version == "2.0.0" },
+		OnCooldownFilter: func(name, version string, _ time.Time) {
+			filtered = append(filtered, name+"@"+version)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := decode(t, out)
+	if got := versions(d); len(got) != 2 {
+		t.Fatalf("versions = %v, want both", got)
+	}
+	if d.Latest["version"] != "2.0.0" {
+		t.Errorf("latest = %v, want 2.0.0", d.Latest)
+	}
+	if len(filtered) != 0 {
+		t.Errorf("filtered = %v", filtered)
+	}
+}
