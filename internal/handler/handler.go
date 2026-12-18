@@ -1652,8 +1652,7 @@ var errStale304 = fmt.Errorf("upstream returned 304 but cached file is missing")
 // ForSourceResolution isolates candidate credentials from in-flight requests
 // and keeps the resolver deadline on cache misses.
 func (p *Proxy) ForSourceResolution(client *http.Client) *Proxy {
-	resolver := NewProxy(nil, p.Storage, nil, nil, p.Logger)
-	resolver.DB = p.DB
+	resolver := NewProxy(p.DB, p.Storage, nil, nil, p.Logger)
 	resolver.HTTPClient = client
 	resolver.CacheMetadata = p.CacheMetadata
 	resolver.MetadataTTL = p.MetadataTTL

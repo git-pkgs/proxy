@@ -8,6 +8,10 @@ import "time"
 // replicas stays behind it, so a store without SQL, such as a key-value
 // store, can implement it with a get, or a conditional put, per call.
 //
+// DiscardArtifact, DiscardMetadataCache and RecordCachedArtifact also queue
+// the storage path the record stops pointing at, as QueuePendingDelete does.
+// A store without transactions queues the path before it writes the record.
+//
 // Features that need more than that ask for one of the optional interfaces
 // below and are off when the Store doesn't implement it.
 type Store interface {
