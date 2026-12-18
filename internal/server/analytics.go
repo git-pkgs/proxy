@@ -231,6 +231,7 @@ func (s *Server) handleAnalytics(w http.ResponseWriter, r *http.Request) {
 		s.logger.Error("failed to gather runtime metrics", "error", err)
 	} else {
 		data.Runtime = runtimeView(snap, s.cfg != nil && s.cfg.UIFailureDetails)
+		data.Runtime.Uptime = s.uptime()
 		if s.cfg != nil && s.cfg.UIRequestSources {
 			data.Runtime.SourcesOn = true
 			data.Runtime.Sources = s.sources.Top(analyticsTopSources)

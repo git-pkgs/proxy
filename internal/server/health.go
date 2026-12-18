@@ -42,6 +42,10 @@ type HealthResponse struct {
 	// the RFC 3339 time until which it sends them nothing. A held host
 	// fails cache misses without contacting it and does not change Status.
 	UpstreamHolds map[string]string `json:"upstream_holds,omitempty"`
+	// StartedAt is the RFC 3339 time the proxy started, and UptimeSeconds
+	// how many whole seconds ago that was. A restart resets both.
+	StartedAt     string `json:"started_at,omitempty"`
+	UptimeSeconds *int64 `json:"uptime_seconds,omitempty"`
 }
 
 // formatHolds renders hold deadlines for the health report; nil when none.

@@ -8,6 +8,7 @@
             instead, and survives a restart — so a low count here alongside a large one
             above just means the proxy started recently.
         </p>
+        {{with .Uptime}}<p class="text-sm text-gray-500 dark:text-gray-400 mt-1">Running for <span class="font-medium text-gray-700 dark:text-gray-300">{{.For}}</span>, since {{.Since}}.</p>{{end}}
     </div>
 
     <div class="p-6 space-y-8">
