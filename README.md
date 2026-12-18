@@ -1485,7 +1485,7 @@ Registered when `cache_delete` is set. It has no authentication of its own.
 
 | Endpoint | Description |
 |----------|-------------|
-| `DELETE /api/cache/{ecosystem}/{name}/{version}` | Delete a version's cached files, or only `?filename=` |
+| `DELETE /api/cache/{ecosystem}/{name}/{version}` | Delete a version's cached files from the default upstream or `?repository=`, or only `?filename=` |
 | `DELETE /api/git/{upstream}/{repo}` | Delete a repository from the git cache |
 
 ### Enrichment API
@@ -1696,8 +1696,8 @@ The proxy serves a web UI under `/ui`. No separate frontend build is needed -- t
 - **Package browser** (`/ui/packages`) -- browse all cached packages with filtering by ecosystem and sorting by hits, size, name, or vulnerability count.
 - **Search** (`/ui/search?q=...`) -- search cached packages by name.
 - **Package detail** (`/ui/package/{ecosystem}/{name}`) -- metadata, license, vulnerabilities, and version list for a package. You can select two versions to compare.
-- **Version detail** (`/ui/package/{ecosystem}/{name}/{version}`) -- per-version metadata, integrity hash, artifact cache status, and hit counts.
-- **Source browser** (`/ui/package/{ecosystem}/{name}/{version}/browse`) -- browse files inside cached archives with syntax highlighting for text files and image previews.
+- **Version detail** (`/ui/package/{ecosystem}/{name}/{version}`) -- per-version metadata, integrity hash, artifact cache status, and hit counts. Files from a [named repository](docs/configuration.md#named-repositories) are listed in a group of their own.
+- **Source browser** (`/ui/package/{ecosystem}/{name}/{version}/browse`) -- browse files inside cached archives with syntax highlighting for text files and image previews. `?repository={name}` browses a named repository's files instead of the default upstream's; the version diff takes it too.
 - **Version diff** (`/ui/package/{ecosystem}/{name}/compare/{v1}...{v2}`) -- side-by-side diff of two cached versions showing added, removed, and changed files.
 - **Projects** (`/ui/projects`) -- with the [project inventory](docs/configuration.md#project-inventory) enabled, the package versions each repository's uploaded SBOM lists, marked when outdated. Package pages then show which projects use each version.
 

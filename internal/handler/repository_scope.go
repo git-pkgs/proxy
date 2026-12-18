@@ -57,3 +57,23 @@ func (s repositoryScope) filename(filename string) string {
 func (s repositoryScope) sharesVersions() bool {
 	return s == ""
 }
+
+// ArtifactRepository returns the named repository a cached artifact's file
+// name belongs to, "" for the default upstream, and the file name as the
+// repository's upstream serves it. The repository is told by name alone, so
+// files cached before it was pointed at another upstream count as its own.
+func ArtifactRepository(filename string) (repository, upstreamFilename string) {
+	rest, ok := strings.CutPrefix(filename, repositoryScopePrefix)
+	if !ok {
+		return "", filename
+	}
+	scope, upstreamFilename, ok := strings.Cut(rest, "/")
+	hashLen := 1 + hex.EncodedLen(repositoryScopeHashBytes)
+	if !ok || len(scope) <= hashLen || scope[len(scope)-hashLen] != '-' {
+		return "", filename
+	}
+	if _, err := hex.DecodeString(scope[len(scope)-hashLen+1:]); err != nil {
+		return "", filename
+	}
+	return scope[:len(scope)-hashLen], upstreamFilename
+}
