@@ -76,7 +76,8 @@ finish before shutdown, run `proxy quit`.
 
 | Config | Environment | Flag | Default | Description |
 |--------|-------------|------|---------|-------------|
-| `listen` | `PROXY_LISTEN` | `-listen` | `:8080` | Address to listen on |
+| `listen` | `PROXY_LISTEN` | `-listen` | `:8080` | Address to listen on, or `unix:/path/to/proxy.sock` for a [Unix socket](#unix-socket) |
+| `listen_mode` | `PROXY_LISTEN_MODE` | - | `0660` | Octal permissions of the Unix socket named by `listen` |
 | `base_url` | `PROXY_BASE_URL` | `-base-url` | `http://localhost:8080` | Public URL package managers use to reach this proxy |
 | `ui_base_url` | `PROXY_UI_URL` | - | (defaults to `base_url`) | Public URL where the web UI is reached. Set separately when the UI lives behind a different hostname than package endpoints (e.g. public domain vs Docker network alias). Used for canonical/og:url tags and the install guide banner. The proxy still serves package endpoints on the same listener, so any reverse proxy fronting the UI publicly should restrict the public route to `PathPrefix(/ui)` to avoid exposing package endpoints. |
 | `trust_forwarded_for` | `PROXY_TRUST_FORWARDED_FOR` | - | `false` | Attribute requests to the leftmost `X-Forwarded-For` entry instead of the TCP peer address, in the structured log, the access log and the request-source table on `/ui/analytics`. |
@@ -98,6 +99,40 @@ scanning:
 ```
 
 These are independent limits, not reserved time slices: a download approaching 10 minutes followed by a 16-minute scan would still exceed an 18-minute response deadline. Any reverse proxy in front of the server also needs sufficient timeout allowance. The upstream transport's existing response-header timeout remains unchanged.
+
+### Unix socket
+
+When the proxy runs behind nginx, Caddy or another reverse proxy on the same host, it can listen on a Unix socket instead of a TCP port:
+
+```yaml
+listen: "unix:/run/proxy/proxy.sock"
+listen_mode: "0660"
+base_url: "https://proxy.example.com"
+```
+
+The proxy creates the socket at startup and removes it on shutdown. A socket file left behind by a proxy that has exited is replaced; if another proxy is still serving on the path, startup fails. The directory must exist and be writable by the proxy's user.
+
+`listen_mode` sets the socket's permissions and defaults to `0660`, which admits the proxy's user and group. When the reverse proxy runs as another user, put it in the proxy's group, or set `listen_mode: "0666"` when the directory already limits who can reach the socket. Quote the value in YAML.
+
+`base_url` must be set: its default, `http://localhost:8080`, does not reach a proxy that listens on a socket alone. Set it to the URL the reverse proxy serves. Requests over the socket have no client address, so set `trust_forwarded_for: true` to attribute them by the reverse proxy's `X-Forwarded-For` header. Unix sockets are not supported on Windows.
+
+nginx:
+
+```nginx
+upstream proxy {
+    server unix:/run/proxy/proxy.sock;
+}
+```
+
+Caddy:
+
+```
+proxy.example.com {
+    reverse_proxy unix//run/proxy/proxy.sock
+}
+```
+
+`proxy status` and the startup log show the socket path as the listen address.
 
 ### Memory limit
 

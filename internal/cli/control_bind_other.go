@@ -4,4 +4,4 @@ package cli
 
 import "net"
 
-func bindControl(path string) (net.Listener, error) { return net.Listen("unix", path) }
+func bindSocket(path string) (net.Listener, error) { return net.Listen("unix", path) }

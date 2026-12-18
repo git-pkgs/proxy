@@ -489,7 +489,7 @@ func (s *Server) serve(listener net.Listener) error {
 		storageURL = u.Redacted()
 	}
 	s.logger.Info("starting server",
-		"listen", s.cfg.Listen,
+		"listen", s.cfg.ListenAddress(),
 		"base_url", s.cfg.BaseURL,
 		"ui_url", s.cfg.UIBaseURL,
 		"storage", storageURL,
