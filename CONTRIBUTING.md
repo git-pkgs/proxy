@@ -226,9 +226,9 @@ Open an issue before a bigger change: anything that changes behaviour users rely
 
 ## Releases
 
-A release is cut on the 1st and 15th of each month by `.github/workflows/monthly-release.yml` when `main` is green and something has merged since the last tag. It is a patch release, or a new minor version if a pull request labelled `breaking` was merged since then (a new major version from 1.0 on), so label pull requests that change behaviour users rely on.
+A release is cut twice a month, starting on the 1st and the 15th, by `.github/workflows/monthly-release.yml` when `main` is green and something has merged since the last tag. It is a patch release, or a new minor version if a pull request labelled `breaking` was merged since then (a new major version from 1.0 on), so label pull requests that change behaviour users rely on.
 
-GitHub can delay or drop a scheduled run, so the workflow is scheduled four times on those days, at 06:17, 10:17, 14:17 and 18:17 UTC. The first run that finds `main` green cuts the release, and a scheduled run does nothing when the last release was published less than two days ago. A run started by hand skips that check.
+GitHub can delay a scheduled run by many hours or drop it, so the workflow is scheduled every three hours, at 17 past, on the 1st to 4th and the 15th to 18th of each month. The first run that finds `main` green cuts the release. A scheduled run does nothing when a release was published since the 1st or 15th (UTC) of the current half month, or less than two days ago. A run started by hand skips those checks.
 
 A patch release is published on its own. A breaking release is created as a draft, without images or a chart: write the upgrade notes in it and publish it, which starts `publish.yml` for the images and the chart. Until then the scheduled runs release nothing. They also release nothing while the last tag has no release at all, which means its release run failed or is still going: fix or rerun that first.
 
