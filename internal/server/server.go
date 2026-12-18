@@ -389,6 +389,7 @@ func (s *Server) serve(listener net.Listener) error {
 
 	// Health, stats, and metrics endpoints
 	r.Get("/health", s.handleHealth)
+	r.Get("/favicon.ico", faviconHandler().ServeHTTP)
 	r.Get("/stats", s.handleStats)
 	r.Get("/openapi.json", s.handleOpenAPIJSON)
 	r.Get("/metrics", func(w http.ResponseWriter, r *http.Request) {
