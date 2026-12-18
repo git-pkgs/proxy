@@ -9,10 +9,9 @@ name: Fortnightly release
 # repository variable MONTHLY_RELEASE is "true".
 #
 # GitHub delays scheduled runs under load, by up to a day, and drops many of
-# them: on 1 and 15 December only one of four tries ran, each hours late. So
-# the schedule tries every three hours, off the hour, on the first four days
-# of each half of the month, and a run that finds a release published since
-# the 1st or 15th, or in the last two days, does nothing.
+# them, so the schedule tries every three hours, off the hour, on the first
+# four days of each half of the month, and a run that finds a release
+# published since the 1st or 15th, or in the last two days, does nothing.
 
 on:
   schedule:
