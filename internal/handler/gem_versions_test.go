@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/git-pkgs/cooldown"
+	"github.com/git-pkgs/proxy/internal/denylist"
 	"github.com/git-pkgs/proxy/internal/metadata/gem"
 	"github.com/git-pkgs/proxy/internal/storage"
 	"github.com/git-pkgs/registries/fetch"
@@ -140,8 +141,8 @@ func TestGemVersionsRewriteSharedThroughMetadataCache(t *testing.T) {
 }
 
 // /versions follows the cached compact index when it changes, whichever
-// instance fetched the new one, and goes back to upstream's lines once
-// nothing is held back.
+// instance fetched the new one, within gemVersionsRelistAfter, and goes back
+// to upstream's lines as soon as nothing is held back.
 func TestGemVersionsFollowCachedIndexChanges(t *testing.T) {
 	now := time.Now()
 	clock := now
@@ -166,9 +167,14 @@ func TestGemVersionsFollowCachedIndexChanges(t *testing.T) {
 	}
 
 	// Upstream drops 2.0.0 and lists 1.1.0, out of cooldown, and 3.0.0, in
-	// it. The first instance caches the new documents.
+	// it. The first instance caches the new documents. The second keeps its
+	// last rewrite for gemVersionsRelistAfter, then rebuilds it in the
+	// background while serving the last one.
 	registry.set(now, gemVersionAt("1.0.0", now.Add(-10*24*time.Hour)), gemVersionAt("1.1.0", now.Add(-5*24*time.Hour)), gemVersionAt("3.0.0", now.Add(-time.Hour)))
 	info = getGem(t, firstRouter, "/info/foo")
+	clock = now.Add(gemVersionsRelistAfter)
+	getGem(t, secondRouter, "/versions")
+	second.WaitForDetached()
 	if got, want := getGem(t, secondRouter, "/versions").Body.String(), header+"foo 1.0.0,1.1.0 "+gem.IndexMD5(info.Body.Bytes())+"\n"+bar; got != want {
 		t.Fatalf("/versions after the index changed =\n%q\nwant\n%q", got, want)
 	}
@@ -297,5 +303,88 @@ func TestGemVersionsReusesRewriteAndRecordsWithheld(t *testing.T) {
 	defer store.mu.Unlock()
 	if store.opens != opens+1 {
 		t.Fatalf("second /versions opened %d stored documents, want only /versions itself", store.opens-opens)
+	}
+}
+
+// A policy change takes effect on the next /versions request, which waits
+// for the rebuild instead of serving the overrides built for the old policy.
+func TestGemVersionsWaitsForRebuildAfterPolicyChange(t *testing.T) {
+	now := time.Now()
+	registry := &gemRegistry{}
+	registry.set(now, gemVersionAt("1.0.0", now.Add(-10*24*time.Hour)), gemVersionAt("2.0.0", now.Add(-time.Hour)))
+	upstream := httptest.NewServer(registry)
+	defer upstream.Close()
+
+	proxy, _, _, _ := setupTestProxy(t)
+	proxy.CacheMetadata = true
+	proxy.MetadataTTL = time.Hour
+	proxy.Cooldown = &cooldown.Config{Default: "3d"}
+	exempt := func(purl string) *denylist.Policy {
+		t.Helper()
+		policy, err := denylist.NewExemptions([]denylist.Entry{{PURL: purl}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return policy
+	}
+	proxy.CooldownExempt = exempt("pkg:gem/other@1.0.0")
+	router := NewGemHandlerWithUpstream(proxy, "http://proxy.test", upstream.URL).Routes()
+	getGem(t, router, "/info/foo")
+	if got := getGem(t, router, "/versions").Body.String(); !strings.Contains(got, "\nfoo 1.0.0 ") {
+		t.Fatalf("/versions = %q, want foo 2.0.0 held back", got)
+	}
+
+	proxy.CooldownExempt.Replace(exempt("pkg:gem/foo@2.0.0"))
+	registry.mu.Lock()
+	raw := string(registry.versions)
+	registry.mu.Unlock()
+	if got := getGem(t, router, "/versions").Body.String(); got != raw {
+		t.Fatalf("/versions after exempting foo 2.0.0 =\n%q\nwant upstream's\n%q", got, raw)
+	}
+}
+
+// A rebuild whose listing fails keeps the last overrides, and the next one
+// starts only once gemVersionsRelistAfter has passed again.
+func TestGemVersionsKeepsLastBuildWhenListingFails(t *testing.T) {
+	now := time.Now()
+	clock := now
+	registry := &gemRegistry{}
+	registry.set(now, gemVersionAt("1.0.0", now.Add(-10*24*time.Hour)), gemVersionAt("2.0.0", now.Add(-time.Hour)))
+	upstream := httptest.NewServer(registry)
+	defer upstream.Close()
+
+	proxy, db, _, _ := setupTestProxy(t)
+	proxy.CacheMetadata = true
+	proxy.MetadataTTL = time.Hour
+	proxy.Cooldown = &cooldown.Config{Default: "3d"}
+	proxy.now = func() time.Time { return clock }
+	h := NewGemHandlerWithUpstream(proxy, "http://proxy.test", upstream.URL)
+	router := h.Routes()
+	getGem(t, router, "/info/foo")
+	want := getGem(t, router, "/versions").Body.String()
+	if !strings.Contains(want, "\nfoo 1.0.0 ") {
+		t.Fatalf("/versions = %q, want foo 2.0.0 held back", want)
+	}
+
+	if _, err := db.Exec("ALTER TABLE metadata_cache RENAME TO metadata_cache_gone"); err != nil {
+		t.Fatal(err)
+	}
+	clock = now.Add(gemVersionsRelistAfter)
+	if got := getGem(t, router, "/versions").Body.String(); got != want {
+		t.Fatalf("/versions while relisting =\n%q\nwant\n%q", got, want)
+	}
+	proxy.WaitForDetached()
+	h.versions.mu.Lock()
+	attempted := h.versions.attempted
+	h.versions.mu.Unlock()
+
+	clock = clock.Add(gemVersionsRelistAfter / 2)
+	if got := getGem(t, router, "/versions").Body.String(); got != want {
+		t.Fatalf("/versions after a failed listing =\n%q\nwant\n%q", got, want)
+	}
+	h.versions.mu.Lock()
+	defer h.versions.mu.Unlock()
+	if !h.versions.attempted.Equal(attempted) || h.versions.building != nil {
+		t.Fatalf("/versions started another rebuild within %v of the failed one", gemVersionsRelistAfter)
 	}
 }

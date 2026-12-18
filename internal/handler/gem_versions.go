@@ -19,10 +19,7 @@ const (
 	gemVersionsReadConcurrency = 8
 	gemVersionsReadTimeout     = 30 * time.Second
 	gemVersionsRetryAfter      = time.Minute
-	// Instances date the rows they write by their own clocks, so a changed
-	// row can leave MetadataCacheStamp as it was; the cache is listed again
-	// after this long regardless.
-	gemVersionsRelistAfter = 30 * time.Second
+	gemVersionsRelistAfter     = 5 * time.Second
 )
 
 // Cache keys of the documents a gem's filtered compact index is made from,
@@ -33,31 +30,42 @@ const (
 	gemTimesKeySuffix = ".json"
 )
 
-// gemVersionsState holds the overrides /versions was last rewritten with and
-// the rebuild running, if any. indexes is only used by the rebuild.
+// gemVersionsState holds the overrides /versions was last rewritten with,
+// when the last rebuild started and for which policies, and the rebuild
+// running, if any. indexes is only used by the rebuild.
 type gemVersionsState struct {
-	mu       sync.Mutex
-	built    *gemVersionsBuild
-	building chan struct{}
+	mu                sync.Mutex
+	built             *gemVersionsBuild
+	attempted         time.Time
+	attemptedPolicies gemPolicies
+	building          chan struct{}
 
 	indexes map[string]gemIndexState
 	last    string
 }
 
-// gemVersionsBuild is the result of a rebuild, valid while the gem rows of
-// the metadata cache keep stamp and the policies stay the same, until
-// expires if that is set.
 type gemVersionsBuild struct {
-	listedAt  time.Time
-	stamp     string
 	policies  gemPolicies
 	expires   time.Time
 	overrides map[string]gem.FilteredIndex
 }
 
-func (b *gemVersionsBuild) current(stamp string, policies gemPolicies, now time.Time) bool {
-	return b != nil && b.stamp == stamp && b.policies == policies && now.Sub(b.listedAt) < gemVersionsRelistAfter &&
-		(b.expires.IsZero() || now.Before(b.expires))
+func (b *gemVersionsBuild) usable(policies gemPolicies, now time.Time) bool {
+	return b != nil && b.policies == policies && (b.expires.IsZero() || now.Before(b.expires))
+}
+
+// rebuildDue reports whether the overrides should be rebuilt: the last
+// rebuild started more than gemVersionsRelistAfter ago, or for other
+// policies, or before the last build expired.
+func (s *gemVersionsState) rebuildDue(policies gemPolicies, now time.Time) bool {
+	if s.building != nil {
+		return false
+	}
+	if s.attempted.IsZero() || now.Sub(s.attempted) >= gemVersionsRelistAfter || s.attemptedPolicies != policies {
+		return true
+	}
+	b := s.built
+	return b != nil && !b.expires.IsZero() && !now.Before(b.expires) && s.attempted.Before(b.expires)
 }
 
 type gemIndexState struct {
@@ -84,73 +92,75 @@ func (h *GemHandler) policies() gemPolicies {
 }
 
 // cachedFilteredIndexes returns, by gem name, the compact indexes in the
-// metadata cache that cooldown filters, or nil when there are none or they
-// can't be listed. When the cache changed since the last rebuild, it starts
-// one unless one is running, and waits for it until ctx ends.
+// metadata cache that cooldown filters. It rebuilds them in the background
+// every gemVersionsRelistAfter, and serves the last build meanwhile unless
+// the policies changed or a version it held back has become available since;
+// then it waits for the rebuild until ctx ends.
 func (h *GemHandler) cachedFilteredIndexes(ctx context.Context) (map[string]gem.FilteredIndex, error) {
 	p := h.proxy
 	if !p.cooldownEnabled() || p.DB == nil || p.Storage == nil {
 		return nil, nil
 	}
-	stamp, err := p.DB.MetadataCacheStamp("gem")
-	if err != nil {
-		p.Logger.Warn("failed to check cached gem metadata", "error", err)
-		return nil, nil
-	}
-	policies := h.policies()
-
 	s := &h.versions
-	s.mu.Lock()
-	if s.built.current(stamp, policies, p.clock()) {
-		built := s.built
+	for {
+		policies, now := h.policies(), p.clock()
+		s.mu.Lock()
+		if s.rebuildDue(policies, now) {
+			h.startVersionsRebuild(policies, now)
+		}
+		built, done := s.built, s.building
 		s.mu.Unlock()
-		return built.overrides, nil
-	}
-	done := s.building
-	if done == nil {
-		done = make(chan struct{})
-		s.building = done
-		p.goDetached(func() {
-			built := h.rebuildVersions(stamp, policies)
-			s.mu.Lock()
-			s.built, s.building = built, nil
-			s.mu.Unlock()
-			close(done)
-		})
-	}
-	s.mu.Unlock()
 
-	select {
-	case <-done:
-	case <-ctx.Done():
-		return nil, ctx.Err()
+		switch {
+		case built.usable(policies, now):
+			return built.overrides, nil
+		case done == nil:
+			return nil, nil
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.built == nil {
-		return nil, nil
-	}
-	return s.built.overrides, nil
+}
+
+// startVersionsRebuild runs rebuildVersions on a goroutine of its own. A
+// listing that fails leaves the last build in place. s.mu is held.
+func (h *GemHandler) startVersionsRebuild(policies gemPolicies, now time.Time) {
+	s := &h.versions
+	done := make(chan struct{})
+	s.building, s.attempted, s.attemptedPolicies = done, now, policies
+	h.proxy.goDetached(func() {
+		built, err := h.rebuildVersions(policies)
+		s.mu.Lock()
+		if err == nil {
+			s.built = built
+		}
+		s.building = nil
+		s.mu.Unlock()
+		close(done)
+	})
 }
 
 // rebuildVersions lists the gem rows of the metadata cache and filters the
 // documents of each gem whose documents or policies changed since the last
-// rebuild. It returns nil when the cache can't be listed.
+// rebuild.
 //
 // A versions API document that is older than the compact index can miss its
 // newest versions. /info/{name} then fetches it again, and lets through
 // versions still missing; here they are let through too.
-func (h *GemHandler) rebuildVersions(stamp string, policies gemPolicies) *gemVersionsBuild {
+func (h *GemHandler) rebuildVersions(policies gemPolicies) (*gemVersionsBuild, error) {
 	p := h.proxy
 	indexes, err := p.DB.MetadataCacheWithPrefix("gem", gemIndexKeyPrefix)
 	if err != nil {
 		p.Logger.Warn("failed to list cached gem compact indexes", "error", err)
-		return nil
+		return nil, err
 	}
 	timesRows, err := p.DB.MetadataCacheWithPrefix("gem", gemTimesKeyPrefix)
 	if err != nil {
 		p.Logger.Warn("failed to list cached gem versions documents", "error", err)
-		return nil
+		return nil, err
 	}
 	times := make(map[string]*database.MetadataCacheEntry, len(timesRows))
 	for i := range timesRows {
@@ -203,11 +213,12 @@ func (h *GemHandler) rebuildVersions(stamp string, policies gemPolicies) *gemVer
 	}
 	s.indexes = next
 
-	built := &gemVersionsBuild{listedAt: now, stamp: stamp, policies: policies, overrides: make(map[string]gem.FilteredIndex)}
+	built := &gemVersionsBuild{policies: policies, overrides: make(map[string]gem.FilteredIndex)}
 	for name, state := range next {
-		if state.index != nil {
-			built.overrides[name] = *state.index
+		if state.index == nil {
+			continue
 		}
+		built.overrides[name] = *state.index
 		if !state.expires.IsZero() && (built.expires.IsZero() || state.expires.Before(built.expires)) {
 			built.expires = state.expires
 		}
@@ -219,7 +230,7 @@ func (h *GemHandler) rebuildVersions(stamp string, policies gemPolicies) *gemVer
 	if len(built.overrides) == 0 {
 		built.overrides = nil
 	}
-	return built
+	return built, nil
 }
 
 type gemCachedDocuments struct {
