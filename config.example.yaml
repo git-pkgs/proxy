@@ -248,6 +248,13 @@ upstream:
   # maven_repositories:
   #   grails: "https://repo.grails.org/grails/restricted"
 
+  # Maven groups served only from one of maven_repositories, by group ID
+  # prefix, or refused with "deny". Matching groups are never looked up on
+  # maven or gradle_plugin_portal.
+  # maven_routes:
+  #   "com.example": internal
+  #   "com.example.legacy": deny
+
   # Gradle Plugin Portal Maven URL (fallback for plugin marker artifacts)
   gradle_plugin_portal: "https://plugins.gradle.org/m2"
 

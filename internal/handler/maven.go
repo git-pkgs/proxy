@@ -90,8 +90,9 @@ func (h *MavenHandler) WithRoutes(routes map[string]string) *MavenHandler {
 const mavenRouteDeny = "deny"
 
 // MavenRoute returns the route of the longest groupId prefix that a
-// repository path, or a package spelled group/artifact, is under. Segments are split on '/' and '.', so
-// com/example/x, com.example/x and com//example/x all match "com.example".
+// repository path, or a package spelled group/artifact, is under. Segments
+// are split on '/' and '.', so com/example/x, com.example/x and
+// com//example/x all match "com.example".
 // With routes set, '%', '\', ';', ".." and anything but printable ASCII
 // are denied: com%2Fexample, com;x=1/example, x/../com/example and
 // com\xc0\xafexample (overlong UTF-8 for '/') could reach an upstream as
