@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/proxy/internal/records"
 )
 
 // The root index can exceed the metadata buffer. Keep its response headers
@@ -59,9 +59,9 @@ func (h *PyPIHandler) unsharedSimpleRoot(req *http.Request) (*http.Response, err
 	return h.proxy.HTTPClient.Do(req)
 }
 
-func (h *PyPIHandler) freshSimpleRoot(ctx context.Context, key string) (*http.Response, *database.MetadataCacheEntry) {
+func (h *PyPIHandler) freshSimpleRoot(ctx context.Context, key string) (*http.Response, *records.MetadataEntry) {
 	entry, _ := h.proxy.DB.GetMetadataCache("pypi", key)
-	if entry == nil || !entry.FetchedAt.Valid || time.Since(entry.FetchedAt.Time) >= h.proxy.MetadataTTL {
+	if entry == nil || entry.FetchedAt.IsZero() || time.Since(entry.FetchedAt) >= h.proxy.MetadataTTL {
 		return nil, entry
 	}
 	cached, err := h.openSimpleRoot(ctx, key, entry)
@@ -136,17 +136,17 @@ func (h *PyPIHandler) storeSimpleRoot(req *http.Request, key string, resp *http.
 // confirmSimpleRoot records that upstream confirmed the stored root page
 // entry describes with 304, and reports whether the row still describes it.
 // Confirming the row also marks it served.
-func (h *PyPIHandler) confirmSimpleRoot(key string, entry *database.MetadataCacheEntry) bool {
-	row, err := h.proxy.DB.ConfirmMetadataCache("pypi", key, entry.ContentDigest.String, "", time.Now())
+func (h *PyPIHandler) confirmSimpleRoot(key string, entry *records.MetadataEntry) bool {
+	row, err := h.proxy.DB.ConfirmMetadataCache("pypi", key, entry.ContentDigest, "", time.Now())
 	if err != nil || row == nil {
 		return false
 	}
-	metrics.RecordMetadataCacheHit("pypi", int(entry.Size.Int64))
+	metrics.RecordMetadataCacheHit("pypi", metadataHitBytes(entry))
 	return true
 }
 
 // Read validators from the stored headers so existing root entries can be revalidated.
-func (h *PyPIHandler) revalidateSimpleRoot(req *http.Request, key string, entry *database.MetadataCacheEntry, cached *http.Response, failedElsewhere bool) (*http.Response, bool, error) {
+func (h *PyPIHandler) revalidateSimpleRoot(req *http.Request, key string, entry *records.MetadataEntry, cached *http.Response, failedElsewhere bool) (*http.Response, bool, error) {
 	p := h.proxy
 	ctx := req.Context()
 	if cached == nil {
@@ -235,8 +235,8 @@ func supersedesSimpleRoot(resp *http.Response) bool {
 }
 
 // A denial or a private replacement rules out serving the previous public listing on a later outage.
-func (h *PyPIHandler) discardSimpleRoot(key string, entry *database.MetadataCacheEntry) {
-	if err := h.proxy.DB.DiscardMetadataCache("pypi", key, entry.StoragePath, entry.ContentDigest.String); err != nil {
+func (h *PyPIHandler) discardSimpleRoot(key string, entry *records.MetadataEntry) {
+	if err := h.proxy.DB.DiscardMetadataCache("pypi", key, entry.StoragePath, entry.ContentDigest); err != nil {
 		h.proxy.Logger.Warn("failed to discard PyPI root index", "key", key, "error", err)
 	}
 }
@@ -303,7 +303,7 @@ func cacheableSimpleRoot(resp *http.Response) bool {
 	return true
 }
 
-func (h *PyPIHandler) openSimpleRoot(ctx context.Context, key string, entry *database.MetadataCacheEntry) (*http.Response, error) {
+func (h *PyPIHandler) openSimpleRoot(ctx context.Context, key string, entry *records.MetadataEntry) (*http.Response, error) {
 	body, err := h.proxy.openMetadataEntry(ctx, "pypi", key, entry)
 	if err != nil {
 		return nil, err
@@ -316,13 +316,13 @@ func (h *PyPIHandler) openSimpleRoot(ctx context.Context, key string, entry *dat
 		return nil, err
 	}
 	n := int64(http.DefaultMaxHeaderBytes) - limit.N - int64(reader.Buffered())
-	if n > entry.Size.Int64 {
+	if n > entry.Size {
 		_ = body.Close()
 		return nil, errors.New("invalid cached Simple index headers")
 	}
 	// reader may already hold the beginning of the body.
 	limit.N = 0
-	return &http.Response{StatusCode: http.StatusOK, Header: http.Header(headers), ContentLength: entry.Size.Int64 - n,
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header(headers), ContentLength: entry.Size - n,
 		Body: struct {
 			io.Reader
 			io.Closer

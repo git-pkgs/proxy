@@ -88,8 +88,8 @@ jobs:
   # doesn't show that they run there. The backends and drivers are wired in
   # by internal/server and internal/cli, which are left out.
   #
-  # Prometheus builds for wasip1, so the build doesn't notice it. The second
-  # step looks at the dependencies instead.
+  # Prometheus and the database package build for wasip1, so the build
+  # doesn't notice them. The steps after it look at the dependencies instead.
   wasm:
     name: wasm build
     runs-on: ubuntu-latest
@@ -107,7 +107,7 @@ jobs:
         env:
           GOOS: wasip1
           GOARCH: wasm
-        run: go build ./internal/metadata/... ./internal/config ./internal/denylist ./internal/packageurl ./internal/storage ./internal/database ./internal/handler ./internal/mirror ./internal/maintenance
+        run: go build ./internal/metadata/... ./internal/config ./internal/denylist ./internal/packageurl ./internal/storage ./internal/database ./internal/records ./internal/handler ./internal/mirror ./internal/maintenance
 
       - name: Check that the handlers don't depend on Prometheus
         env:
@@ -117,6 +117,16 @@ jobs:
           deps=$(go list -deps ./internal/handler ./internal/mirror ./internal/maintenance)
           if grep prometheus <<<"$deps"; then
             echo "::error::internal/handler, internal/mirror or internal/maintenance depends on the Prometheus packages above. Record through internal/metrics instead."
+            exit 1
+          fi
+
+      - name: Check that the handlers don't depend on the database
+        env:
+          GOOS: wasip1
+          GOARCH: wasm
+        run: |
+          if go list -deps ./internal/handler | grep -x github.com/git-pkgs/proxy/internal/database; then
+            echo "::error::internal/handler depends on internal/database. Reach records through records.Store instead."
             exit 1
           fi
 

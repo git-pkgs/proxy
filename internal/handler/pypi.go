@@ -369,11 +369,11 @@ func (h *PyPIHandler) simpleDigest(r *http.Request, name, filename string) strin
 	for _, project := range slices.Compact([]string{normalized, name}) {
 		key := h.scope.key(pypiSimpleCacheKey(project, pypiSimpleJSON))
 		entry, hit := h.proxy.cachedMetadataState(r.Context(), "pypi", key, nil)
-		if hit == nil || entry.UpstreamURL.String != h.upstreamURL+"/simple/"+project+"/" {
+		if hit == nil || entry.UpstreamURL != h.upstreamURL+"/simple/"+project+"/" {
 			continue
 		}
 		target := h.downloadURL + "/" + r.PathValue("path")
-		if sum := pypi.SimpleFileSHA256(hit.body, filename, target, entry.UpstreamURL.String); sum != "" {
+		if sum := pypi.SimpleFileSHA256(hit.body, filename, target, entry.UpstreamURL); sum != "" {
 			return "sha256:" + sum
 		}
 	}

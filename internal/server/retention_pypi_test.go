@@ -50,7 +50,7 @@ func newPyPIRetentionProxy(t *testing.T, upstream *httptest.Server) (*httptest.S
 	// default fetcher refuses.
 	fetcher := fetch.NewFetcher(fetch.WithHTTPClient(upstream.Client()), fetch.WithMaxRetries(0))
 	t.Cleanup(func() { _ = fetcher.Close() })
-	proxy := handler.NewProxy(db, store, fetcher, fetch.NewResolver(), discardLogger())
+	proxy := handler.NewProxy(db.Records(), store, fetcher, fetch.NewResolver(), discardLogger())
 	proxy.HTTPClient = upstream.Client()
 	h := handler.NewPyPIHandlerWithUpstreams(proxy, "http://proxy.test", upstream.URL, upstream.URL)
 	srv := httptest.NewServer(h.Routes())

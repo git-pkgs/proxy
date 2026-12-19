@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/git-pkgs/proxy/internal/records"
+
 	"github.com/jmoiron/sqlx"
 )
 
@@ -37,16 +39,7 @@ var imagePruneHook func(point string)
 
 // ImageManifest is what one container image manifest of a repository
 // references.
-type ImageManifest struct {
-	// PackagePURL is the repository as its blobs are cached.
-	PackagePURL string
-	Digest      string
-	// Refs are the digests of the manifests or blobs it references.
-	Refs []string
-	// TaggedAt is when a tag was last found to point at the manifest, or
-	// zero for one only asked for by digest.
-	TaggedAt time.Time
-}
+type ImageManifest = records.ImageManifest
 
 // imageReader is the database or a transaction on it.
 type imageReader interface {

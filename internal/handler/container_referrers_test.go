@@ -126,7 +126,7 @@ func TestContainerHandler_ReferrersRevalidatesWithETag(t *testing.T) {
 	if err != nil || entry == nil {
 		t.Fatalf("cached row = %v, %v, want one", entry, err)
 	}
-	entry.FetchedAt.Time = time.Now().Add(-2 * time.Hour)
+	entry.FetchedAt = time.Now().Add(-2 * time.Hour)
 	if err := proxy.DB.UpsertMetadataCache(entry); err != nil {
 		t.Fatalf("ageing cached row: %v", err)
 	}

@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/git-pkgs/proxy/internal/database"
+	"github.com/git-pkgs/proxy/internal/records"
 )
 
 // metadataStoragePath builds the storage path for cached metadata. Cache
@@ -47,7 +47,7 @@ func isSHA256Hex(s string) bool {
 // migrateLegacyMetadataEntry handles a cache row whose blob is still at its
 // legacy, unhashed path. On a case-insensitive filesystem keys differing only
 // in case shared that blob, so it is served only if it matches the row's digest.
-func (p *Proxy) migrateLegacyMetadataEntry(ctx context.Context, ecosystem, cacheKey string, entry *database.MetadataCacheEntry) *database.MetadataCacheEntry {
+func (p *Proxy) migrateLegacyMetadataEntry(ctx context.Context, ecosystem, cacheKey string, entry *records.MetadataEntry) *records.MetadataEntry {
 	if entry == nil || p.Storage == nil {
 		return entry
 	}
@@ -57,13 +57,13 @@ func (p *Proxy) migrateLegacyMetadataEntry(ctx context.Context, ecosystem, cache
 		return entry
 	}
 	var matches bool
-	if entry.ContentDigest.Valid {
+	if entry.ContentDigest != "" {
 		digest, err := p.storedDigest(ctx, legacy)
 		if err != nil {
 			p.Logger.Warn("failed to read legacy metadata blob", "ecosystem", ecosystem, "key", cacheKey, "error", err)
 			return nil
 		}
-		matches = digest == entry.ContentDigest.String
+		matches = digest == entry.ContentDigest
 	}
 	if !matches {
 		if err := p.DB.ForgetMetadataDocument(ecosystem, cacheKey, legacy, hashed); err != nil {
@@ -98,7 +98,7 @@ func (p *Proxy) storedDigest(ctx context.Context, path string) (string, error) {
 
 // moveLegacyMetadataBlob copies entry's verified blob from legacy to hashed
 // and points the row there, reporting whether it did.
-func (p *Proxy) moveLegacyMetadataBlob(ctx context.Context, entry *database.MetadataCacheEntry, legacy, hashed string) bool {
+func (p *Proxy) moveLegacyMetadataBlob(ctx context.Context, entry *records.MetadataEntry, legacy, hashed string) bool {
 	logFailure := func(err error) {
 		p.Logger.Warn("failed to move legacy metadata blob", "ecosystem", entry.Ecosystem, "key", entry.Name, "error", err)
 	}
@@ -113,11 +113,11 @@ func (p *Proxy) moveLegacyMetadataBlob(ctx context.Context, entry *database.Meta
 		logFailure(err)
 		return false
 	}
-	if "sha256:"+hash != entry.ContentDigest.String {
+	if "sha256:"+hash != entry.ContentDigest {
 		logFailure(fmt.Errorf("blob changed while being copied"))
 		return false
 	}
-	moved, err := p.DB.MoveMetadataCache(entry.Ecosystem, entry.Name, legacy, hashed, entry.ContentDigest.String)
+	moved, err := p.DB.MoveMetadataCache(entry.Ecosystem, entry.Name, legacy, hashed, entry.ContentDigest)
 	if err != nil {
 		logFailure(err)
 		return false

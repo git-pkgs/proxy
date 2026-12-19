@@ -182,14 +182,14 @@ func testSimpleRootRevalidation(t *testing.T, accept string) {
 			t.Fatalf("response = %d %q %v, want original listing (stale=%v)", w.Code, w.Body.String(), w.Header(), stale)
 		}
 	}
-	expireMetadata(t, p.DB, "pypi", key)
+	expireMetadata(t, dbOf(p), "pypi", key)
 	state = http.StatusNotModified
 	check(simpleRootRequest(routes, accept), false)
 	check(simpleRootRequest(routes, accept), false)
 	if calls != 2 {
 		t.Fatalf("GETs after revalidation and fresh hit = %d, want 2", calls)
 	}
-	expireMetadata(t, p.DB, "pypi", key)
+	expireMetadata(t, dbOf(p), "pypi", key)
 	state = http.StatusServiceUnavailable
 	check(simpleRootRequest(routes, accept), true)
 	state = 0
@@ -304,7 +304,7 @@ func TestSimpleRootRetries304WithCorruptCache(t *testing.T) {
 	routes := h.Routes()
 	first := simpleRootRequest(routes, pypiSimpleJSON)
 	key := hashedCacheKey("simple-root", h.upstreamURL+"/simple/", pypiSimpleJSON)
-	expireMetadata(t, p.DB, "pypi", key)
+	expireMetadata(t, dbOf(p), "pypi", key)
 	entry, err := p.DB.GetMetadataCache("pypi", key)
 	if err != nil || entry == nil {
 		t.Fatalf("root cache entry = %v, %v", entry, err)
@@ -351,14 +351,14 @@ func TestSimpleRootUpdatesHeadersOnRevalidation(t *testing.T) {
 	routes := h.Routes()
 	simpleRootRequest(routes, accept)
 	key := hashedCacheKey("simple-root", h.upstreamURL+"/simple/", accept)
-	expireMetadata(t, p.DB, "pypi", key)
+	expireMetadata(t, dbOf(p), "pypi", key)
 	for range 2 {
 		w := simpleRootRequest(routes, accept)
 		if w.Code != http.StatusOK || w.Header().Get("X-PyPI-Last-Serial") != "45" || calls != 3 {
 			t.Fatalf("response = %d %v, GETs = %d", w.Code, w.Header(), calls)
 		}
 	}
-	expireMetadata(t, p.DB, "pypi", key)
+	expireMetadata(t, dbOf(p), "pypi", key)
 	if w := simpleRootRequest(routes, accept); w.Code != http.StatusBadGateway {
 		t.Errorf("offline with must-revalidate = %d", w.Code)
 	}

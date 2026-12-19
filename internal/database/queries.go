@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/git-pkgs/proxy/internal/records"
+
 	"github.com/git-pkgs/purl"
 )
 
@@ -431,7 +433,7 @@ func notPushed(a *Artifact) *writeGuard {
 
 // ErrLocalArtifactExists is returned when an artifact would replace one that
 // was pushed to the proxy. Pushed artifacts are only removed by deleting them.
-var ErrLocalArtifactExists = errors.New("a pushed artifact already exists")
+var ErrLocalArtifactExists = records.ErrLocalArtifactExists
 
 // RecordCachedArtifact records an artifact fetched from an upstream together
 // with its package and version, in one transaction. If the artifact was
@@ -1481,6 +1483,13 @@ func (db *DB) ExpireMetadataCache(ecosystem string, names []string, cutoff time.
 		expired = append(expired, got...)
 	}
 	return expired, nil
+}
+
+// ExpireMetadataEntry is ExpireMetadataCache for the one row of ecosystem
+// and name, whenever it was fetched.
+func (db *DB) ExpireMetadataEntry(ecosystem, name string) error {
+	_, err := db.ExpireMetadataCache(ecosystem, []string{name}, time.Now())
+	return err
 }
 
 // ExpireAllMetadataCache is ExpireMetadataCache for every row of ecosystem,

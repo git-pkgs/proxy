@@ -105,8 +105,8 @@ func TestSharedHoldStopsOtherInstance(t *testing.T) {
 	t.Cleanup(func() { _ = dbB.Close() })
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	store := newMockStorage()
-	a := NewProxy(dbA, store, &mockFetcher{}, fetch.NewResolver(), logger)
-	b := NewProxy(dbB, store, &mockFetcher{}, fetch.NewResolver(), logger)
+	a := NewProxy(dbA.Records(), store, &mockFetcher{}, fetch.NewResolver(), logger)
+	b := NewProxy(dbB.Records(), store, &mockFetcher{}, fetch.NewResolver(), logger)
 
 	u := newLimitedUpstream(t, false)
 	useSharedGate(a, dbA, u)

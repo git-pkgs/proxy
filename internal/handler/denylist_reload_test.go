@@ -86,7 +86,7 @@ func TestDenylistReplaceRefiltersCachedMetadata(t *testing.T) {
 // here goes from a denylist back to the same one, so the key is the same
 // before and after.
 func TestRewriteDuringDenylistReplaceIsNotCached(t *testing.T) {
-	proxy, db, _, _ := setupTestProxy(t)
+	proxy, _, _, _ := setupTestProxy(t)
 	proxy.CacheMetadata = true
 	proxy.MetadataTTL = time.Hour
 	proxy.SetMetadataRewriteCacheSize(1 << 20)
@@ -103,11 +103,11 @@ func TestRewriteDuringDenylistReplaceIsNotCached(t *testing.T) {
 
 	body := []byte(`{"name":"demo"}`)
 	proxy.cacheMetadataBlob(t.Context(), "npm", "demo", metadataStoragePath("npm", "demo"), &upstreamMetadata{body: body})
-	entry, err := db.GetMetadataCache("npm", "demo")
+	entry, err := proxy.DB.GetMetadataCache("npm", "demo")
 	if err != nil || entry == nil {
 		t.Fatalf("metadata row = %+v, %v", entry, err)
 	}
-	digest := entry.ContentDigest.String
+	digest := entry.ContentDigest
 
 	cases := map[string]func(during func()) (rewrittenMetadata, error){
 		"in memory": func(during func()) (rewrittenMetadata, error) {

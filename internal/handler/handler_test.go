@@ -203,7 +203,7 @@ func setupTestProxy(t testing.TB) (*Proxy, *database.DB, *mockStorage, *mockFetc
 	resolver := fetch.NewResolver()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
-	proxy := NewProxy(db, store, fetcher, resolver, logger)
+	proxy := NewProxy(db.Records(), store, fetcher, resolver, logger)
 	proxy.HTTPClient.Transport = localOnlyTransport{}
 	return proxy, db, store, fetcher
 }
@@ -1170,7 +1170,7 @@ func TestNewProxy_NilLogger(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 
-	proxy := NewProxy(db, newMockStorage(), &mockFetcher{}, fetch.NewResolver(), nil)
+	proxy := NewProxy(db.Records(), newMockStorage(), &mockFetcher{}, fetch.NewResolver(), nil)
 	if proxy.Logger == nil {
 		t.Error("Logger should be set to default when nil is passed")
 	}
@@ -1571,8 +1571,8 @@ func TestProxyCachedRecordsUpstreamURL(t *testing.T) {
 	if err != nil || entry == nil {
 		t.Fatalf("GetMetadataCache: %+v, %v", entry, err)
 	}
-	if entry.UpstreamURL.String != upstream.URL+"/test" {
-		t.Errorf("upstream_url = %q, want %q", entry.UpstreamURL.String, upstream.URL+"/test")
+	if entry.UpstreamURL != upstream.URL+"/test" {
+		t.Errorf("upstream_url = %q, want %q", entry.UpstreamURL, upstream.URL+"/test")
 	}
 }
 
@@ -1595,7 +1595,7 @@ func TestProxyCachedRecordsUpstreamURLOnNotModified(t *testing.T) {
 	proxy.HTTPClient = upstream.Client()
 
 	proxy.ProxyCached(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/test", nil), upstream.URL+"/test", "test-eco", "url-304-key")
-	if _, err := proxy.DB.Exec("UPDATE metadata_cache SET upstream_url = NULL"); err != nil {
+	if _, err := dbOf(proxy).Exec("UPDATE metadata_cache SET upstream_url = NULL"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1608,7 +1608,7 @@ func TestProxyCachedRecordsUpstreamURLOnNotModified(t *testing.T) {
 	if err != nil || entry == nil {
 		t.Fatalf("GetMetadataCache: %+v, %v", entry, err)
 	}
-	if entry.UpstreamURL.String != upstream.URL+"/test" {
-		t.Errorf("upstream_url after a 304 = %q, want %q", entry.UpstreamURL.String, upstream.URL+"/test")
+	if entry.UpstreamURL != upstream.URL+"/test" {
+		t.Errorf("upstream_url after a 304 = %q, want %q", entry.UpstreamURL, upstream.URL+"/test")
 	}
 }

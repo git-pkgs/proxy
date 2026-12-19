@@ -35,7 +35,7 @@ func TestProtocolHandlersRejectDotSegments(t *testing.T) {
 	client := &http.Client{Transport: transport}
 	fetcher := fetch.NewFetcher(fetch.WithHTTPClient(client), fetch.WithMaxRetries(0))
 	t.Cleanup(func() { _ = fetcher.Close() })
-	proxy := handler.NewProxy(db, store, fetcher, fetch.NewResolver(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	proxy := handler.NewProxy(db.Records(), store, fetcher, fetch.NewResolver(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	proxy.HTTPClient = client
 
 	cfg := config.Default()

@@ -211,15 +211,15 @@ func (h *ContainerHandler) loadContainerManifestForAccept(ctx context.Context, r
 // single-platform response is visible only to the Accept variant that got it.
 func (h *ContainerHandler) loadResolvedContainerManifest(ctx context.Context, registryURL, name, accept, cacheAccept, cacheKey string, cached *cachedContainerManifest) *cachedContainerManifest {
 	entry, err := h.proxy.DB.GetMetadataCache(containerManifestTagEcosystem, cacheKey)
-	if err != nil || entry == nil || !entry.ContentDigest.Valid ||
-		!manifestDigestReferencePattern.MatchString(entry.ContentDigest.String) ||
-		(cached != nil && !entry.FetchedAt.Time.After(cached.fetchedAt)) {
+	if err != nil || entry == nil || entry.ContentDigest == "" ||
+		!manifestDigestReferencePattern.MatchString(entry.ContentDigest) ||
+		(cached != nil && !entry.FetchedAt.After(cached.fetchedAt)) {
 		return cached
 	}
-	digest := entry.ContentDigest.String
+	digest := entry.ContentDigest
 	stored, err := h.loadContainerManifest(ctx, h.containerManifestSharedCacheKey(registryURL, name, digest, cacheAccept))
 	if err == nil && stored != nil && stored.contentDigest == digest && containerManifestCacheCompatible(accept, stored) {
-		stored.fetchedAt = entry.FetchedAt.Time
+		stored.fetchedAt = entry.FetchedAt
 		h.proxy.recordMetadataRead(entry)
 		return stored
 	}
@@ -301,25 +301,25 @@ func (h *ContainerHandler) loadContainerManifest(ctx context.Context, cacheKey s
 	h.proxy.recordMetadataRead(entry)
 
 	manifest := &cachedContainerManifest{body: body, size: int64(len(body))}
-	if entry.ContentType.Valid {
-		manifest.contentType = entry.ContentType.String
+	if entry.ContentType != "" {
+		manifest.contentType = entry.ContentType
 	}
-	if entry.ContentDigest.Valid {
-		manifest.contentDigest = entry.ContentDigest.String
+	if entry.ContentDigest != "" {
+		manifest.contentDigest = entry.ContentDigest
 	} else {
 		manifest.contentDigest = sha256Digest(body)
 	}
-	if entry.ETag.Valid {
-		manifest.etag = entry.ETag.String
+	if entry.ETag != "" {
+		manifest.etag = entry.ETag
 	}
-	if entry.Size.Valid {
-		manifest.size = entry.Size.Int64
+	if entry.Size >= 0 {
+		manifest.size = entry.Size
 	}
-	if entry.LastModified.Valid {
-		manifest.lastModified = entry.LastModified.Time
+	if !entry.LastModified.IsZero() {
+		manifest.lastModified = entry.LastModified
 	}
-	if entry.FetchedAt.Valid {
-		manifest.fetchedAt = entry.FetchedAt.Time
+	if !entry.FetchedAt.IsZero() {
+		manifest.fetchedAt = entry.FetchedAt
 	}
 	return manifest, nil
 }

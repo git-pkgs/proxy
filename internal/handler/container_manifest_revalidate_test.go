@@ -161,7 +161,7 @@ func ageLatest(t *testing.T, h *ContainerHandler) {
 	if err != nil || entry == nil {
 		t.Fatalf("cached tag row = %v, %v, want one", entry, err)
 	}
-	entry.FetchedAt.Time = time.Now().Add(-2 * time.Hour)
+	entry.FetchedAt = time.Now().Add(-2 * time.Hour)
 	if err := h.proxy.DB.UpsertMetadataCache(entry); err != nil {
 		t.Fatalf("ageing cached tag: %v", err)
 	}
@@ -566,10 +566,10 @@ func TestContainerHandler_HeadThenDigestWithinTTL(t *testing.T) {
 // no body. A view calls the counter only when that row's digest is selected.
 func observeResolutionReads(t *testing.T, h *ContainerHandler, fn string) {
 	t.Helper()
-	if _, err := h.proxy.DB.Exec(`ALTER TABLE metadata_cache RENAME TO observed_metadata_cache`); err != nil {
+	if _, err := dbOf(h.proxy).Exec(`ALTER TABLE metadata_cache RENAME TO observed_metadata_cache`); err != nil {
 		t.Fatal(err)
 	}
-	_, err := h.proxy.DB.Exec(`CREATE VIEW metadata_cache AS SELECT
+	_, err := dbOf(h.proxy).Exec(`CREATE VIEW metadata_cache AS SELECT
 		id, ecosystem, name, storage_path, etag, link, content_type, content_encoding,
 		CASE WHEN ecosystem = 'oci-manifest-tag' THEN ` + fn + `(content_digest) ELSE content_digest END AS content_digest,
 		upstream_url, size, last_modified, fetched_at, last_accessed_at, created_at, updated_at
@@ -623,7 +623,7 @@ func TestContainerHandler_HeadResolutionHasNoStoredBody(t *testing.T) {
 	if err != nil || entry == nil {
 		t.Fatalf("resolution row = %v, %v", entry, err)
 	}
-	if entry.ContentDigest.String != digest || entry.StoragePath != "" || entry.Size.Int64 != 0 {
+	if entry.ContentDigest != digest || entry.StoragePath != "" || entry.Size != 0 {
 		t.Fatalf("resolution should be bodiless: %+v", entry)
 	}
 	if exists, err := h.proxy.Storage.Exists(context.Background(), metadataStoragePath(containerManifestTagEcosystem, key)); err != nil || exists {

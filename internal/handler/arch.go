@@ -3,7 +3,6 @@ package handler
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -13,8 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/proxy/internal/records"
 )
 
 const (
@@ -278,17 +277,17 @@ const archPairAttempts = 3
 // refresh fetches the database, then its signature, and stores the signature
 // for the database's content. It returns the database as cached and why no
 // signature could be stored, if so.
-func (h *ArchHandler) refresh(ctx context.Context, d archDatabase, entry *database.MetadataCacheEntry) (metadataResult, error) {
+func (h *ArchHandler) refresh(ctx context.Context, d archDatabase, entry *records.MetadataEntry) (metadataResult, error) {
 	p := h.proxy
 	res, row := h.fetchDatabase(ctx, d, entry)
 	if res.err != nil {
 		return res, res.err
 	}
 	for range archPairAttempts {
-		if row == nil || !row.ContentDigest.Valid {
+		if row == nil || row.ContentDigest == "" {
 			return res, errArchSignatureUnpaired
 		}
-		dbDigest := row.ContentDigest.String
+		dbDigest := row.ContentDigest
 		if _, ok := h.storedSignature(ctx, d, dbDigest); ok {
 			return res, nil
 		}
@@ -320,7 +319,7 @@ func (h *ArchHandler) refresh(ctx context.Context, d archDatabase, entry *databa
 
 // fetchDatabase fetches and caches the database, falling back to the cached
 // copy when the upstream fails.
-func (h *ArchHandler) fetchDatabase(ctx context.Context, d archDatabase, entry *database.MetadataCacheEntry) (metadataResult, *database.MetadataCacheEntry) {
+func (h *ArchHandler) fetchDatabase(ctx context.Context, d archDatabase, entry *records.MetadataEntry) (metadataResult, *records.MetadataEntry) {
 	p := h.proxy
 	meta, err := p.fetchUpstreamMetadata(ctx, d.dbURL, entry, archAccept, "identity")
 	if errors.Is(err, errStale304) {
@@ -339,7 +338,7 @@ func (h *ArchHandler) fetchDatabase(ctx context.Context, d archDatabase, entry *
 // storeDatabase caches meta under its digest and returns the database the
 // cache row now describes. That is meta unless the write failed; bytes the
 // row does not describe would be paired with the wrong signature.
-func (h *ArchHandler) storeDatabase(ctx context.Context, d archDatabase, meta *upstreamMetadata) (metadataResult, *database.MetadataCacheEntry) {
+func (h *ArchHandler) storeDatabase(ctx context.Context, d archDatabase, meta *upstreamMetadata) (metadataResult, *records.MetadataEntry) {
 	p := h.proxy
 	path := archBlobPath(d.dbKey, archDigest(meta.body))
 	defer h.lock(d.dbKey)()
@@ -362,7 +361,7 @@ func (h *ArchHandler) storeDatabase(ctx context.Context, d archDatabase, meta *u
 	if previous != nil && previous.StoragePath != path {
 		_ = p.Storage.Delete(ctx, previous.StoragePath)
 	}
-	return fetchedResult(meta, row.ContentDigest.String), row
+	return fetchedResult(meta, row.ContentDigest), row
 }
 
 // blobExists reports whether path is stored. Size eviction can remove a blob
@@ -373,11 +372,11 @@ func (h *ArchHandler) blobExists(ctx context.Context, path string) bool {
 }
 
 // touchDatabase marks an unchanged cached database as fetched now.
-func (h *ArchHandler) touchDatabase(row *database.MetadataCacheEntry, meta *upstreamMetadata) {
+func (h *ArchHandler) touchDatabase(row *records.MetadataEntry, meta *upstreamMetadata) {
 	updated := *row
-	updated.ETag = sql.NullString{String: meta.etag, Valid: meta.etag != ""}
-	updated.LastModified = sql.NullTime{Time: meta.lastModified, Valid: !meta.lastModified.IsZero()}
-	updated.FetchedAt = sql.NullTime{Time: time.Now(), Valid: true}
+	updated.ETag = meta.etag
+	updated.LastModified = meta.lastModified
+	updated.FetchedAt = time.Now()
 	if err := h.proxy.DB.UpsertMetadataCache(&updated); err != nil {
 		h.proxy.Logger.Warn("failed to record cached metadata", "ecosystem", archEcosystem, "key", row.Name, "error", err)
 	}
@@ -388,12 +387,12 @@ var errArchDatabaseNotCached = errors.New("database could not be cached")
 // readDatabase returns the cached database row's bytes, or cause if they are
 // unreadable. stale marks them as served because the upstream failed with
 // cause.
-func (h *ArchHandler) readDatabase(ctx context.Context, row *database.MetadataCacheEntry, cause error, stale bool) (metadataResult, *database.MetadataCacheEntry) {
+func (h *ArchHandler) readDatabase(ctx context.Context, row *records.MetadataEntry, cause error, stale bool) (metadataResult, *records.MetadataEntry) {
 	body, contentType, err := h.proxy.readCachedMetadata(ctx, row, nil)
 	if err != nil {
 		return metadataResult{err: fmt.Errorf("cached database unusable (%v): %w", err, cause)}, nil
 	}
-	res := metadataResult{body: body, contentType: contentType, contentEncoding: row.ContentEncoding.String}
+	res := metadataResult{body: body, contentType: contentType, contentEncoding: row.ContentEncoding}
 	if stale {
 		res.stale, res.upstreamErr = true, cause
 	}
@@ -421,10 +420,10 @@ func (h *ArchHandler) cachedSignature(ctx context.Context, d archDatabase) (meta
 // databaseDigest returns the cached database's content digest, or "".
 func (h *ArchHandler) databaseDigest(d archDatabase) string {
 	current, _ := h.proxy.DB.GetMetadataCache(archEcosystem, d.dbKey)
-	if current == nil || !current.ContentDigest.Valid {
+	if current == nil || current.ContentDigest == "" {
 		return ""
 	}
-	return current.ContentDigest.String
+	return current.ContentDigest
 }
 
 // storedSignature returns the signature stored for dbDigest. The storage
@@ -438,7 +437,7 @@ func (h *ArchHandler) storedSignature(ctx context.Context, d archDatabase, dbDig
 	switch entry.StoragePath {
 	case archMissingSignaturePath(d, dbDigest):
 		// Ask again after the TTL, in case the 404 was transient.
-		if p.MetadataTTL <= 0 || !entry.FetchedAt.Valid || time.Since(entry.FetchedAt.Time) >= p.MetadataTTL {
+		if p.MetadataTTL <= 0 || entry.FetchedAt.IsZero() || time.Since(entry.FetchedAt) >= p.MetadataTTL {
 			return metadataResult{}, false
 		}
 		return metadataResult{err: ErrUpstreamNotFound}, true
@@ -447,7 +446,7 @@ func (h *ArchHandler) storedSignature(ctx context.Context, d archDatabase, dbDig
 		if err != nil {
 			return metadataResult{}, false
 		}
-		return metadataResult{body: body, contentType: contentType, contentEncoding: entry.ContentEncoding.String}.describedBy(entry), true
+		return metadataResult{body: body, contentType: contentType, contentEncoding: entry.ContentEncoding}.describedBy(entry), true
 	}
 	return metadataResult{}, false
 }

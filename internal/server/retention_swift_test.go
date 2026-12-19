@@ -61,7 +61,7 @@ func newSwiftRetentionProxy(t *testing.T, upstream *httptest.Server) (*httptest.
 	// refuses loopback, a stock client reaches it.
 	fetcher := fetch.NewFetcher(fetch.WithHTTPClient(upstream.Client()), fetch.WithMaxRetries(0))
 	t.Cleanup(func() { _ = fetcher.Close() })
-	proxy := handler.NewProxy(db, store, fetcher, fetch.NewResolver(), discardLogger())
+	proxy := handler.NewProxy(db.Records(), store, fetcher, fetch.NewResolver(), discardLogger())
 	proxy.HTTPClient = upstream.Client()
 	h := handler.NewSwiftHandler(proxy, "http://proxy.test", upstream.URL)
 	srv := httptest.NewServer(h.Routes())
@@ -230,7 +230,7 @@ func TestSwiftRetentionSourceRuleDefersSweep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	proxy := handler.NewProxy(db, nil, nil, fetch.NewResolver(), discardLogger())
+	proxy := handler.NewProxy(db.Records(), nil, nil, fetch.NewResolver(), discardLogger())
 	proxy.HTTPClient = identifiers.Client()
 	resolvers := map[string]sourceResolver{
 		"swift": swiftRetentionResolver(handler.NewSwiftHandler(proxy, "http://proxy.test", identifiers.URL), retention.Default),
@@ -264,7 +264,7 @@ func TestResolveDenylistSources(t *testing.T) {
 	identifiers := httptest.NewServer(swiftIdentifiers(&up, http.NotFoundHandler()))
 	t.Cleanup(identifiers.Close)
 	db, store := setupEvictionTest(t)
-	proxy := handler.NewProxy(db, store, nil, fetch.NewResolver(), discardLogger())
+	proxy := handler.NewProxy(db.Records(), store, nil, fetch.NewResolver(), discardLogger())
 	proxy.HTTPClient = identifiers.Client()
 	h := handler.NewSwiftHandler(proxy, "http://proxy.test", identifiers.URL)
 
@@ -377,7 +377,7 @@ func TestSwiftRetentionSourceRuleCoversEveryIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	proxy := handler.NewProxy(db, nil, nil, fetch.NewResolver(), discardLogger())
+	proxy := handler.NewProxy(db.Records(), nil, nil, fetch.NewResolver(), discardLogger())
 	proxy.HTTPClient = identifiers.Client()
 	resolvers := map[string]sourceResolver{
 		"swift": swiftRetentionResolver(handler.NewSwiftHandler(proxy, "http://proxy.test", identifiers.URL), retention.Default),

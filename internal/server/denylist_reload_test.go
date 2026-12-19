@@ -29,7 +29,7 @@ func TestReloadDenylist(t *testing.T) {
 	cfg.Upstream.Swift = identifiers.URL
 	cfg.Denylist.Packages = []config.DenylistEntry{{PURL: "pkg:npm/left-pad@1.3.0"}}
 	db, store := setupEvictionTest(t)
-	proxy := handler.NewProxy(db, store, nil, fetch.NewResolver(), discardLogger())
+	proxy := handler.NewProxy(db.Records(), store, nil, fetch.NewResolver(), discardLogger())
 	proxy.HTTPClient = identifiers.Client()
 	s := &Server{cfg: cfg}
 
@@ -98,7 +98,7 @@ func TestReloadCooldownExempt(t *testing.T) {
 	cfg.BaseURL = "http://proxy.test"
 	cfg.Cooldown.Exempt = []config.DenylistEntry{{PURL: "pkg:npm/left-pad@1.3.0"}}
 	db, store := setupEvictionTest(t)
-	proxy := handler.NewProxy(db, store, nil, fetch.NewResolver(), discardLogger())
+	proxy := handler.NewProxy(db.Records(), store, nil, fetch.NewResolver(), discardLogger())
 	s := &Server{cfg: cfg}
 	if err := ConfigureDenylist(cfg, proxy); err != nil {
 		t.Fatal(err)

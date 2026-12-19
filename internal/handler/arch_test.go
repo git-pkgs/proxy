@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"database/sql"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -508,7 +507,7 @@ func ageMetadata(t *testing.T, proxy *Proxy, h *ArchHandler, repository, upstrea
 	if err != nil || entry == nil {
 		t.Fatalf("metadata entry for %s: %v", path, err)
 	}
-	entry.FetchedAt.Time = time.Now().Add(-2 * time.Hour)
+	entry.FetchedAt = time.Now().Add(-2 * time.Hour)
 	if err := proxy.DB.UpsertMetadataCache(entry); err != nil {
 		t.Fatalf("aging metadata entry: %v", err)
 	}
@@ -671,7 +670,7 @@ func TestArchHandler_DatabaseValidatorsDescribeBody(t *testing.T) {
 			t.Errorf("database row while fetching the signature: %v", err)
 			return
 		}
-		entry.LastModified = sql.NullTime{Time: rewritten, Valid: true}
+		entry.LastModified = rewritten
 		if err := proxy.DB.UpsertMetadataCache(entry); err != nil {
 			t.Error(err)
 		}

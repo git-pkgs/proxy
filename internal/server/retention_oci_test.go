@@ -70,7 +70,7 @@ func newOCIRetentionProxy(t *testing.T) (srv *httptest.Server, db *database.DB, 
 	// refuses loopback, a stock client reaches either.
 	fetcher := fetch.NewFetcher(fetch.WithHTTPClient(defaultRegistry.Client()), fetch.WithMaxRetries(0))
 	t.Cleanup(func() { _ = fetcher.Close() })
-	proxy := handler.NewProxy(db, store, fetcher, fetch.NewResolver(), discardLogger())
+	proxy := handler.NewProxy(db.Records(), store, fetcher, fetch.NewResolver(), discardLogger())
 	proxy.HTTPClient = defaultRegistry.Client()
 	h := handler.NewContainerHandlerWithRegistry(proxy, "http://proxy.test", defaultRegistry.URL, map[string]string{"ghcr": ghcr.URL})
 	handler.RegisterHomebrewArtifacts(h, defaultRegistry.URL)

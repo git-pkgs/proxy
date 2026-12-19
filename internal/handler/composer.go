@@ -436,12 +436,12 @@ func (h *ComposerHandler) discardOtherCommit(packageName, version, cacheFilename
 		return
 	}
 	record := found.Record
-	if record == nil || !record.StoragePath.Valid || strings.Contains(record.UpstreamURL, commit) {
+	if record == nil || record.StoragePath == "" || strings.Contains(record.UpstreamURL, commit) {
 		return
 	}
 	h.proxy.Logger.Warn("cached composer archive is from another commit, discarding",
 		"purl", versionPURL, "filename", cacheFilename, "upstream_url", record.UpstreamURL)
-	if err := h.proxy.DB.DiscardArtifact(versionPURL, cacheFilename, record.StoragePath.String); err != nil {
+	if err := h.proxy.DB.DiscardArtifact(versionPURL, cacheFilename, record.StoragePath); err != nil {
 		h.proxy.Logger.Warn("failed to discard composer cache record",
 			"purl", versionPURL, "filename", cacheFilename, "error", err)
 	}

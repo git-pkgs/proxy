@@ -284,12 +284,12 @@ func TestRefreshWaitServesAStoredDocument(t *testing.T) {
 	if !old.fromCache || old.stale || old.entry == nil {
 		t.Fatalf("stored lookup past the TTL = %+v, want the stored copy, as read from cache", old)
 	}
-	oldDigest := old.entry.ContentDigest.String
+	oldDigest := old.entry.ContentDigest
 
 	u.release()
 	proxy.WaitForDetached()
 	u.hold()
-	if res := storedDoc(t, proxy, u, ""); res.entry.ContentDigest.String == oldDigest {
+	if res := storedDoc(t, proxy, u, ""); res.entry.ContentDigest == oldDigest {
 		t.Error("stored lookup after the refresh still has the old document")
 	}
 	if got := u.requests.Load(); got != 2 {
@@ -305,7 +305,7 @@ func TestRefreshWaitFetchesAStoredDocumentNamedAsGone(t *testing.T) {
 		t.Fatalf("metadata entry: %v", err)
 	}
 	releaseSoon(t, u, 2)
-	if res := storedDoc(t, proxy, u, entry.ContentDigest.String); res.entry.ContentDigest.String == entry.ContentDigest.String {
+	if res := storedDoc(t, proxy, u, entry.ContentDigest); res.entry.ContentDigest == entry.ContentDigest {
 		t.Error("served the copy the caller named as gone")
 	}
 }

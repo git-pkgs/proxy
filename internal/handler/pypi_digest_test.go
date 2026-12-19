@@ -106,7 +106,7 @@ func pypiDigestCached(t *testing.T, content, document string) (h http.Handler, j
 	handler, setJSON, jsonRequests, fetcher := pypiDigestHandler(t)
 	proxy := handler.proxy
 	proxy.CacheMetadata, proxy.MetadataTTL = true, time.Hour
-	seedPackage(t, proxy.DB, proxy.Storage.(*mockStorage), "pypi", "demo", "1.0.0", "demo-1.0.0.tar.gz", content)
+	seedPackage(t, dbOf(proxy), proxy.Storage.(*mockStorage), "pypi", "demo", "1.0.0", "demo-1.0.0.tar.gz", content)
 	setJSON(document)
 	if _, _, err := proxy.FetchOrCacheMetadata(t.Context(), "pypi", "demo/json", handler.jsonURL("demo")); err != nil {
 		t.Fatal(err)

@@ -76,8 +76,8 @@ func sharedInstances(t *testing.T) (*Proxy, *Proxy, *database.DB) {
 	}
 	store := newMockStorage()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	a := NewProxy(db, store, &mockFetcher{}, fetch.NewResolver(), logger)
-	b := NewProxy(db, store, &mockFetcher{}, fetch.NewResolver(), logger)
+	a := NewProxy(db.Records(), store, &mockFetcher{}, fetch.NewResolver(), logger)
+	b := NewProxy(db.Records(), store, &mockFetcher{}, fetch.NewResolver(), logger)
 	return a, b, db
 }
 
@@ -326,7 +326,7 @@ func TestFetchLeaseWaitOutlivesDetachedCaller(t *testing.T) {
 // after another, so a hanging upstream costs each one timeout.
 func TestFetchLeaseFailedFetchWaitersFetchInParallel(t *testing.T) {
 	a, b, db := sharedInstances(t)
-	c := NewProxy(db, b.Storage, &mockFetcher{}, fetch.NewResolver(), b.Logger)
+	c := NewProxy(db.Records(), b.Storage, &mockFetcher{}, fetch.NewResolver(), b.Logger)
 	const content = "left-pad tarball"
 	fa := newGateFetcher(t, "", errors.New("upstream down"))
 	fb := newGateFetcher(t, content, nil)

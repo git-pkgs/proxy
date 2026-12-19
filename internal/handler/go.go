@@ -9,8 +9,8 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/packageurl"
+	"github.com/git-pkgs/proxy/internal/records"
 	"github.com/git-pkgs/proxy/internal/retention"
 	"github.com/git-pkgs/purl"
 	"github.com/git-pkgs/registries/fetch"
@@ -241,9 +241,11 @@ func goZipFilename(module, version string) string {
 const goModuleHashBytes = 8
 
 // An old cache key may combine case-distinct modules. The upstream path
-// identifies which module owns an individual archive.
+// identifies which module owns an individual archive. Only a Store with
+// LegacyKeys can hold such keys.
 func (p *Proxy) rekeyLegacyGoArtifact(pkgPURL, versionPURL, filename string) (bool, error) {
-	if !strings.HasPrefix(versionPURL, "pkg:golang/") {
+	legacy, ok := p.DB.(records.LegacyKeys)
+	if !ok || !strings.HasPrefix(versionPURL, "pkg:golang/") {
 		return false, nil
 	}
 	parsed, err := purl.Parse(versionPURL)
@@ -260,7 +262,7 @@ func (p *Proxy) rekeyLegacyGoArtifact(pkgPURL, versionPURL, filename string) (bo
 		return false, fmt.Errorf("reading legacy Go artifact: %w", err)
 	}
 	record := found.Record
-	if record == nil || !record.StoragePath.Valid || record.Source != database.SourceUpstream {
+	if record == nil || record.StoragePath == "" || record.Source != records.SourceUpstream {
 		return false, nil
 	}
 	escaped, err := gomodule.EscapePath(name)
@@ -271,8 +273,7 @@ func (p *Proxy) rekeyLegacyGoArtifact(pkgPURL, versionPURL, filename string) (bo
 	if err != nil || !strings.HasSuffix(upstream.Path, "/"+escaped+"/@v/"+parsed.Version+".zip") {
 		return false, nil
 	}
-	return p.DB.RekeyCachedArtifact(record, &database.Package{PURL: pkgPURL, Ecosystem: "golang", Name: name},
-		&database.Version{PURL: versionPURL, PackagePURL: pkgPURL})
+	return legacy.RekeyCachedArtifact(record, "golang", name, pkgPURL, versionPURL)
 }
 
 // discardOtherModulesZip drops a cached zip that another module stored
@@ -292,7 +293,7 @@ func (h *GoHandler) discardOtherModulesZip(module, escapedModule, version, filen
 		return
 	}
 	record := found.Record
-	if record == nil || !record.StoragePath.Valid || record.Source == database.SourceLocal {
+	if record == nil || record.StoragePath == "" || record.Source == records.SourceLocal {
 		return
 	}
 	// Only a URL that names another Go module proves the zip is someone
@@ -303,7 +304,7 @@ func (h *GoHandler) discardOtherModulesZip(module, escapedModule, version, filen
 	}
 	h.proxy.Logger.Warn("cached zip belongs to a module that differs only in case, discarding",
 		"module", module, "version", version, "cached_from", record.UpstreamURL)
-	if err := h.proxy.DB.DiscardArtifact(versionPURL, filename, record.StoragePath.String); err != nil {
+	if err := h.proxy.DB.DiscardArtifact(versionPURL, filename, record.StoragePath); err != nil {
 		h.proxy.Logger.Warn("failed to discard cached zip", "module", module, "version", version, "error", err)
 	}
 }

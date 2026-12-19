@@ -692,7 +692,7 @@ func TestHexSignedRegistryDatesFilesUnderOneName(t *testing.T) {
 		t.Errorf("Last-Modified %q, then %q for the same file; want it unchanged", a, b)
 	}
 	var rows int
-	if err := proxy.DB.QueryRow("SELECT COUNT(*) FROM metadata_dates WHERE ecosystem = 'hex'").Scan(&rows); err != nil {
+	if err := dbOf(proxy).QueryRow("SELECT COUNT(*) FROM metadata_dates WHERE ecosystem = 'hex'").Scan(&rows); err != nil {
 		t.Fatal(err)
 	}
 	if rows != 1 {

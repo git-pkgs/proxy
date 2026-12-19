@@ -88,7 +88,7 @@ func (rm *relayedMetadata) expire(t *testing.T) {
 	if err != nil || entry == nil {
 		t.Fatalf("no cache row: %v", err)
 	}
-	if _, err := rm.proxy.DB.ConfirmMetadataCache("test", "doc", entry.ContentDigest.String, "", time.Now().Add(-2*time.Hour)); err != nil {
+	if _, err := rm.proxy.DB.ConfirmMetadataCache("test", "doc", entry.ContentDigest, "", time.Now().Add(-2*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -175,14 +175,14 @@ func TestRelayedMetadataRecordsUpstreamURL(t *testing.T) {
 		if err != nil || entry == nil {
 			t.Fatalf("no cache row: %v", err)
 		}
-		return entry.UpstreamURL.String
+		return entry.UpstreamURL
 	}
 
 	rm.get(t)
 	if got := upstreamURL(); got != rm.upstreamURL {
 		t.Fatalf("upstream_url = %q, want %q", got, rm.upstreamURL)
 	}
-	if _, err := rm.proxy.DB.Exec(`UPDATE metadata_cache SET upstream_url = NULL`); err != nil {
+	if _, err := dbOf(rm.proxy).Exec(`UPDATE metadata_cache SET upstream_url = NULL`); err != nil {
 		t.Fatal(err)
 	}
 	rm.expire(t)

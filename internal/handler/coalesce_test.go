@@ -144,7 +144,7 @@ func TestStreamAcquireFromURL_ConcurrentMissesFileStorage(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 
 	fetcher := &countingFetcher{content: string(content), delay: fetchHoldTime}
-	proxy := NewProxy(db, store, fetcher, fetch.NewResolver(),
+	proxy := NewProxy(db.Records(), store, fetcher, fetch.NewResolver(),
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	start := make(chan struct{})

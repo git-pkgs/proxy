@@ -130,14 +130,14 @@ func TestGoLegacyCacheKeepsCaseDistinctModules(t *testing.T) {
 			}
 		}
 	}
-	current, err := proxy.DB.GetArtifact("pkg:golang/github.com/Sirupsen/logrus@v1.0.6", old.Filename)
+	current, err := dbOf(proxy).GetArtifact("pkg:golang/github.com/Sirupsen/logrus@v1.0.6", old.Filename)
 	if err != nil || current == nil {
 		t.Fatalf("moved artifact = %+v, %v", current, err)
 	}
 	if current.ID != old.ID || current.StoragePath != old.StoragePath || current.FetchedAt != old.FetchedAt || current.HitCount != old.HitCount+2 {
 		t.Errorf("artifact history changed: before=%+v, after=%+v", old, current)
 	}
-	legacy, err := proxy.DB.GetArtifact(old.VersionPURL, old.Filename)
+	legacy, err := dbOf(proxy).GetArtifact(old.VersionPURL, old.Filename)
 	if err != nil || legacy != nil {
 		t.Fatalf("legacy artifact = %+v, %v", legacy, err)
 	}
@@ -177,7 +177,7 @@ func seedLegacyUpperGoZip(t *testing.T, proxy *Proxy, upstreamURL, content strin
 	if err := proxy.updateCacheDB("golang", "github.com/Sirupsen/logrus", packagePURL, upstreamURL, storagePath, artifact, ""); err != nil {
 		t.Fatal(err)
 	}
-	old, err := proxy.DB.GetArtifact(versionPURL, filename)
+	old, err := dbOf(proxy).GetArtifact(versionPURL, filename)
 	if err != nil || old == nil {
 		t.Fatalf("seeded artifact = %+v, %v", old, err)
 	}

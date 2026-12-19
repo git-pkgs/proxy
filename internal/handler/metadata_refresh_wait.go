@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/proxy/internal/records"
 )
 
 // linkedIndexEcosystems are the ecosystems whose metadata documents name each
@@ -21,9 +21,9 @@ var linkedIndexEcosystems = map[string]bool{
 // describes, which is past its TTL, may be answered with it while upstream
 // is asked in the background (metadata_refresh_wait). With
 // MetadataStaleMaxAge at 0, the default, no copy is young enough.
-func (p *Proxy) servesWhileRefreshing(ecosystem string, entry *database.MetadataCacheEntry) bool {
+func (p *Proxy) servesWhileRefreshing(ecosystem string, entry *records.MetadataEntry) bool {
 	return p.CacheMetadata && p.MetadataTTL > 0 && !linkedIndexEcosystems[ecosystem] &&
-		entry != nil && entry.FetchedAt.Valid && time.Since(entry.FetchedAt.Time) < p.MetadataStaleMaxAge
+		entry != nil && !entry.FetchedAt.IsZero() && time.Since(entry.FetchedAt) < p.MetadataStaleMaxAge
 }
 
 // backgroundRefresh is one refresh of a document that outlives the requests
@@ -115,7 +115,7 @@ func (p *Proxy) WaitForDetached() {
 // the request with the cached copy, reported as read from cache, and stores
 // the document for the next one. ok is false when the request should wait
 // for upstream as without the setting.
-func (p *Proxy) lookupWhileRefreshing(ctx context.Context, ecosystem, cacheKey, upstreamURL, accept, acceptEncoding string, entry *database.MetadataCacheEntry) (res metadataResult, ok bool) {
+func (p *Proxy) lookupWhileRefreshing(ctx context.Context, ecosystem, cacheKey, upstreamURL, accept, acceptEncoding string, entry *records.MetadataEntry) (res metadataResult, ok bool) {
 	key := metadataCoalesceKey(ecosystem, cacheKey, upstreamURL, accept, acceptEncoding, false) + "\x00background"
 	b := p.refreshInBackground(ctx, key, func(fetchCtx context.Context) metadataResult {
 		return p.coalescedMetadataMiss(fetchCtx, ecosystem, cacheKey, upstreamURL, accept, acceptEncoding, nil)
@@ -133,12 +133,12 @@ func (p *Proxy) lookupWhileRefreshing(ctx context.Context, ecosystem, cacheKey, 
 	}
 	metrics.RecordMetadataCacheHit(ecosystem, len(data))
 	metrics.RecordMetadataServedWhileRefreshing(ecosystem)
-	return metadataResult{body: data, contentType: ct, contentEncoding: entry.ContentEncoding.String, fromCache: true}.describedBy(entry), true
+	return metadataResult{body: data, contentType: ct, contentEncoding: entry.ContentEncoding, fromCache: true}.describedBy(entry), true
 }
 
 // storedWhileRefreshing is lookupWhileRefreshing for a document left in
 // storage (see storedMetadata), which miss fetches.
-func (p *Proxy) storedWhileRefreshing(ctx context.Context, ecosystem, key string, entry *database.MetadataCacheEntry, miss func(context.Context) metadataResult) (res metadataResult, ok bool) {
+func (p *Proxy) storedWhileRefreshing(ctx context.Context, ecosystem, key string, entry *records.MetadataEntry, miss func(context.Context) metadataResult) (res metadataResult, ok bool) {
 	b := p.refreshInBackground(ctx, key+"\x00background", miss)
 	if b == nil {
 		return metadataResult{}, false
@@ -147,7 +147,7 @@ func (p *Proxy) storedWhileRefreshing(ctx context.Context, ecosystem, key string
 		p.recordMetadataCacheMiss(ecosystem)
 		return res, true
 	}
-	metrics.RecordMetadataCacheHit(ecosystem, int(entry.Size.Int64))
+	metrics.RecordMetadataCacheHit(ecosystem, metadataHitBytes(entry))
 	metrics.RecordMetadataServedWhileRefreshing(ecosystem)
 	p.recordMetadataRead(entry)
 	return metadataResult{entry: entry, fromCache: true}, true

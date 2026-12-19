@@ -238,7 +238,7 @@ func helmCooldownMetadata(w http.ResponseWriter, r *http.Request, times map[stri
 // cooldown-free download would have.
 func (c downloadCooldownCase) seedCachedArtifact(t *testing.T, proxy *Proxy, version string) {
 	t.Helper()
-	db, store := proxy.DB, proxy.Storage.(*mockStorage)
+	db, store := dbOf(proxy), proxy.Storage.(*mockStorage)
 	content := "artifact " + version
 	if c.ecosystem == "helm" {
 		content = chartContent(version)

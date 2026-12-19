@@ -173,7 +173,7 @@ func TestGoListRecordsWithheldVersions(t *testing.T) {
 	if w := goGet(h, "/example.com/mod/@v/list"); w.Code != http.StatusOK {
 		t.Fatalf("status = %d", w.Code)
 	}
-	assertPackageRow(t, proxy.DB, "golang", "example.com/mod")
+	assertPackageRow(t, dbOf(proxy), "golang", "example.com/mod")
 }
 
 // A .info request for a version in cooldown is refused, and the version is
@@ -184,11 +184,11 @@ func TestGoRefusedInfoRecordsWithheldVersion(t *testing.T) {
 	if w := goGet(h, "/example.com/mod/@v/v1.1.0.info"); w.Code != http.StatusForbidden {
 		t.Fatalf("status = %d, want 403", w.Code)
 	}
-	ver, err := proxy.DB.GetVersionByPURL(canonicalVersionPURL("golang", "example.com/mod", "v1.1.0"))
+	ver, err := dbOf(proxy).GetVersionByPURL(canonicalVersionPURL("golang", "example.com/mod", "v1.1.0"))
 	if err != nil || ver == nil || !ver.PublishedAt.Valid {
 		t.Fatalf("version = %v, %v; want it stored with its publish time", ver, err)
 	}
-	assertPackageRow(t, proxy.DB, "golang", "example.com/mod")
+	assertPackageRow(t, dbOf(proxy), "golang", "example.com/mod")
 }
 
 func assertPackageRow(t *testing.T, db *database.DB, ecosystem, name string) {
@@ -205,7 +205,7 @@ func TestMavenMetadataRecordsWithheldVersions(t *testing.T) {
 		t.Fatalf("status = %d: %s", w.Code, w.Body)
 	}
 	for _, v := range []string{"2.0", "2.1"} {
-		assertWithheldRecorded(t, proxy.DB, "maven", "com.example:lib", v, u.times[v].UTC().Truncate(time.Second))
+		assertWithheldRecorded(t, dbOf(proxy), "maven", "com.example:lib", v, u.times[v].UTC().Truncate(time.Second))
 	}
 }
 
@@ -252,8 +252,8 @@ func TestPyPISimpleRecordsWithheldVersions(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d: %s", w.Code, w.Body)
 	}
-	assertWithheldRecorded(t, proxy.DB, "pypi", "ruff", "2.0.0", recent)
-	assertNotRecorded(t, proxy.DB, "pypi", "ruff", "1.0.0")
+	assertWithheldRecorded(t, dbOf(proxy), "pypi", "ruff", "2.0.0", recent)
+	assertNotRecorded(t, dbOf(proxy), "pypi", "ruff", "1.0.0")
 }
 
 // The JSON API filters releases on its own path, so a client that reads it
@@ -282,8 +282,8 @@ func TestPyPIJSONRecordsWithheldVersions(t *testing.T) {
 		t.Fatalf("2.0.0 was served although it is in cooldown")
 	}
 	// A release's time is its newest file's.
-	assertWithheldRecorded(t, proxy.DB, "pypi", "ruff", "2.0.0", recent)
-	assertNotRecorded(t, proxy.DB, "pypi", "ruff", "1.0.0")
+	assertWithheldRecorded(t, dbOf(proxy), "pypi", "ruff", "2.0.0", recent)
+	assertNotRecorded(t, dbOf(proxy), "pypi", "ruff", "1.0.0")
 }
 
 // A release's time is its newest file's, and files can be added to a release
@@ -307,10 +307,10 @@ func TestPyPIWithheldReleaseKeepsItsNewestUploadTime(t *testing.T) {
 	}
 
 	get()
-	assertWithheldRecorded(t, proxy.DB, "pypi", "ruff", "2.0.0", first)
+	assertWithheldRecorded(t, dbOf(proxy), "pypi", "ruff", "2.0.0", first)
 	files = append(files, `{"filename":"ruff-2.0.0-py3-none-any.whl","url":"https://files.pythonhosted.org/packages/ef/ruff-2.0.0-py3-none-any.whl","upload_time_iso_8601":"`+added.Format(time.RFC3339)+`"}`)
 	get()
-	assertWithheldRecorded(t, proxy.DB, "pypi", "ruff", "2.0.0", added)
+	assertWithheldRecorded(t, dbOf(proxy), "pypi", "ruff", "2.0.0", added)
 }
 
 // The simple index and the version JSON also keep the newest upload time.
@@ -349,10 +349,10 @@ func TestPyPIWithheldReleaseKeepsItsNewestUploadTimeOnEveryPath(t *testing.T) {
 				}
 			}
 			get()
-			assertWithheldRecorded(t, proxy.DB, "pypi", "ruff", "2.0.0", first)
+			assertWithheldRecorded(t, dbOf(proxy), "pypi", "ruff", "2.0.0", first)
 			times = append(times, added)
 			get()
-			assertWithheldRecorded(t, proxy.DB, "pypi", "ruff", "2.0.0", added)
+			assertWithheldRecorded(t, dbOf(proxy), "pypi", "ruff", "2.0.0", added)
 		})
 	}
 }
@@ -373,7 +373,7 @@ func TestPyPIDownloadKeepsTheNewerStoredUploadTime(t *testing.T) {
 	if inCooldown, err := h.versionInCooldown(req, "ruff", "2.0.0", nil); err != nil || !inCooldown {
 		t.Fatalf("versionInCooldown = %v, %v; want true", inCooldown, err)
 	}
-	assertWithheldRecorded(t, proxy.DB, "pypi", "ruff", "2.0.0", newer)
+	assertWithheldRecorded(t, dbOf(proxy), "pypi", "ruff", "2.0.0", newer)
 }
 
 // A download that read an upload time out of cooldown is still refused when
@@ -413,7 +413,7 @@ func TestPyPIVersionJSONRecordsWithheldVersion(t *testing.T) {
 	if strings.Contains(w.Body.String(), "ruff-2.0.0.tar.gz") {
 		t.Fatalf("the files of 2.0.0 were served although it is in cooldown")
 	}
-	assertWithheldRecorded(t, proxy.DB, "pypi", "ruff", "2.0.0", recent)
+	assertWithheldRecorded(t, dbOf(proxy), "pypi", "ruff", "2.0.0", recent)
 }
 
 // The NuGet listing and the registration each find the held back version.

@@ -72,7 +72,7 @@ func newHostedTestServer(t *testing.T) hostedTestServer {
 
 	calls := 0
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	proxy := handler.NewProxy(db, store, countingFetcher{calls: &calls}, fetch.NewResolver(), logger)
+	proxy := handler.NewProxy(db.Records(), store, countingFetcher{calls: &calls}, fetch.NewResolver(), logger)
 	proxy.HostedEnabled = true
 
 	upstreamRequests := 0

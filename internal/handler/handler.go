@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -22,10 +21,10 @@ import (
 	"github.com/git-pkgs/artifacts"
 	"github.com/git-pkgs/cooldown"
 	"github.com/git-pkgs/integrity"
-	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/denylist"
 	"github.com/git-pkgs/proxy/internal/metrics"
 	"github.com/git-pkgs/proxy/internal/packageurl"
+	"github.com/git-pkgs/proxy/internal/records"
 	"github.com/git-pkgs/proxy/internal/scanner"
 	"github.com/git-pkgs/proxy/internal/storage"
 	"github.com/git-pkgs/purl"
@@ -214,7 +213,7 @@ func readLimited(r io.Reader, data []byte, limit int64) ([]byte, error) {
 
 // Proxy provides shared functionality for protocol handlers.
 type Proxy struct {
-	DB       *database.DB
+	DB       records.Store
 	Storage  storage.Storage
 	Fetcher  fetch.FetcherInterface
 	Resolver *fetch.Resolver
@@ -394,8 +393,10 @@ type CooldownPolicy interface {
 	Enabled() bool
 }
 
-// NewProxy creates a new Proxy with the given dependencies.
-func NewProxy(db *database.DB, store storage.Storage, fetcher fetch.FetcherInterface, resolver *fetch.Resolver, logger *slog.Logger) *Proxy {
+// NewProxy creates a new Proxy with the given dependencies. db may be nil,
+// for a proxy that keeps no records; pass a *database.DB as its Records(),
+// which is nil for a nil one.
+func NewProxy(db records.Store, store storage.Storage, fetcher fetch.FetcherInterface, resolver *fetch.Resolver, logger *slog.Logger) *Proxy {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -458,7 +459,7 @@ func (p *Proxy) HasCachedArtifact(ctx context.Context, ecosystem, name, version,
 		return false, nil
 	}
 	// An unusable record is a miss; the fetch that follows clears it.
-	if _, err := newIntegrityChecks(artifact.Artifact.Digest.Encoded(), artifact.Integrity.String); err != nil {
+	if _, err := newIntegrityChecks(artifact.Artifact.Digest.Encoded(), artifact.Integrity); err != nil {
 		return false, nil
 	}
 	return p.Storage.Exists(ctx, artifact.StoragePath)
@@ -513,7 +514,7 @@ func (p *Proxy) checkCache(ctx context.Context, pkgPURL, versionPURL, filename s
 // when it was pushed and its stored object is gone, and nil otherwise. It
 // goes by what a lookup found, and looks the artifact up again when found
 // is nil.
-func (p *Proxy) localArtifactMiss(found *database.FoundArtifact, pkgPURL, versionPURL, filename string) error {
+func (p *Proxy) localArtifactMiss(found *records.FoundArtifact, pkgPURL, versionPURL, filename string) error {
 	if found == nil {
 		var err error
 		if found, err = p.DB.FindArtifact(pkgPURL, versionPURL, filename); err != nil {
@@ -521,10 +522,10 @@ func (p *Proxy) localArtifactMiss(found *database.FoundArtifact, pkgPURL, versio
 		}
 	}
 	record := found.Record
-	if record == nil || record.Source != database.SourceLocal {
+	if record == nil || record.Source != records.SourceLocal {
 		return nil
 	}
-	if record.StoragePath.Valid {
+	if record.StoragePath != "" {
 		return fmt.Errorf("%w: %s %s", ErrHostedArtifactUnavailable, versionPURL, filename)
 	}
 	return fmt.Errorf("%w: %s %s", ErrHostedArtifactMissing, versionPURL, filename)
@@ -532,7 +533,7 @@ func (p *Proxy) localArtifactMiss(found *database.FoundArtifact, pkgPURL, versio
 
 // lookupCache looks up an artifact in the cache. Returns nil if not cached,
 // and then what the lookup found, as readStored does.
-func (p *Proxy) lookupCache(ctx context.Context, pkgPURL, versionPURL, filename string) (*CacheResult, *database.FoundArtifact, error) {
+func (p *Proxy) lookupCache(ctx context.Context, pkgPURL, versionPURL, filename string) (*CacheResult, *records.FoundArtifact, error) {
 	if err := p.denial(versionPURL); err != nil {
 		return nil, nil, err
 	}
@@ -554,7 +555,7 @@ func (p *Proxy) lookupCache(ctx context.Context, pkgPURL, versionPURL, filename 
 // is stored, and then what the lookup found when the record had no object.
 // When it had one that couldn't be served, what was found is nil, as
 // serving it may have discarded the record.
-func (p *Proxy) readStored(ctx context.Context, pkgPURL, versionPURL, filename string) (*CacheResult, *database.FoundArtifact, error) {
+func (p *Proxy) readStored(ctx context.Context, pkgPURL, versionPURL, filename string) (*CacheResult, *records.FoundArtifact, error) {
 	a, found, err := p.findStored(pkgPURL, versionPURL, filename)
 	if err != nil || a == nil {
 		return nil, found, err
@@ -567,6 +568,14 @@ func (p *Proxy) readStored(ctx context.Context, pkgPURL, versionPURL, filename s
 	return result, nil, nil
 }
 
+// recordArtifactHit counts a client download of a cached artifact, when the
+// Store counts hits.
+func (p *Proxy) recordArtifactHit(versionPURL, filename string) {
+	if hits, ok := p.DB.(records.HitRecorder); ok {
+		_ = hits.RecordArtifactHit(versionPURL, filename)
+	}
+}
+
 // recordCacheHit counts a cache hit. A mirror run's read leaves the
 // artifact's hits and last access alone, so it doesn't look like a client
 // download, and keeps it from retention instead.
@@ -574,12 +583,12 @@ func (p *Proxy) recordCacheHit(ctx context.Context, ecosystem, versionPURL, file
 	if mirrorFetch(ctx) {
 		_ = p.DB.KeepMirroredArtifact(versionPURL, filename)
 	} else {
-		_ = p.DB.RecordArtifactHit(versionPURL, filename)
+		p.recordArtifactHit(versionPURL, filename)
 	}
 	metrics.RecordArtifactCacheHit(ecosystem)
 }
 
-func (p *Proxy) rejectUnusableCacheRecord(artifact *database.CachedArtifact, versionPURL, filename string, cause error) {
+func (p *Proxy) rejectUnusableCacheRecord(artifact *records.CachedArtifact, versionPURL, filename string, cause error) {
 	p.Logger.Warn("cached artifact has unusable integrity metadata",
 		"purl", versionPURL, "filename", filename,
 		"path", artifact.StoragePath, "error", cause)
@@ -744,7 +753,7 @@ func (p *Proxy) storeArtifact(ctx context.Context, ecosystem, name, version, fil
 
 	// Update database
 	if err := p.updateCacheDB(ecosystem, name, pkgPURL, upstreamURL, storagePath, sharedArtifact, declared); err != nil {
-		if errors.Is(err, database.ErrLocalArtifactExists) {
+		if errors.Is(err, records.ErrLocalArtifactExists) {
 			p.Logger.Info("artifact was pushed while it was fetched; keeping the pushed copy",
 				"purl", versionPURL, "filename", filename)
 		} else {
@@ -775,7 +784,7 @@ func (p *Proxy) recordedAt(pkgPURL, versionPURL, filename, storagePath string) b
 		return false
 	}
 	a := found.Record
-	return a.StoragePath.Valid && a.StoragePath.String == storagePath
+	return a.StoragePath != "" && a.StoragePath == storagePath
 }
 
 // errUnrecorded comes back from storeArtifact together with a usable artifact
@@ -959,7 +968,7 @@ func (p *Proxy) awaitOrRunFetch(ctx context.Context, key string, f *inflightFetc
 	// A client served by a fetch it joined downloaded the artifact, even
 	// when a mirror run started the fetch.
 	if !mirrorFetch(ctx) {
-		_ = p.DB.RecordArtifactHit(f.val.artifact.PURL, f.val.artifact.Filename)
+		p.recordArtifactHit(f.val.artifact.PURL, f.val.artifact.Filename)
 	}
 	return acquired{fetched: f.val}, nil
 }
@@ -1274,37 +1283,23 @@ func (p *Proxy) runScan(ctx context.Context, ecosystem, name, version, filename,
 }
 
 func (p *Proxy) updateCacheDB(ecosystem, name, pkgPURL, upstreamURL, storagePath string, artifact artifacts.Artifact, declared string) error {
-	now := time.Now()
-
-	// Upsert package
-	pkg := &database.Package{
-		PURL:        pkgPURL,
+	// One record, so a push that landed while this was fetched keeps both
+	// its artifact and its version's integrity.
+	err := p.DB.RecordCachedArtifact(&records.FetchedArtifact{
 		Ecosystem:   ecosystem,
 		Name:        name,
-		RegistryURL: sql.NullString{String: upstreamURL, Valid: true},
-		EnrichedAt:  sql.NullTime{Time: now, Valid: true},
-	}
-	// Upsert version
-	ver := &database.Version{
-		PURL:        artifact.PURL,
 		PackagePURL: pkgPURL,
-		Integrity:   sql.NullString{String: declared, Valid: declared != ""},
-		EnrichedAt:  sql.NullTime{Time: now, Valid: true},
-	}
-	// Upsert artifact
-	art := &database.Artifact{
 		VersionPURL: artifact.PURL,
 		Filename:    artifact.Filename,
 		UpstreamURL: upstreamURL,
-		StoragePath: sql.NullString{String: storagePath, Valid: true},
-		ContentHash: sql.NullString{String: artifact.Digest.Encoded(), Valid: true},
-		Size:        sql.NullInt64{Int64: artifact.Size, Valid: true},
-		ContentType: sql.NullString{String: artifact.MediaType, Valid: true},
-		FetchedAt:   sql.NullTime{Time: now, Valid: true},
-	}
-	// One transaction, so a push that landed while this was fetched keeps
-	// both its artifact and its version's integrity.
-	if err := p.DB.RecordCachedArtifact(pkg, ver, art); err != nil {
+		StoragePath: storagePath,
+		ContentHash: artifact.Digest.Encoded(),
+		Size:        artifact.Size,
+		ContentType: artifact.MediaType,
+		Integrity:   declared,
+		FetchedAt:   time.Now(),
+	})
+	if err != nil {
 		return fmt.Errorf("recording artifact: %w", err)
 	}
 	return nil
@@ -1798,16 +1793,16 @@ func (p *Proxy) coalescedMetadataMiss(ctx context.Context, ecosystem, cacheKey, 
 // row to revalidate against with its ETag: nil when there is none, or when
 // validate rejected the cached body, since revalidating an unusable body would
 // keep it.
-func (p *Proxy) cachedMetadataState(ctx context.Context, ecosystem, cacheKey string, validate func([]byte) error) (*database.MetadataCacheEntry, *metadataResult) {
+func (p *Proxy) cachedMetadataState(ctx context.Context, ecosystem, cacheKey string, validate func([]byte) error) (*records.MetadataEntry, *metadataResult) {
 	if !p.CacheMetadata || p.DB == nil {
 		return nil, nil
 	}
 	entry, _ := p.DB.GetMetadataCache(ecosystem, cacheKey)
 	entry = p.migrateLegacyMetadataEntry(ctx, ecosystem, cacheKey, entry)
-	if entry != nil && p.MetadataTTL > 0 && entry.FetchedAt.Valid && time.Since(entry.FetchedAt.Time) < p.MetadataTTL {
+	if entry != nil && p.MetadataTTL > 0 && !entry.FetchedAt.IsZero() && time.Since(entry.FetchedAt) < p.MetadataTTL {
 		data, ct, err := p.readCachedMetadata(ctx, entry, validate)
 		if err == nil {
-			hit := metadataResult{body: data, contentType: ct, contentEncoding: entry.ContentEncoding.String, fromCache: true}.describedBy(entry)
+			hit := metadataResult{body: data, contentType: ct, contentEncoding: entry.ContentEncoding, fromCache: true}.describedBy(entry)
 			return entry, &hit
 		}
 		if validate != nil {
@@ -1829,7 +1824,7 @@ func (p *Proxy) refreshMetadata(ctx context.Context, ecosystem, cacheKey, upstre
 	}
 	key := metadataCoalesceKey(ecosystem, cacheKey, upstreamURL, accept, acceptEncoding, validate != nil) + "\x00refresh"
 	res, shared := p.coalesceMetadata(ctx, key, func(fetchCtx context.Context) metadataResult {
-		var entry *database.MetadataCacheEntry
+		var entry *records.MetadataEntry
 		if p.CacheMetadata && p.DB != nil {
 			entry, _ = p.DB.GetMetadataCache(ecosystem, cacheKey)
 		}
@@ -1846,8 +1841,8 @@ func (p *Proxy) refreshMetadata(ctx context.Context, ecosystem, cacheKey, upstre
 // fetchMetadataFromUpstream fetches metadata after a cache miss, caches it,
 // and falls back to the cached copy if upstream fails. entry is the row to
 // revalidate against, or nil.
-func (p *Proxy) fetchMetadataFromUpstream(ctx context.Context, ecosystem, cacheKey, upstreamURL, accept, acceptEncoding string, validate func([]byte) error, entry *database.MetadataCacheEntry) metadataResult {
-	fetch := func(entry *database.MetadataCacheEntry) (*upstreamMetadata, error) {
+func (p *Proxy) fetchMetadataFromUpstream(ctx context.Context, ecosystem, cacheKey, upstreamURL, accept, acceptEncoding string, validate func([]byte) error, entry *records.MetadataEntry) metadataResult {
+	fetch := func(entry *records.MetadataEntry) (*upstreamMetadata, error) {
 		meta, err := p.fetchUpstreamMetadata(ctx, upstreamURL, entry, accept, acceptEncoding)
 		if err == nil && validate != nil {
 			err = validate(meta.body)
@@ -1881,7 +1876,7 @@ var errFetchFailedElsewhere = errors.New("upstream fetch failed on another insta
 
 // staleMetadata falls back to the cached copy in entry after the upstream
 // fetch failed with err.
-func (p *Proxy) staleMetadata(ctx context.Context, ecosystem, cacheKey string, validate func([]byte) error, entry *database.MetadataCacheEntry, err error) metadataResult {
+func (p *Proxy) staleMetadata(ctx context.Context, ecosystem, cacheKey string, validate func([]byte) error, entry *records.MetadataEntry, err error) metadataResult {
 	if !p.CacheMetadata || entry == nil {
 		return metadataResult{err: fmt.Errorf("upstream failed and no cached metadata: %w", err)}
 	}
@@ -1895,7 +1890,7 @@ func (p *Proxy) staleMetadata(ctx context.Context, ecosystem, cacheKey string, v
 	}
 	p.Logger.Info("serving metadata from cache",
 		"ecosystem", ecosystem, "key", cacheKey)
-	return metadataResult{body: data, contentType: ct, contentEncoding: entry.ContentEncoding.String, stale: true, upstreamErr: err}.describedBy(entry)
+	return metadataResult{body: data, contentType: ct, contentEncoding: entry.ContentEncoding, stale: true, upstreamErr: err}.describedBy(entry)
 }
 
 // readCurrentMetadata reads the cached document of entry's row as the row is
@@ -1904,7 +1899,7 @@ func (p *Proxy) staleMetadata(ctx context.Context, ecosystem, cacheKey string, v
 // rollout), so the row is read again first. Bytes that don't match it were
 // replaced after it was read, so it is read once more; if they still don't
 // match, no row describes them.
-func (p *Proxy) readCurrentMetadata(ctx context.Context, ecosystem, cacheKey string, validate func([]byte) error, entry *database.MetadataCacheEntry) (*database.MetadataCacheEntry, []byte, string, error) {
+func (p *Proxy) readCurrentMetadata(ctx context.Context, ecosystem, cacheKey string, validate func([]byte) error, entry *records.MetadataEntry) (*records.MetadataEntry, []byte, string, error) {
 	for attempt := 0; ; attempt++ {
 		entry = p.currentMetadataEntry(ecosystem, cacheKey, entry)
 		data, ct, err := p.readCachedMetadata(ctx, entry, validate)
@@ -1942,18 +1937,18 @@ type metadataResult struct {
 	// entry is the cache row of the stored document, for a lookup that
 	// leaves the document in storage (see storedMetadata). body is
 	// nil then.
-	entry *database.MetadataCacheEntry
+	entry *records.MetadataEntry
 }
 
 // describedBy returns res with the digest and validators that entry, the
 // cache row its body was read for, records.
-func (res metadataResult) describedBy(entry *database.MetadataCacheEntry) metadataResult {
-	if entry.ContentDigest.Valid {
-		res.digest = entry.ContentDigest.String
+func (res metadataResult) describedBy(entry *records.MetadataEntry) metadataResult {
+	if entry.ContentDigest != "" {
+		res.digest = entry.ContentDigest
 	}
-	res.etag = entry.ETag.String
-	if entry.LastModified.Valid {
-		res.lastModified = entry.LastModified.Time
+	res.etag = entry.ETag
+	if !entry.LastModified.IsZero() {
+		res.lastModified = entry.LastModified
 	}
 	return res
 }
@@ -2049,7 +2044,7 @@ func (p *Proxy) coalesceMetadata(ctx context.Context, key string, fetch func(con
 	return f.res, false
 }
 
-func (p *Proxy) readCachedMetadata(ctx context.Context, entry *database.MetadataCacheEntry, validate func([]byte) error) ([]byte, string, error) {
+func (p *Proxy) readCachedMetadata(ctx context.Context, entry *records.MetadataEntry, validate func([]byte) error) ([]byte, string, error) {
 	cached, err := p.Storage.Open(ctx, entry.StoragePath)
 	if err != nil {
 		return nil, "", err
@@ -2064,25 +2059,35 @@ func (p *Proxy) readCachedMetadata(ctx context.Context, entry *database.Metadata
 	}
 	p.recordMetadataRead(entry)
 	ct := contentTypeJSON
-	if entry.ContentType.Valid {
-		ct = entry.ContentType.String
+	if entry.ContentType != "" {
+		ct = entry.ContentType
 	}
 	return data, ct, nil
 }
 
 // metadataEntrySize is the recorded size of a cached metadata document, or
 // -1 when none is recorded.
-func metadataEntrySize(entry *database.MetadataCacheEntry) int64 {
-	if !entry.Size.Valid {
+func metadataEntrySize(entry *records.MetadataEntry) int64 {
+	if entry.Size < 0 {
 		return -1
 	}
-	return entry.Size.Int64
+	return entry.Size
+}
+
+// metadataHitBytes is the size of a cached metadata document as a cache hit
+// counts it, 0 when none is recorded.
+func metadataHitBytes(entry *records.MetadataEntry) int {
+	return int(max(entry.Size, 0))
 }
 
 // recordMetadataRead marks a cached metadata document as used, so size
 // eviction drops the documents nobody asks for first.
-func (p *Proxy) recordMetadataRead(entry *database.MetadataCacheEntry) {
-	if err := p.DB.RecordMetadataHit(entry.Ecosystem, entry.Name); err != nil {
+func (p *Proxy) recordMetadataRead(entry *records.MetadataEntry) {
+	hits, ok := p.DB.(records.HitRecorder)
+	if !ok {
+		return
+	}
+	if err := hits.RecordMetadataHit(entry.Ecosystem, entry.Name); err != nil {
 		p.Logger.Warn("failed to record metadata cache hit", "ecosystem", entry.Ecosystem, "key", entry.Name, "error", err)
 	}
 }
@@ -2104,7 +2109,7 @@ type upstreamMetadata struct {
 	url string
 	// notModified is the cache row upstream answered 304 for, whose stored
 	// bytes body holds. It is nil for a document upstream sent.
-	notModified *database.MetadataCacheEntry
+	notModified *records.MetadataEntry
 }
 
 // fetchUpstreamMetadata fetches metadata from upstream, using ETag for conditional revalidation.
@@ -2113,7 +2118,7 @@ type upstreamMetadata struct {
 // returned bytes are exactly what the upstream sent and any Content-Encoding it applied is reported
 // alongside for the caller to store and replay. An empty acceptEncoding leaves Go to negotiate and
 // decompress transparently.
-func (p *Proxy) fetchUpstreamMetadata(ctx context.Context, upstreamURL string, entry *database.MetadataCacheEntry, accept, acceptEncoding string) (*upstreamMetadata, error) {
+func (p *Proxy) fetchUpstreamMetadata(ctx context.Context, upstreamURL string, entry *records.MetadataEntry, accept, acceptEncoding string) (*upstreamMetadata, error) {
 	resp, err := p.requestUpstreamMetadata(ctx, upstreamURL, entry, accept, acceptEncoding)
 	if err != nil {
 		return nil, err
@@ -2132,15 +2137,15 @@ func (p *Proxy) fetchUpstreamMetadata(ctx context.Context, upstreamURL string, e
 			// Gone, or replaced by another instance since entry was read.
 			return nil, errStale304
 		}
-		meta := &upstreamMetadata{body: data, contentType: contentTypeJSON, etag: entry.ETag.String, url: upstreamURL, notModified: entry}
-		if entry.ContentType.Valid {
-			meta.contentType = entry.ContentType.String
+		meta := &upstreamMetadata{body: data, contentType: contentTypeJSON, etag: entry.ETag, url: upstreamURL, notModified: entry}
+		if entry.ContentType != "" {
+			meta.contentType = entry.ContentType
 		}
-		if entry.ContentEncoding.Valid {
-			meta.contentEncoding = entry.ContentEncoding.String
+		if entry.ContentEncoding != "" {
+			meta.contentEncoding = entry.ContentEncoding
 		}
-		if entry.LastModified.Valid {
-			meta.lastModified = entry.LastModified.Time
+		if !entry.LastModified.IsZero() {
+			meta.lastModified = entry.LastModified
 		}
 		return meta, nil
 	}
@@ -2182,7 +2187,7 @@ func (p *Proxy) fetchUpstreamMetadata(ctx context.Context, upstreamURL string, e
 
 // requestUpstreamMetadata sends the request for a metadata document,
 // revalidating entry when it is given.
-func (p *Proxy) requestUpstreamMetadata(ctx context.Context, upstreamURL string, entry *database.MetadataCacheEntry, accept, acceptEncoding string) (*http.Response, error) {
+func (p *Proxy) requestUpstreamMetadata(ctx context.Context, upstreamURL string, entry *records.MetadataEntry, accept, acceptEncoding string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, upstreamURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("creating request: %w", err)
@@ -2192,10 +2197,10 @@ func (p *Proxy) requestUpstreamMetadata(ctx context.Context, upstreamURL string,
 		req.Header.Set(headerAcceptEncoding, acceptEncoding)
 	}
 
-	if entry != nil && entry.ETag.Valid {
-		req.Header.Set("If-None-Match", entry.ETag.String)
-	} else if entry != nil && entry.LastModified.Valid {
-		req.Header.Set("If-Modified-Since", entry.LastModified.Time.UTC().Format(http.TimeFormat))
+	if entry != nil && entry.ETag != "" {
+		req.Header.Set("If-None-Match", entry.ETag)
+	} else if entry != nil && !entry.LastModified.IsZero() {
+		req.Header.Set("If-Modified-Since", entry.LastModified.UTC().Format(http.TimeFormat))
 	}
 
 	resp, err := p.HTTPClient.Do(req)
@@ -2207,9 +2212,9 @@ func (p *Proxy) requestUpstreamMetadata(ctx context.Context, upstreamURL string,
 
 // matchesEntryDigest reports whether data is the document entry records,
 // when entry has a sha256 digest to check it by.
-func matchesEntryDigest(entry *database.MetadataCacheEntry, data []byte) bool {
-	want, ok := strings.CutPrefix(entry.ContentDigest.String, "sha256:")
-	if !entry.ContentDigest.Valid || !ok {
+func matchesEntryDigest(entry *records.MetadataEntry, data []byte) bool {
+	want, ok := strings.CutPrefix(entry.ContentDigest, "sha256:")
+	if !ok {
 		return true
 	}
 	sum := sha256.Sum256(data)
@@ -2248,20 +2253,20 @@ func upstreamMetadataStatus(resp *http.Response) error {
 // confirmed bytes are still served.
 func (p *Proxy) refreshMetadataBlob(ecosystem, cacheKey string, meta *upstreamMetadata) (string, error) {
 	entry := meta.notModified
-	if entry == nil || p.DB == nil || !entry.ContentDigest.Valid {
+	if entry == nil || p.DB == nil || entry.ContentDigest == "" {
 		return "", nil
 	}
-	confirmed, err := p.DB.ConfirmMetadataCache(ecosystem, cacheKey, entry.ContentDigest.String, meta.url, time.Now())
+	confirmed, err := p.DB.ConfirmMetadataCache(ecosystem, cacheKey, entry.ContentDigest, meta.url, time.Now())
 	if err != nil {
 		// The bytes were checked against the row and upstream confirmed
 		// them; only fetched_at stays behind, so they are still served.
 		p.Logger.Warn("failed to refresh cached metadata", "ecosystem", ecosystem, "key", cacheKey, "error", err)
-		return entry.ContentDigest.String, nil
+		return entry.ContentDigest, nil
 	}
 	if confirmed == nil {
 		return "", errStale304
 	}
-	return entry.ContentDigest.String, nil
+	return entry.ContentDigest, nil
 }
 
 // cacheMetadataBlob stores metadata bytes in storage and updates the
@@ -2290,20 +2295,20 @@ func (p *Proxy) storeMetadataBlob(ctx context.Context, ecosystem, cacheKey, stor
 		digest = "sha256:" + hash
 	}
 
-	err = p.DB.UpsertMetadataCache(&database.MetadataCacheEntry{
+	err = p.DB.UpsertMetadataCache(&records.MetadataEntry{
 		Ecosystem:       ecosystem,
 		Name:            cacheKey,
 		StoragePath:     storagePath,
-		ETag:            sql.NullString{String: meta.etag, Valid: meta.etag != ""},
-		ContentType:     sql.NullString{String: meta.contentType, Valid: meta.contentType != ""},
-		ContentEncoding: sql.NullString{String: meta.contentEncoding, Valid: meta.contentEncoding != ""},
+		ETag:            meta.etag,
+		ContentType:     meta.contentType,
+		ContentEncoding: meta.contentEncoding,
 		// The digest identifies the stored bytes, so a rewrite cached for them
 		// can be found without reading them back (see storedRewrite).
-		ContentDigest: sql.NullString{String: digest, Valid: digest != ""},
-		UpstreamURL:   sql.NullString{String: meta.url, Valid: meta.url != ""},
-		Size:          sql.NullInt64{Int64: size, Valid: true},
-		LastModified:  sql.NullTime{Time: meta.lastModified, Valid: !meta.lastModified.IsZero()},
-		FetchedAt:     sql.NullTime{Time: time.Now(), Valid: true},
+		ContentDigest: digest,
+		UpstreamURL:   meta.url,
+		Size:          size,
+		LastModified:  meta.lastModified,
+		FetchedAt:     time.Now(),
 	})
 	if err != nil {
 		// The blob is written but the row describing it is not, so a later
@@ -2323,7 +2328,7 @@ func (p *Proxy) storeMetadataBlob(ctx context.Context, ecosystem, cacheKey, stor
 // fallback when the row cannot be read. Used before serving a stored blob so
 // its encoding comes from the row as it is now rather than from a snapshot
 // taken before the upstream fetch.
-func (p *Proxy) currentMetadataEntry(ecosystem, cacheKey string, fallback *database.MetadataCacheEntry) *database.MetadataCacheEntry {
+func (p *Proxy) currentMetadataEntry(ecosystem, cacheKey string, fallback *records.MetadataEntry) *records.MetadataEntry {
 	if fresh, err := p.DB.GetMetadataCache(ecosystem, cacheKey); err == nil && fresh != nil {
 		return fresh
 	}
@@ -2338,17 +2343,17 @@ type cachedMeta struct {
 }
 
 // cachedMetaFor returns the cache validators and freshness state of entry.
-func (p *Proxy) cachedMetaFor(entry *database.MetadataCacheEntry) cachedMeta {
+func (p *Proxy) cachedMetaFor(entry *records.MetadataEntry) cachedMeta {
 	var cm cachedMeta
-	if entry.ETag.Valid {
-		cm.etag = entry.ETag.String
+	if entry.ETag != "" {
+		cm.etag = entry.ETag
 	}
-	if entry.LastModified.Valid {
-		cm.lastModified = entry.LastModified.Time
+	if !entry.LastModified.IsZero() {
+		cm.lastModified = entry.LastModified
 	}
 	// If FetchedAt is older than TTL, upstream must have failed and
 	// we served from stale cache (successful fetches update FetchedAt).
-	if p.MetadataTTL > 0 && entry.FetchedAt.Valid && time.Since(entry.FetchedAt.Time) > p.MetadataTTL {
+	if p.MetadataTTL > 0 && !entry.FetchedAt.IsZero() && time.Since(entry.FetchedAt) > p.MetadataTTL {
 		cm.stale = true
 	}
 	return cm
@@ -2366,7 +2371,7 @@ func (p *Proxy) ProxyCached(w http.ResponseWriter, r *http.Request, upstreamURL,
 // after a fresh cached row is served, with that row and when it was read, and
 // fetched runs with a fetched document before it is written.
 type metadataHooks struct {
-	hit     func(entry *database.MetadataCacheEntry, seen time.Time)
+	hit     func(entry *records.MetadataEntry, seen time.Time)
 	fetched func(body []byte, contentType, contentEncoding string)
 }
 
@@ -2592,7 +2597,7 @@ func verifyDigest(expected string, body []byte) error {
 // cacheStoredCopy caches a copy of the object stored at source under a new
 // name, instead of downloading the same bytes again. It shares the coalescing
 // key a download from upstreamURL would use, so the two never run at once.
-func (p *Proxy) cacheStoredCopy(ctx context.Context, ecosystem, name, version, filename, upstreamURL, upstreamHash string, source *database.StoredContent) (*CacheResult, error) {
+func (p *Proxy) cacheStoredCopy(ctx context.Context, ecosystem, name, version, filename, upstreamURL, upstreamHash string, source *records.StoredContent) (*CacheResult, error) {
 	pkgPURL, versionPURL, err := packagePURLStrings(ecosystem, name, version)
 	if err != nil {
 		return nil, err
@@ -2612,7 +2617,7 @@ func (p *Proxy) cacheStoredCopy(ctx context.Context, ecosystem, name, version, f
 		p.Logger.Info("caching a stored copy", "ecosystem", ecosystem, "name", name, "version", version,
 			"source", source.StoragePath)
 		return p.storeArtifact(fetchCtx, ecosystem, name, version, filename, pkgPURL, versionPURL, upstreamURL, upstreamHash, "",
-			&fetch.Artifact{Body: body, Size: source.Size, ContentType: source.ContentType.String})
+			&fetch.Artifact{Body: body, Size: source.Size, ContentType: source.ContentType})
 	})
 }
 

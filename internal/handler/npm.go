@@ -14,9 +14,9 @@ import (
 	"time"
 
 	"github.com/git-pkgs/integrity"
-	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/jsonscan"
 	"github.com/git-pkgs/proxy/internal/metadata/npm"
+	"github.com/git-pkgs/proxy/internal/records"
 	"github.com/git-pkgs/proxy/internal/retention"
 	"github.com/git-pkgs/proxy/internal/storage"
 	"golang.org/x/sync/singleflight"
@@ -363,7 +363,7 @@ func (h *NPMHandler) serveStreamedPackument(w http.ResponseWriter, r *http.Reque
 	}
 
 	var rewritten rewrittenMetadata
-	err, fetchErr := h.readStoredPackument(r.Context(), upstreamURL, accept, metadataCacheKey, func(entry *database.MetadataCacheEntry) (err error) {
+	err, fetchErr := h.readStoredPackument(r.Context(), upstreamURL, accept, metadataCacheKey, func(entry *records.MetadataEntry) (err error) {
 		rewritten, err = h.proxy.streamedRewrite(r.Context(), "npm", h.proxyURL, metadataCacheKey, entry, nil, func(open func() (io.ReadCloser, error), out io.Writer) error {
 			var scan *npm.Scan
 			err := readStored(open, func(in io.Reader) (err error) {
@@ -441,7 +441,7 @@ func (h *NPMHandler) storedPackument(ctx context.Context, packumentURL, accept, 
 	var gone string
 	if refresh && h.proxy.DB != nil {
 		if row, _ := h.proxy.DB.GetMetadataCache("npm", cacheKey); usableStoredMetadata(row) {
-			gone = row.ContentDigest.String
+			gone = row.ContentDigest
 		}
 	}
 	res := h.proxy.storedMetadata(ctx, "npm", cacheKey, packumentURL, accept, "", h.packumentStreamValidator(), gone)
@@ -456,7 +456,7 @@ func (h *NPMHandler) storedPackument(ctx context.Context, packumentURL, accept, 
 // or no longer has the digest its row records, the packument is fetched
 // again and read once more. fetchErr is what storedPackument returned when the packument
 // couldn't be fetched, and err is what read returned.
-func (h *NPMHandler) readStoredPackument(ctx context.Context, packumentURL, accept, cacheKey string, read func(*database.MetadataCacheEntry) error) (err, fetchErr error) {
+func (h *NPMHandler) readStoredPackument(ctx context.Context, packumentURL, accept, cacheKey string, read func(*records.MetadataEntry) error) (err, fetchErr error) {
 	fetched, err := h.lookupStoredPackument(ctx, packumentURL, accept, cacheKey, false, read)
 	return err, fetched.err
 }
@@ -464,7 +464,7 @@ func (h *NPMHandler) readStoredPackument(ctx context.Context, packumentURL, acce
 // lookupStoredPackument implements readStoredPackument. fetched is the
 // lookup of the packument read, whose err is set when it couldn't be
 // fetched.
-func (h *NPMHandler) lookupStoredPackument(ctx context.Context, packumentURL, accept, cacheKey string, refresh bool, read func(*database.MetadataCacheEntry) error) (fetched metadataResult, err error) {
+func (h *NPMHandler) lookupStoredPackument(ctx context.Context, packumentURL, accept, cacheKey string, refresh bool, read func(*records.MetadataEntry) error) (fetched metadataResult, err error) {
 	fetched = h.storedPackument(ctx, packumentURL, accept, cacheKey, refresh)
 	if fetched.err != nil {
 		return fetched, nil
@@ -473,7 +473,7 @@ func (h *NPMHandler) lookupStoredPackument(ctx context.Context, packumentURL, ac
 		return fetched, err
 	}
 	h.proxy.Logger.Warn("stored npm metadata is missing or changed, fetching it again", "url", packumentURL, "error", err)
-	fetched = h.proxy.storedMetadata(ctx, "npm", cacheKey, packumentURL, accept, "", h.packumentStreamValidator(), fetched.entry.ContentDigest.String)
+	fetched = h.proxy.storedMetadata(ctx, "npm", cacheKey, packumentURL, accept, "", h.packumentStreamValidator(), fetched.entry.ContentDigest)
 	if errors.Is(fetched.err, errMetadataNotStored) {
 		fetched.err = errInMemory
 	}
@@ -512,7 +512,7 @@ func (h *NPMHandler) streamedVersionMetadata(ctx context.Context, packageName, s
 	}
 
 	var m rewrittenMetadata
-	err, fetchErr := h.readStoredPackument(ctx, packumentURL, accept, cacheKey, func(entry *database.MetadataCacheEntry) (err error) {
+	err, fetchErr := h.readStoredPackument(ctx, packumentURL, accept, cacheKey, func(entry *records.MetadataEntry) (err error) {
 		m, err = h.proxy.streamedRewrite(ctx, "npm", h.proxyURL, metadataCacheKey, entry, nil, func(open func() (io.ReadCloser, error), out io.Writer) error {
 			var scan *npm.Scan
 			err := readStored(open, func(in io.Reader) (err error) {
@@ -1009,7 +1009,7 @@ func (h *NPMHandler) versionData(ctx context.Context, packageName, packumentURL,
 func (h *NPMHandler) readVersionData(ctx context.Context, packumentURL, cacheKey, version string) (data npmVersionData, fromCache bool, err error) {
 	accept := h.packumentAccept()
 	var found npm.VersionEntry
-	fetched, err := h.lookupStoredPackument(ctx, packumentURL, accept, cacheKey, false, func(entry *database.MetadataCacheEntry) error {
+	fetched, err := h.lookupStoredPackument(ctx, packumentURL, accept, cacheKey, false, func(entry *records.MetadataEntry) error {
 		return readStored(func() (io.ReadCloser, error) { return h.proxy.openStoredMetadata(ctx, entry) }, func(in io.Reader) (err error) {
 			found, err = npm.LookupVersion(in, version)
 			return err

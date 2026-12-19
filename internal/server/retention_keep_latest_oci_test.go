@@ -126,7 +126,7 @@ func newKeepImagesProxy(t *testing.T, registry *keepImagesRegistry) (*httptest.S
 	db, store := setupEvictionTest(t)
 	fetcher := fetch.NewFetcher(fetch.WithHTTPClient(registry.srv.Client()), fetch.WithMaxRetries(0))
 	t.Cleanup(func() { _ = fetcher.Close() })
-	proxy := handler.NewProxy(db, store, fetcher, fetch.NewResolver(), discardLogger())
+	proxy := handler.NewProxy(db.Records(), store, fetcher, fetch.NewResolver(), discardLogger())
 	proxy.HTTPClient = registry.srv.Client()
 	srv := httptest.NewServer(handler.NewContainerHandlerWithRegistry(proxy, "http://proxy.test", registry.srv.URL).Routes())
 	t.Cleanup(srv.Close)

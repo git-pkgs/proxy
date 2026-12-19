@@ -50,7 +50,7 @@ func newAlpineRetentionProxy(t *testing.T, upstream *httptest.Server) (*httptest
 	// refuses loopback, a stock client reaches it.
 	fetcher := fetch.NewFetcher(fetch.WithHTTPClient(upstream.Client()), fetch.WithMaxRetries(0))
 	t.Cleanup(func() { _ = fetcher.Close() })
-	proxy := handler.NewProxy(db, store, fetcher, fetch.NewResolver(), discardLogger())
+	proxy := handler.NewProxy(db.Records(), store, fetcher, fetch.NewResolver(), discardLogger())
 	proxy.HTTPClient = upstream.Client()
 	h := handler.NewAPKHandler(proxy, "http://proxy.test", map[string]string{"alpine": upstream.URL, "edge": upstream.URL})
 	srv := httptest.NewServer(h.Routes())
