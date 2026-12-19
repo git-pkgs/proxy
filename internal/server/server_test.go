@@ -174,7 +174,7 @@ func TestStartRedactsStoragePassword(t *testing.T) {
 		{"invalid URL", "s3://user:secret%zz@bucket", "[redacted]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			output := startStorageLog(t, tc.url)
+			output := startLog(t, tc.url, BuildInfo{})
 			if strings.Contains(output, "secret") {
 				t.Errorf("startup log contains storage password: %s", output)
 			}
@@ -200,7 +200,31 @@ func TestStartRedactsStoragePassword(t *testing.T) {
 	}
 }
 
-func startStorageLog(t *testing.T, storageURL string) string {
+func TestStartLogsBuildInfo(t *testing.T) {
+	output := startLog(t, "file:///artifacts", BuildInfo{Version: "v1.2.3", Commit: "abc1234"})
+	decoder := json.NewDecoder(strings.NewReader(output))
+	for decoder.More() {
+		var entry struct {
+			Message string `json:"msg"`
+			Version string `json:"version"`
+			Commit  string `json:"commit"`
+		}
+		if err := decoder.Decode(&entry); err != nil {
+			t.Fatal(err)
+		}
+		if entry.Message == "starting server" {
+			if entry.Version != "v1.2.3" || entry.Commit != "abc1234" {
+				t.Errorf("logged version %q commit %q, want v1.2.3 abc1234", entry.Version, entry.Commit)
+			}
+			return
+		}
+	}
+	t.Fatal("startup log missing")
+}
+
+// startLog starts a server whose storage reports storageURL and returns
+// what it logged by the time it answered /health.
+func startLog(t *testing.T, storageURL string, build BuildInfo) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -214,7 +238,7 @@ func startStorageLog(t *testing.T, storageURL string) string {
 	cfg.Database.Path = filepath.Join(t.TempDir(), "proxy.db")
 	cfg.Storage.URL = "file://" + filepath.Join(t.TempDir(), "artifacts")
 	var logs syncBuffer
-	srv, err := New(cfg, slog.New(slog.NewJSONHandler(&logs, nil)), BuildInfo{})
+	srv, err := New(cfg, slog.New(slog.NewJSONHandler(&logs, nil)), build)
 	if err != nil {
 		t.Fatal(err)
 	}
