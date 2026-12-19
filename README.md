@@ -112,6 +112,8 @@ The default chart deploys one replica backed by a 10 GiB persistent volume,
 using SQLite and filesystem artifact storage under `/data`. See
 [`deploy/charts/proxy/values.yaml`](deploy/charts/proxy/values.yaml) for ingress,
 external database and object-storage configuration options.
+The [chart's README](deploy/charts/proxy/README.md) covers running more than one
+replica, cloud credentials through a ServiceAccount, and exposing the proxy.
 
 Set `deploymentAnnotations` to add annotations to the Deployment itself,
 separately from `podAnnotations`.
