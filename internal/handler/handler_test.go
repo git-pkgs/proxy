@@ -17,9 +17,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/git-pkgs/artifacts"
+	"github.com/git-pkgs/proxy/internal/accesslog"
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/metrics/prom"
@@ -1610,5 +1612,101 @@ func TestProxyCachedRecordsUpstreamURLOnNotModified(t *testing.T) {
 	}
 	if entry.UpstreamURL != upstream.URL+"/test" {
 		t.Errorf("upstream_url after a 304 = %q, want %q", entry.UpstreamURL, upstream.URL+"/test")
+	}
+}
+
+const artifactLogURL = "https://user:secret@example.org/file?token=secret#private"
+
+func captureArtifactLogs(p *Proxy) *lockedBuffer {
+	logs := new(lockedBuffer)
+	p.Logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	return logs
+}
+
+func checkArtifactLog(t *testing.T, got string, fields ...string) {
+	t.Helper()
+	for _, field := range fields {
+		if !strings.Contains(got, field) {
+			t.Errorf("missing %q in %s", field, got)
+		}
+	}
+	if strings.Contains(got, "secret") || strings.Contains(got, "private") || strings.Contains(got, "user:") {
+		t.Errorf("URL credentials in %s", got)
+	}
+}
+
+func TestArtifactFailureLog(t *testing.T) {
+	p, _, store, fetcher := setupTestProxy(t)
+	req := ArtifactRequest{Ecosystem: "pypi", Name: "demo", Version: "1.0", Filename: "demo.tar.gz", DownloadURL: artifactLogURL}
+	for _, tc := range []struct {
+		fetchErr, storeErr error
+		digest, want       string
+	}{
+		{fetchErr: errors.New("Get " + artifactLogURL + " via https://user:secret@mirror.org/pkg?key=secret#private failed: timeout"),
+			want: "fetching from upstream: Get https://example.org/file via https://mirror.org/pkg failed: timeout"},
+		{storeErr: errors.New("no space left on device"), want: "storing artifact: no space left on device"},
+		{digest: "sha256:" + sha256Hex("other"), want: "artifact digest mismatch: upstream declared " + sha256Hex("other") + ", got " + sha256Hex("data")},
+		{fetchErr: fetch.ErrNotFound},
+	} {
+		logs := captureArtifactLogs(p)
+		store.storeErr, fetcher.fetchErr, req.Digest = tc.storeErr, tc.fetchErr, tc.digest
+		fetcher.artifact = &fetch.Artifact{Body: io.NopCloser(strings.NewReader("data"))}
+		_, err := p.StreamAcquire(t.Context(), req)
+		if err == nil {
+			t.Fatal("expected acquisition failure")
+		}
+		w := httptest.NewRecorder()
+		w.Header().Set("X-Request-ID", "req-42")
+		p.serveArtifactError(w, err, "download failed")
+		got := logs.String()
+		if tc.fetchErr == fetch.ErrNotFound {
+			if w.Code != http.StatusNotFound || strings.Contains(got, "level=ERROR") {
+				t.Fatalf("status = %d, logs = %s", w.Code, got)
+			}
+			continue
+		}
+		if w.Code != http.StatusBadGateway || w.Body.String() != "download failed\n" || strings.Count(got, "level=ERROR") != 1 {
+			t.Fatalf("response = %d %q, logs = %s", w.Code, w.Body.String(), got)
+		}
+		checkArtifactLog(t, got, "request_id=req-42", tc.want)
+	}
+}
+
+func TestStreamArtifactFailureLog(t *testing.T) {
+	lowerFeedLimit(t, 1) // Only a one-byte body fits without falling behind.
+	readErr := errors.New("reading " + artifactLogURL + " failed: unexpected EOF")
+	for _, tc := range []struct {
+		direct        bool
+		body          io.Reader
+		wantErr       error
+		level, detail string
+	}{
+		{true, iotest.ErrReader(readErr), readErr, "level=WARN", "reading https://example.org/file failed: unexpected EOF"},
+		{false, strings.NewReader("x"), ErrArtifactDigestMismatch, "level=WARN", "reason="},
+		{false, strings.NewReader("data"), ErrArtifactDigestMismatch, "level=ERROR", "artifact digest mismatch:"},
+	} {
+		p, _, _, fetcher := setupTestProxy(t)
+		p.StreamArtifacts = tc.direct
+		fetcher.artifact = &fetch.Artifact{Body: io.NopCloser(tc.body)}
+		logs := captureArtifactLogs(p)
+		ctx := accesslog.WithRequestID(t.Context(), "req-stream")
+		res, err := p.StreamAcquire(StreamCacheMiss(ctx), ArtifactRequest{
+			Ecosystem: "npm", Name: "demo", Version: "1.0.0", Filename: "demo.tgz",
+			DownloadURL: artifactLogURL, Integrity: sha256SRI("other"),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = io.ReadAll(res.Reader)
+		_ = res.Reader.Close()
+		got := logs.String()
+		if !errors.Is(err, tc.wantErr) || strings.Count(got, tc.level) != 1 {
+			t.Fatalf("read error = %v, want %v, logs = %s", err, tc.wantErr, got)
+		}
+		for _, line := range strings.Split(got, "\n") {
+			if strings.Contains(line, tc.level) {
+				checkArtifactLog(t, line, "request_id=req-stream", "purl=pkg:npm/demo@1.0.0", "filename=demo.tgz", "url=https://example.org/file", tc.detail)
+			}
+		}
 	}
 }

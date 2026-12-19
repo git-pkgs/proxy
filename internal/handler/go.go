@@ -218,7 +218,7 @@ func (h *GoHandler) handleDownload(w http.ResponseWriter, r *http.Request, modul
 		if h.proxy.serveUpstreamBlock(w, err) {
 			return
 		}
-		h.proxy.Logger.Error("failed to get artifact", "error", err)
+		h.proxy.logArtifactError(w, "failed to get artifact", err)
 		http.Error(w, "failed to fetch module", http.StatusBadGateway)
 		return
 	}
