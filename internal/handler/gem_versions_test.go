@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -386,5 +387,44 @@ func TestGemVersionsKeepsLastBuildWhenListingFails(t *testing.T) {
 	defer h.versions.mu.Unlock()
 	if !h.versions.attempted.Equal(attempted) || h.versions.building != nil {
 		t.Fatalf("/versions started another rebuild within %v of the failed one", gemVersionsRelistAfter)
+	}
+}
+
+func TestGemVersionsServesUpstreamAfterSlowListingFailure(t *testing.T) {
+	now := time.Now()
+	registry := &gemRegistry{}
+	registry.set(now, gemVersionAt("1.0.0", now.Add(-10*24*time.Hour)), gemVersionAt("2.0.0", now.Add(-time.Hour)))
+	upstream := httptest.NewServer(registry)
+	defer upstream.Close()
+
+	proxy, db, _, _ := setupTestProxy(t)
+	proxy.CacheMetadata = true
+	proxy.MetadataTTL = time.Hour
+	proxy.Cooldown = &cooldown.Config{Default: "3d"}
+	var logs bytes.Buffer
+	proxy.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	// The clock passes the relist window once the request has read it, as
+	// it does while a listing takes that long to fail.
+	var reads atomic.Int32
+	proxy.now = func() time.Time {
+		if reads.Add(1) == 1 {
+			return now
+		}
+		return now.Add(gemVersionsRelistAfter)
+	}
+	router := NewGemHandlerWithUpstream(proxy, "http://proxy.test", upstream.URL).Routes()
+	if _, err := db.Exec("ALTER TABLE metadata_cache RENAME TO metadata_cache_gone"); err != nil {
+		t.Fatal(err)
+	}
+
+	registry.mu.Lock()
+	raw := string(registry.versions)
+	registry.mu.Unlock()
+	if got := getGem(t, router, "/versions").Body.String(); got != raw {
+		t.Fatalf("/versions =\n%q\nwant upstream's\n%q", got, raw)
+	}
+	proxy.WaitForDetached()
+	if n := strings.Count(logs.String(), "failed to list cached gem compact indexes"); n != 1 {
+		t.Fatalf("listed the cache %d times for one request, want 1", n)
 	}
 }

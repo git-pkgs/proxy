@@ -133,9 +133,14 @@ func (h *GemHandler) startVersionsRebuild(policies gemPolicies, now time.Time) {
 	s.building, s.attempted, s.attemptedPolicies = done, now, policies
 	h.proxy.goDetached(func() {
 		built, err := h.rebuildVersions(policies)
+		failedAt := h.proxy.clock()
 		s.mu.Lock()
 		if err == nil {
 			s.built = built
+		} else {
+			// A listing that took the window to fail would otherwise be
+			// retried by its own waiters instead of serving upstream.
+			s.attempted = failedAt
 		}
 		s.building = nil
 		s.mu.Unlock()
