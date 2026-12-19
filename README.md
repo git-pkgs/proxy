@@ -1355,6 +1355,14 @@ proxy hosted list npm request
 proxy hosted delete npm request 2.88.3
 ```
 
+### git
+
+`proxy git cache-dir <name> <url>` prints the directory under `git.cache_dir` that holds the repositories of the `upstream.git` entry `name` at `url`, for renaming a cache copied from another site (see [Moving the cache to another site](docs/configuration.md#moving-the-cache-to-another-site)).
+
+```bash
+proxy git cache-dir github https://github.com
+```
+
 ### stats
 
 Show cache statistics without running the server.

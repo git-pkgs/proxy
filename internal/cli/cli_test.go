@@ -164,6 +164,13 @@ func TestCLIInvocations(t *testing.T) {
 		{name: "mirror dry run two dashes", args: append([]string{"mirror", "--dry-run", "--latest=false"}, append(mirrorStore, "pkg:npm/lodash@4.17.21")...),
 			stdout: "Would mirror 1 package versions"},
 
+		{name: "git cache-dir", args: []string{"git", "cache-dir", "github", "https://github.com/"}, stdout: "github-996e1f71\n"},
+		{name: "git cache-dir invalid url", args: []string{"git", "cache-dir", "internal", "ssh://git.example"}, code: 1,
+			output: []string{"only http and https are supported"}},
+		{name: "git cache-dir invalid name", args: []string{"git", "cache-dir", "../up", "https://git.example"}, code: 1,
+			output: []string{`invalid upstream.git name "../up"`}},
+		{name: "git cache-dir missing url", args: []string{"git", "cache-dir", "github"}, code: 1, output: []string{"accepts 2 arg(s)"}},
+
 		{name: "hosted without command", args: []string{"hosted"}, code: 1, output: []string{"usage: proxy hosted <push|list|delete>"}},
 		{name: "hosted unknown command", args: []string{"hosted", "bogus"}, code: 1, output: []string{"usage: proxy hosted <push|list|delete>"}},
 		{name: "hosted push too few", args: []string{"hosted", "push", "npm"}, code: 1, output: []string{"usage: proxy hosted push"}},

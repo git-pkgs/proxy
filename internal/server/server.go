@@ -311,9 +311,11 @@ func (s *Server) configureGitCache(client *http.Client) error {
 	}
 	upstreamDirs := make(map[string]string, len(s.cfg.Upstream.Git))
 	foldCase := make(map[string]bool)
+	offline := make(map[string]bool)
 	for name, upstream := range s.cfg.Upstream.Git {
 		upstreamDirs[name] = gitcache.UpstreamDir(name, upstream.URL)
 		foldCase[name] = upstream.FoldsCase()
+		offline[name] = upstream.Offline
 	}
 	gitCache, err := gitcache.New(gitcache.Options{
 		CacheDir:    s.cfg.Git.CacheDir,
@@ -326,6 +328,7 @@ func (s *Server) configureGitCache(client *http.Client) error {
 		Logger:      s.logger,
 		Upstreams:   upstreamDirs,
 		FoldCase:    foldCase,
+		Offline:     offline,
 	})
 	if err != nil {
 		return fmt.Errorf("configuring git cache: %w", err)

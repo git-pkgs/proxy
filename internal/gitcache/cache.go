@@ -71,9 +71,14 @@ type Options struct {
 	// Upstreams maps each configured upstream's name to its directory in
 	// CacheDir, as UpstreamDir names it. Only those directories are loaded
 	// at startup. A directory UpstreamDir would name for one of these names
-	// at another URL, left by repointing the upstream, is removed. Nothing
-	// else in CacheDir is touched, so it may hold other data.
+	// at another URL, left by repointing the upstream, is removed, unless
+	// Offline names the upstream. Nothing else in CacheDir is touched, so it
+	// may hold other data.
 	Upstreams map[string]string
+	// Offline names the upstreams served offline. A directory of one of them
+	// at another URL is left at startup, as it may be a copy from another
+	// site waiting to be renamed.
+	Offline map[string]bool
 	// FoldCase names the upstreams whose repositories the caller keys by
 	// their lowercased path, as their hosts ignore case. A repository
 	// cached under another spelling before that is moved to the lowercased
@@ -490,7 +495,8 @@ var upstreamDirPattern = regexp.MustCompile(`^(.+)-[0-9a-f]{8}$`)
 // removeRepointed removes the directories of configured upstreams at URLs
 // they no longer have. Each is moved aside first, so nothing can be read
 // from it half deleted. Directories of upstreams no longer configured are
-// only logged: nothing else says they are the cache's.
+// only logged, as nothing else says they are the cache's, and so are those
+// of offline upstreams, which may be copies from another site to rename.
 func (c *Cache) removeRepointed() {
 	entries, err := os.ReadDir(c.dir)
 	if err != nil {
@@ -508,8 +514,14 @@ func (c *Cache) removeRepointed() {
 		if !entry.IsDir() || match == nil || current[name] {
 			continue
 		}
-		if _, configured := c.opts.Upstreams[match[1]]; !configured {
+		upstreamDir, configured := c.opts.Upstreams[match[1]]
+		if !configured {
 			unconfigured = append(unconfigured, name)
+			continue
+		}
+		if c.opts.Offline[match[1]] {
+			c.logger.Info("git cache: leaving the directory of an offline upstream at another URL; rename it to serve it",
+				"directory", name, "upstream", match[1], "rename_to", upstreamDir)
 			continue
 		}
 		trash, err := os.MkdirTemp(c.tmpDir(), "repointed-")

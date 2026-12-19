@@ -1282,7 +1282,8 @@ wait. An `upload-pack` request is limited to 100MB, before and after gzip.
 
 Repositories are kept under `{cache_dir}/{name}-{hash of the URL}/`, so
 repointing an upstream starts a fresh cache, and the old URL's directory is
-removed at startup. Nothing else in `cache_dir` is touched, and the
+removed at startup, unless the upstream is offline (see
+[Moving the cache to another site](#moving-the-cache-to-another-site)). Nothing else in `cache_dir` is touched, and the
 directories of upstreams no longer configured are only logged, so remove
 those yourself. The proxy locks `cache_dir` while it runs, through a
 `.gitcache-lock` file in it, so a second process given the same directory,
@@ -1362,6 +1363,50 @@ supported. The settings
 under `git` can also be set with `PROXY_GIT_CACHE_DIR`, `PROXY_GIT_MAX_SIZE`,
 `PROXY_GIT_MAX_REPO_SIZE`, `PROXY_GIT_REFRESH_WAIT`,
 `PROXY_GIT_STALE_MAX_AGE`, `PROXY_GIT_WARM_MAX_IDLE` and `PROXY_GIT_OFFLINE`.
+
+#### Moving the cache to another site
+
+A `git.cache_dir` can be copied to a site with no route to the upstream, such
+as an air-gapped network, and served there offline:
+
+1. Stop the proxy whose `cache_dir` you copy, so no fetch writes to it
+   during the copy.
+2. Copy the directory with its modification times, for example with
+   `rsync -a`, `cp -a` or `tar`. Each repository records its last check and
+   last use as the modification times of the `proxy-checked` and
+   `proxy-used` files in it, so `max_size` evicts in the same order on the
+   new site.
+3. On the new site, set `offline: true` on the `upstream.git` entry, or
+   `git.offline: true`. Without it, a copy whose last check is older than
+   `stale_max_age` is not served (502).
+
+If the new site's `upstream.git` entry has the same name and URL as the one
+the cache was filled through, that is all; the URL doesn't have to be
+reachable there. Otherwise rename each copied upstream directory to the one
+the new entry uses. `proxy git cache-dir <name> <url>` prints a directory's
+name, with the URL as the configuration writes it:
+
+```bash
+$ proxy git cache-dir github https://github.com
+github-996e1f71
+$ proxy git cache-dir github https://git.internal.example/github
+github-c2a896c8
+$ mv /data/git/github-996e1f71 /data/git/github-c2a896c8
+```
+
+An offline upstream leaves a directory of its name at another URL in place at
+startup and logs the name to rename it to (`rename_to`); with the upstream
+online, the directory is removed as that of a repointed upstream. Each
+repository also records the URL it was last checked at in a `proxy-url`
+file, which the background checks use once the upstream is online again. When
+the new URL is another one, delete those files
+(`find /data/git/github-c2a896c8 -name proxy-url -delete`), so each repository
+is checked at the new URL once a client fetches it.
+
+The copy holds the repositories only. `upstream.auth` credentials are part of
+the configuration, and Git LFS objects are in the artifact cache, not in
+`cache_dir`, so an offline site answers LFS batches only for the objects its
+own artifact cache holds.
 
 ### Maven repositories
 
