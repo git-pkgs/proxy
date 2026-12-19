@@ -67,6 +67,12 @@ func (h *NuGetHandler) Routes() http.Handler {
 
 	// V3 API service index
 	mux.HandleFunc("GET /v3/index.json", h.handleServiceIndex)
+	for _, version := range nuget.RepositorySignatureVersions {
+		path := nuget.RepositorySignaturesPrefix + version + "/index.json"
+		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
+			h.handleRepositorySignatures(w, r, path, version)
+		})
+	}
 
 	// Package content (downloads)
 	mux.HandleFunc("GET /v3-flatcontainer/{id}/{version}/{filename}", h.handleDownload)
@@ -84,6 +90,25 @@ func (h *NuGetHandler) Routes() http.Handler {
 	mux.HandleFunc("GET /autocomplete", h.proxyUpstream)
 
 	return mux
+}
+
+// handleRepositorySignatures serves the upstream signature index unchanged.
+func (h *NuGetHandler) handleRepositorySignatures(w http.ResponseWriter, r *http.Request, path, version string) {
+	body, contentType, err := h.proxy.FetchOrCacheMetadata(r.Context(), "nuget", "_repository_signatures/"+version, h.upstreamURL+path)
+	if err != nil {
+		if errors.Is(err, ErrUpstreamNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		if h.proxy.writeUpstreamRefusal(w, err) {
+			return
+		}
+		h.proxy.Logger.Error("upstream signature index request failed", "error", err)
+		http.Error(w, "upstream request failed", http.StatusBadGateway)
+		return
+	}
+	w.Header().Set(headerContentType, contentType)
+	_, _ = w.Write(body)
 }
 
 // handleServiceIndex serves the NuGet V3 service index with rewritten URLs.
@@ -125,13 +150,13 @@ func (h *NuGetHandler) handleServiceIndex(w http.ResponseWriter, r *http.Request
 // rewriteServiceIndex rewrites service URLs in the index to point at this
 // proxy (see nuget.RewriteServiceIndex).
 func (h *NuGetHandler) rewriteServiceIndex(body []byte) ([]byte, error) {
-	return nuget.RewriteServiceIndex(body, h.proxyURL)
+	return nuget.RewriteServiceIndex(body, h.proxyURL, h.upstreamURL)
 }
 
 // rewriteNuGetURL rewrites a NuGet service URL based on its advertised type
 // (see nuget.ServiceURL).
 func (h *NuGetHandler) rewriteNuGetURL(origURL, serviceType string) string {
-	return nuget.ServiceURL(h.proxyURL, origURL, serviceType)
+	return nuget.ServiceURL(h.proxyURL, h.upstreamURL, origURL, serviceType)
 }
 
 // handleDownload serves a package file, fetching and caching from upstream if needed.
