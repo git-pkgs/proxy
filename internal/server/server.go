@@ -121,7 +121,10 @@ const (
 
 // Server is the main proxy server.
 type Server struct {
-	cfg         *config.Config
+	cfg *config.Config
+	// started is when New made the server; the UI and /health report how
+	// long it has been running from it.
+	started     time.Time
 	db          *database.DB
 	storage     storage.Storage
 	logger      *slog.Logger
@@ -166,6 +169,9 @@ type Server struct {
 }
 
 func (s *Server) Ready() bool { return s.proxy.Load() != nil }
+
+// Started reports when the server was created.
+func (s *Server) Started() time.Time { return s.started }
 
 func (s *Server) ReopenAccessLog() error {
 	if s.accessLog == nil {
@@ -252,6 +258,7 @@ func New(cfg *config.Config, logger *slog.Logger, buildInfo BuildInfo) (*Server,
 
 	server := &Server{
 		cfg:         cfg,
+		started:     time.Now(),
 		db:          db,
 		storage:     store,
 		logger:      logger,
@@ -334,7 +341,7 @@ func (s *Server) serve(listener net.Listener) error {
 	baseFetcher := fetch.NewFetcher(fetch.WithHTTPClient(artifactClient), fetch.WithMaxArtifactSize(s.cfg.ParseArtifactMaxSize()))
 	fetcher := fetch.NewCircuitBreakerFetcher(baseFetcher)
 	s.breakers = newBreakerMonitor(fetcher, s.logger)
-	proxy := handler.NewProxy(s.db, s.storage, fetcher, nil, s.logger)
+	proxy := handler.NewProxy(s.db.Records(), s.storage, fetcher, nil, s.logger)
 	configureMirrorResolvers(proxy, s.cfg.Upstream)
 	proxy.HTTPClient = metadataClient
 	proxy.RateLimits = s.rateLimits
@@ -389,6 +396,7 @@ func (s *Server) serve(listener net.Listener) error {
 
 	// Health, stats, and metrics endpoints
 	r.Get("/health", s.handleHealth)
+	r.Get("/favicon.ico", faviconHandler().ServeHTTP)
 	r.Get("/stats", s.handleStats)
 	r.Get("/openapi.json", s.handleOpenAPIJSON)
 	r.Get("/metrics", func(w http.ResponseWriter, r *http.Request) {
@@ -489,7 +497,7 @@ func (s *Server) serve(listener net.Listener) error {
 		storageURL = u.Redacted()
 	}
 	s.logger.Info("starting server",
-		"listen", s.cfg.Listen,
+		"listen", s.cfg.ListenAddress(),
 		"base_url", s.cfg.BaseURL,
 		"ui_url", s.cfg.UIBaseURL,
 		"storage", storageURL,
@@ -595,7 +603,7 @@ func NewMirrorProxy(cfg *config.Config, db *database.DB, store storage.Storage, 
 	s := &Server{cfg: cfg, db: db, storage: store, logger: logger, ecr: newECRTokens(logger)}
 	metadataClient, artifactClient := s.newUpstreamClients(0)
 	fetcher := fetch.NewFetcher(fetch.WithHTTPClient(artifactClient), fetch.WithMaxArtifactSize(cfg.ParseArtifactMaxSize()))
-	proxy := handler.NewProxy(db, store, fetcher, nil, logger)
+	proxy := handler.NewProxy(db.Records(), store, fetcher, nil, logger)
 	configureMirrorResolvers(proxy, cfg.Upstream)
 	proxy.HTTPClient = metadataClient
 	proxy.RateLimits = s.rateLimits
@@ -1305,10 +1313,6 @@ func (s *Server) showVersion(w http.ResponseWriter, r *http.Request, ecosystem, 
 
 	isOutdated := pkg.LatestVersion.Valid && pkg.LatestVersion.String != version
 
-	// A version whose only cached artifact is a metadata sidecar cannot be
-	// browsed, so it must not be advertised as cached.
-	hasCached := firstBrowsableArtifact(artifacts) != nil
-
 	var imageTags []string
 	if pkg.Ecosystem == "oci" {
 		if imageTags, err = s.db.ImageTagsContaining(pkg.PURL, version, maxImageTagsShown); err != nil {
@@ -1317,16 +1321,14 @@ func (s *Server) showVersion(w http.ResponseWriter, r *http.Request, ecosystem, 
 	}
 
 	data := VersionShowData{
-		Layout:               s.layoutFor(r),
-		Package:              pkg,
-		Version:              ver,
-		Artifacts:            artifacts,
-		Vulnerabilities:      vulns,
-		IsOutdated:           isOutdated,
-		LicenseCategory:      categorizeLicense(ver.License),
-		HasCachedArtifact:    hasCached,
-		HasDeletableArtifact: hasDeletableArtifact(artifacts),
-		ImageTags:            imageTags,
+		Layout:          s.layoutFor(r),
+		Package:         pkg,
+		Version:         ver,
+		Artifacts:       artifactGroups(artifacts),
+		Vulnerabilities: vulns,
+		IsOutdated:      isOutdated,
+		LicenseCategory: categorizeLicense(ver.License),
+		ImageTags:       imageTags,
 	}
 
 	if err := s.templates.Render(w, "version_show", data); err != nil {
@@ -1334,13 +1336,32 @@ func (s *Server) showVersion(w http.ResponseWriter, r *http.Request, ecosystem, 
 	}
 }
 
-func hasDeletableArtifact(artifacts []database.Artifact) bool {
+// artifactGroups groups a version's files by the upstream they were cached
+// from, the default upstream's first and then the named repositories' by
+// name, keeping each group's files in the order given.
+func artifactGroups(artifacts []database.Artifact) []ArtifactGroup {
+	var groups []ArtifactGroup
+	index := map[string]int{}
 	for _, art := range artifacts {
+		repository, upstreamFilename := handler.ArtifactRepository(art.Filename)
+		i, ok := index[repository]
+		if !ok {
+			i = len(groups)
+			index[repository] = i
+			groups = append(groups, ArtifactGroup{Repository: repository})
+		}
+		groups[i].Artifacts = append(groups[i].Artifacts, VersionArtifact{Artifact: art, UpstreamFilename: upstreamFilename})
 		if art.StoragePath.Valid && art.Source != database.SourceLocal {
-			return true
+			groups[i].Deletable = true
 		}
 	}
-	return false
+	for i := range groups {
+		// A group whose only cached file is a metadata sidecar cannot be
+		// browsed, so it must not be advertised as cached.
+		groups[i].Browsable = firstBrowsableArtifact(artifacts, groups[i].Repository) != nil
+	}
+	slices.SortStableFunc(groups, func(a, b ArtifactGroup) int { return strings.Compare(a.Repository, b.Repository) })
+	return groups
 }
 
 func (s *Server) cachedVersionPURL(ecosystem, name, version string) string {
@@ -1358,6 +1379,7 @@ func (s *Server) showBrowseSource(w http.ResponseWriter, r *http.Request, ecosys
 		PackageName:    name,
 		Version:        version,
 		EscapedVersion: url.PathEscape(version),
+		Repository:     r.URL.Query().Get("repository"),
 	}
 
 	if err := s.templates.Render(w, "browse_source", data); err != nil {
@@ -1382,6 +1404,7 @@ func (s *Server) showComparePage(w http.ResponseWriter, r *http.Request, ecosyst
 		ToVersion:          parts[1],
 		EscapedFromVersion: url.PathEscape(parts[0]),
 		EscapedToVersion:   url.PathEscape(parts[1]),
+		Repository:         r.URL.Query().Get("repository"),
 	}
 
 	if err := s.templates.Render(w, "compare_versions", data); err != nil {
@@ -1406,6 +1429,11 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		Checks:          map[string]HealthCheck{},
 		CircuitBreakers: s.breakers.snapshot(),
 		UpstreamHolds:   formatHolds(s.rateLimits.Holds()),
+	}
+	if !s.started.IsZero() {
+		resp.StartedAt = s.started.UTC().Format(time.RFC3339)
+		uptime := int64(time.Since(s.started).Seconds())
+		resp.UptimeSeconds = &uptime
 	}
 
 	// Database check (short-circuit; do not waste a storage probe call when DB is down).

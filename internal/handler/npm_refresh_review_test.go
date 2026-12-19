@@ -63,8 +63,8 @@ func testNPMCooldownOlderDocument(t *testing.T, missing, upstreamFails bool) {
 			t.Fatal(err)
 		}
 	}
-	current.ContentDigest.String = sha256Digest([]byte(older))
-	current.Size.Int64 = int64(len(older))
+	current.ContentDigest = sha256Digest([]byte(older))
+	current.Size = int64(len(older))
 	if err := p.DB.UpsertMetadataCache(&current); err != nil {
 		t.Fatal(err)
 	}

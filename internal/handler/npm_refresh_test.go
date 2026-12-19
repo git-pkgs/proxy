@@ -72,7 +72,7 @@ func TestNPMUnknownVersionRefreshesPackument(t *testing.T) {
 		t.Fatalf("did not use refreshed tarball URL: %s", fetcher.fetchedURL)
 	}
 	pkg, ver, _ := packagePURLStrings("npm", "leftpad", "2.0.0")
-	record, err := cachedArtifact(p.DB, pkg, ver, "leftpad-2.0.0.tgz")
+	record, err := cachedArtifact(dbOf(p), pkg, ver, "leftpad-2.0.0.tgz")
 	if err != nil || record == nil || record.Integrity.String != sha512SRI(npmIntegrityTarball) {
 		t.Fatalf("wrong recorded integrity: %v %v", record, err)
 	}
@@ -387,8 +387,8 @@ func TestNPMRefreshReadsReplacedDocument(t *testing.T) {
 		t.Fatal(err)
 	}
 	current := *res.entry
-	current.ContentDigest.String = sha256Digest([]byte(body))
-	current.Size.Int64 = int64(len(body))
+	current.ContentDigest = sha256Digest([]byte(body))
+	current.Size = int64(len(body))
 	if err := p.DB.UpsertMetadataCache(&current); err != nil {
 		t.Fatal(err)
 	}

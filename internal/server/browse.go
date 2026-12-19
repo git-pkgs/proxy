@@ -65,8 +65,10 @@ func (l *compareLimiter) release() {
 	l.active--
 }
 
-// firstBrowsableArtifact returns the first cached artifact that can be opened as
-// an archive, or nil if the version has none.
+// firstBrowsableArtifact returns the first cached artifact from repository
+// that can be opened as an archive, or nil if the version has none there.
+// repository is a named repository of upstream.repositories, or "" for the
+// default upstream.
 //
 // A version's artifact list is not all archives: a PEP 658 core-metadata sidecar
 // resolves to the same name and version as the distribution it describes, so it
@@ -74,14 +76,19 @@ func (l *compareLimiter) release() {
 // sorts before '.' one can even precede the real distribution in the
 // filename-ordered list, so selecting blindly would hand openArchive a file it
 // cannot parse.
-func firstBrowsableArtifact(artifacts []database.Artifact) *database.Artifact {
+func firstBrowsableArtifact(artifacts []database.Artifact, repository string) *database.Artifact {
 	for i := range artifacts {
-		if artifacts[i].StoragePath.Valid && !isMetadataSidecar(artifacts[i].Filename) {
+		if artifacts[i].StoragePath.Valid && !isMetadataSidecar(artifacts[i].Filename) && artifactRepository(artifacts[i]) == repository {
 			return &artifacts[i]
 		}
 	}
 
 	return nil
+}
+
+func artifactRepository(art database.Artifact) string {
+	repository, _ := handler.ArtifactRepository(art.Filename)
+	return repository
 }
 
 // isMetadataSidecar reports whether filename is a core-metadata sidecar rather
@@ -181,6 +188,7 @@ type BrowseFileInfo struct {
 // @Param name path string true "Package name"
 // @Param version path string true "Version"
 // @Param path query string false "Directory path inside the archive"
+// @Param repository query string false "Named repository of upstream.repositories the artifact was cached from; the default upstream if empty"
 // @Success 200 {object} BrowseListResponse
 // @Failure 404 {object} ErrorResponse
 // @Failure 500 {object} ErrorResponse
@@ -285,7 +293,7 @@ func (s *Server) browseList(w http.ResponseWriter, r *http.Request, ecosystem, n
 		return
 	}
 
-	cachedArtifact := firstBrowsableArtifact(artifacts)
+	cachedArtifact := firstBrowsableArtifact(artifacts, r.URL.Query().Get("repository"))
 
 	if cachedArtifact == nil {
 		notFound(w, "artifact not cached")
@@ -344,6 +352,7 @@ func (s *Server) browseList(w http.ResponseWriter, r *http.Request, ecosystem, n
 // @Param name path string true "Package name"
 // @Param version path string true "Version"
 // @Param filepath path string true "File path inside the archive"
+// @Param repository query string false "Named repository of upstream.repositories the artifact was cached from; the default upstream if empty"
 // @Success 200 {file} file
 // @Failure 400 {object} ErrorResponse
 // @Failure 404 {object} ErrorResponse
@@ -368,7 +377,7 @@ func (s *Server) browseFile(w http.ResponseWriter, r *http.Request, ecosystem, n
 		return
 	}
 
-	cachedArtifact := firstBrowsableArtifact(artifacts)
+	cachedArtifact := firstBrowsableArtifact(artifacts, r.URL.Query().Get("repository"))
 
 	if cachedArtifact == nil {
 		notFound(w, "artifact not cached")
@@ -601,6 +610,7 @@ type BrowseSourceData struct {
 	PackageName    string
 	Version        string
 	EscapedVersion string
+	Repository     string
 }
 
 // handleBrowseSource is now showBrowseSource in server.go, dispatched via handlePackagePath.
@@ -615,6 +625,7 @@ type BrowseSourceData struct {
 // @Param name path string true "Package name"
 // @Param fromVersion path string true "From version"
 // @Param toVersion path string true "To version"
+// @Param repository query string false "Named repository of upstream.repositories both artifacts were cached from; the default upstream if empty"
 // @Success 200 {object} map[string]any
 // @Failure 404 {object} ErrorResponse
 // @Failure 500 {object} ErrorResponse
@@ -638,8 +649,9 @@ func (s *Server) compareDiff(w http.ResponseWriter, r *http.Request, ecosystem, 
 	}
 
 	// Find cached artifacts
-	fromArtifact := firstBrowsableArtifact(fromArtifacts)
-	toArtifact := firstBrowsableArtifact(toArtifacts)
+	repository := r.URL.Query().Get("repository")
+	fromArtifact := firstBrowsableArtifact(fromArtifacts, repository)
+	toArtifact := firstBrowsableArtifact(toArtifacts, repository)
 
 	if fromArtifact == nil || toArtifact == nil {
 		notFound(w, "one or both versions not cached")
@@ -720,6 +732,7 @@ type ComparePageData struct {
 	ToVersion          string
 	EscapedFromVersion string
 	EscapedToVersion   string
+	Repository         string
 }
 
 // handleComparePage is now showComparePage in server.go, dispatched via handlePackagePath.

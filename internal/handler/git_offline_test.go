@@ -156,7 +156,7 @@ func TestGitLFSOfflineReportsAFailedCacheRead(t *testing.T) {
 	u := newLFSUpstream(t)
 	h := newLFSHandler(t, u)
 	setOffline(h)
-	_ = h.proxy.DB.Close()
+	_ = dbOf(h.proxy).Close()
 	w := lfsRequest(h, http.MethodPost, "/up/acme/widget.git/info/lfs/objects/batch",
 		lfsBatchBody("download", lfsObject{OID: u.oid, Size: int64(len(lfsTestContent))}))
 	var resp lfsBatchResponse

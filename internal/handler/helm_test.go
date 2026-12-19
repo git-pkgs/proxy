@@ -165,7 +165,7 @@ func TestHelmHandler_RejectsChartDigestMismatch(t *testing.T) {
 	if requests != 2 {
 		t.Errorf("chart requests = %d, want 2 after invalid cache entry is cleared", requests)
 	}
-	queued, err := proxy.DB.GetDuePendingDeletes(time.Now().Add(time.Hour), 10)
+	queued, err := dbOf(proxy).GetDuePendingDeletes(time.Now().Add(time.Hour), 10)
 	if err != nil {
 		t.Fatalf("listing queued deletes: %v", err)
 	}
@@ -212,7 +212,7 @@ func TestHelmHandler_IndexCacheChangesWithUpstreamURL(t *testing.T) {
 
 	// Model a restarted server with the same database and storage but a changed
 	// repository URL. Its cache key must not reuse the previous index or ETag.
-	restartedProxy := NewProxy(db, store, &mockFetcher{}, fetch.NewResolver(), nil)
+	restartedProxy := NewProxy(db.Records(), store, &mockFetcher{}, fetch.NewResolver(), nil)
 	restartedProxy.CacheMetadata = true
 	restartedProxy.MetadataTTL = time.Hour
 	restartedProxy.HTTPClient = second.Client()

@@ -3,11 +3,10 @@ package handler
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"fmt"
 	"time"
 
-	"github.com/git-pkgs/proxy/internal/database"
+	"github.com/git-pkgs/proxy/internal/records"
 )
 
 // storeContainerTagResolution records a HEAD's digest without a storage
@@ -16,12 +15,12 @@ func (h *ContainerHandler) storeContainerTagResolution(cacheKey, digest string) 
 	if h.proxy.DB == nil {
 		return nil
 	}
-	return h.proxy.DB.UpsertMetadataCache(&database.MetadataCacheEntry{
+	return h.proxy.DB.UpsertMetadataCache(&records.MetadataEntry{
 		Ecosystem:     containerManifestTagEcosystem,
 		Name:          cacheKey,
-		ContentDigest: sql.NullString{String: digest, Valid: true},
-		Size:          sql.NullInt64{Valid: true},
-		FetchedAt:     sql.NullTime{Time: time.Now(), Valid: true},
+		ContentDigest: digest,
+		Size:          0,
+		FetchedAt:     time.Now(),
 	})
 }
 
@@ -35,17 +34,17 @@ func (h *ContainerHandler) storeContainerMetadata(ctx context.Context, ecosystem
 	if err != nil {
 		return 0, fmt.Errorf("storing metadata: %w", err)
 	}
-	err = h.proxy.DB.UpsertMetadataCache(&database.MetadataCacheEntry{
+	err = h.proxy.DB.UpsertMetadataCache(&records.MetadataEntry{
 		Ecosystem:     ecosystem,
 		Name:          cacheKey,
 		StoragePath:   storagePath,
-		ETag:          sql.NullString{String: etag, Valid: etag != ""},
-		Link:          sql.NullString{String: link, Valid: link != ""},
-		ContentType:   sql.NullString{String: contentType, Valid: contentType != ""},
-		ContentDigest: sql.NullString{String: contentDigest, Valid: contentDigest != ""},
-		Size:          sql.NullInt64{Int64: size, Valid: true},
-		LastModified:  sql.NullTime{Time: lastModified, Valid: !lastModified.IsZero()},
-		FetchedAt:     sql.NullTime{Time: fetchedAt, Valid: !fetchedAt.IsZero()},
+		ETag:          etag,
+		Link:          link,
+		ContentType:   contentType,
+		ContentDigest: contentDigest,
+		Size:          size,
+		LastModified:  lastModified,
+		FetchedAt:     fetchedAt,
 	})
 	if err != nil {
 		return 0, err
@@ -55,7 +54,7 @@ func (h *ContainerHandler) storeContainerMetadata(ctx context.Context, ecosystem
 
 // loadContainerMetadata returns a cached metadata row and its body, or nil
 // when nothing usable is cached.
-func (h *ContainerHandler) loadContainerMetadata(ctx context.Context, ecosystem, cacheKey string) (*database.MetadataCacheEntry, []byte, error) {
+func (h *ContainerHandler) loadContainerMetadata(ctx context.Context, ecosystem, cacheKey string) (*records.MetadataEntry, []byte, error) {
 	if h.proxy.DB == nil || h.proxy.Storage == nil {
 		return nil, nil, nil
 	}

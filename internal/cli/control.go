@@ -84,12 +84,20 @@ func listenControl(path string) (net.Listener, error) {
 	if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
 		return nil, fmt.Errorf("use a private directory (mode 0700) for %s", path)
 	}
-	ln, err := bindControl(path)
+	const socketMode = 0o600
+	return listenUnix(path, socketMode)
+}
+
+// listenUnix binds the Unix socket at path and sets its permissions to mode.
+func listenUnix(path string, mode os.FileMode) (net.Listener, error) {
+	if runtime.GOOS == "windows" {
+		return nil, errors.New("listening on a Unix socket requires Unix")
+	}
+	ln, err := bindSocket(path)
 	if err != nil {
 		return nil, err
 	}
-	const socketMode = 0o600
-	if err := os.Chmod(path, socketMode); err != nil {
+	if err := os.Chmod(path, mode); err != nil {
 		_ = ln.Close()
 		return nil, err
 	}
@@ -102,7 +110,6 @@ type configControl struct {
 	active  config.Config
 	srv     *server.Server
 	logger  *slog.Logger
-	started time.Time
 	quit    chan net.Conn
 	stopped chan struct{}
 }
@@ -176,7 +183,7 @@ func (c *configControl) run(action string, deadline time.Time) controlReply {
 	switch action {
 	case "status":
 		return controlReply{Message: fmt.Sprintf("Running (PID %d)\nListen: %s\nUptime: %s\nDenylist entries: %d\nCooldown exemptions: %d\n",
-			os.Getpid(), c.active.Listen, time.Since(c.started).Truncate(time.Second),
+			os.Getpid(), c.active.ListenAddress(), time.Since(c.srv.Started()).Truncate(time.Second),
 			len(c.active.Denylist.Packages), len(c.active.Cooldown.Exempt))}
 	case "reopen":
 		if err := c.srv.ReopenAccessLog(); err != nil {

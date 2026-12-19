@@ -18,8 +18,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/proxy/internal/records"
 )
 
 // rewriteCache keeps metadata documents after a handler has rewritten them.
@@ -458,11 +458,11 @@ func (p *Proxy) cachedRewrite(ctx context.Context, ecosystem, proxyURL, name str
 //
 // It returns errMetadataNotStored without the rewrite cache, which the
 // result has to be kept in.
-func (p *Proxy) streamedRewrite(ctx context.Context, ecosystem, proxyURL, name string, entry *database.MetadataCacheEntry, variant []string, rewrite func(open func() (io.ReadCloser, error), w io.Writer) error) (rewrittenMetadata, error) {
+func (p *Proxy) streamedRewrite(ctx context.Context, ecosystem, proxyURL, name string, entry *records.MetadataEntry, variant []string, rewrite func(open func() (io.ReadCloser, error), w io.Writer) error) (rewrittenMetadata, error) {
 	if p.rewrites == nil {
 		return rewrittenMetadata{}, errMetadataNotStored
 	}
-	digest := entry.ContentDigest.String
+	digest := entry.ContentDigest
 	if len(variant) > 0 {
 		digest = variantDigest(digest, nil, variant...)
 	}
@@ -548,17 +548,17 @@ func (p *Proxy) storedRewriteVariant(ecosystem, cacheKey, proxyURL, name string,
 		return rewrittenMetadata{}, "", false
 	}
 	entry, err := p.DB.GetMetadataCache(ecosystem, cacheKey)
-	if err != nil || entry == nil || !entry.ContentDigest.Valid || entry.ContentEncoding.String != "" {
+	if err != nil || entry == nil || entry.ContentDigest == "" || entry.ContentEncoding != "" {
 		return rewrittenMetadata{}, "", false
 	}
-	if !entry.FetchedAt.Valid || time.Since(entry.FetchedAt.Time) >= p.MetadataTTL {
+	if entry.FetchedAt.IsZero() || time.Since(entry.FetchedAt) >= p.MetadataTTL {
 		return rewrittenMetadata{}, "", false
 	}
 	contentType := contentTypeJSON
-	if entry.ContentType.Valid {
-		contentType = entry.ContentType.String
+	if entry.ContentType != "" {
+		contentType = entry.ContentType
 	}
-	digest := entry.ContentDigest.String
+	digest := entry.ContentDigest
 	if variant != nil {
 		digest = variantDigest(digest, nil, variant(contentType)...)
 	}

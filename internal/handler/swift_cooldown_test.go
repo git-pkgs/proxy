@@ -151,11 +151,11 @@ func TestSwiftCooldownFiltersReleaseList(t *testing.T) {
 func assertSwiftWithheldRecorded(t *testing.T, proxy *Proxy, version string, published time.Time) {
 	t.Helper()
 	packagePURL, versionPURL := packageurl.MakeCacheStrings("swift", "apple/example", version)
-	pkg, err := proxy.DB.GetPackageByEcosystemName("swift", "apple/example")
+	pkg, err := dbOf(proxy).GetPackageByEcosystemName("swift", "apple/example")
 	if err != nil || pkg == nil || pkg.PURL != packagePURL {
 		t.Fatalf("package = %+v, %v; want a row under %s", pkg, err, packagePURL)
 	}
-	ver, err := proxy.DB.GetVersionByPURL(versionPURL)
+	ver, err := dbOf(proxy).GetVersionByPURL(versionPURL)
 	if err != nil || ver == nil {
 		t.Fatalf("version %s = %v, %v", versionPURL, ver, err)
 	}

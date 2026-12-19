@@ -370,14 +370,14 @@ func TestTerraformProviderAddressCaseSharesCache(t *testing.T) {
 	}
 
 	// The archive is recorded under the provider's pkg:terraform PURL.
-	pkg, err := proxy.DB.GetPackageByPURL("pkg:terraform/hashicorp/random")
+	pkg, err := dbOf(proxy).GetPackageByPURL("pkg:terraform/hashicorp/random")
 	if err != nil || pkg == nil {
 		t.Fatalf("package pkg:terraform/hashicorp/random = %v, %v, want a record", pkg, err)
 	}
 	if pkg.Ecosystem != terraformEcosystem || pkg.Name != "hashicorp/random" {
 		t.Errorf("package = %s %q, want terraform %q", pkg.Ecosystem, pkg.Name, "hashicorp/random")
 	}
-	if v, err := proxy.DB.GetVersionByPURL("pkg:terraform/hashicorp/random@3.6.0"); err != nil || v == nil {
+	if v, err := dbOf(proxy).GetVersionByPURL("pkg:terraform/hashicorp/random@3.6.0"); err != nil || v == nil {
 		t.Errorf("version pkg:terraform/hashicorp/random@3.6.0 = %v, %v, want a record", v, err)
 	}
 }

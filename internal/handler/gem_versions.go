@@ -6,8 +6,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/metadata/gem"
+	"github.com/git-pkgs/proxy/internal/records"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -98,7 +98,7 @@ func (h *GemHandler) policies() gemPolicies {
 // then it waits for the rebuild until ctx ends.
 func (h *GemHandler) cachedFilteredIndexes(ctx context.Context) (map[string]gem.FilteredIndex, error) {
 	p := h.proxy
-	if !p.cooldownEnabled() || p.DB == nil || p.Storage == nil {
+	if _, ok := p.DB.(records.MetadataListing); !ok || !p.cooldownEnabled() || p.Storage == nil {
 		return nil, nil
 	}
 	s := &h.versions
@@ -157,17 +157,18 @@ func (h *GemHandler) startVersionsRebuild(policies gemPolicies, now time.Time) {
 // versions still missing; here they are let through too.
 func (h *GemHandler) rebuildVersions(policies gemPolicies) (*gemVersionsBuild, error) {
 	p := h.proxy
-	indexes, err := p.DB.MetadataCacheWithPrefix("gem", gemIndexKeyPrefix)
+	listing, _ := p.DB.(records.MetadataListing)
+	indexes, err := listing.MetadataCacheWithPrefix("gem", gemIndexKeyPrefix)
 	if err != nil {
 		p.Logger.Warn("failed to list cached gem compact indexes", "error", err)
 		return nil, err
 	}
-	timesRows, err := p.DB.MetadataCacheWithPrefix("gem", gemTimesKeyPrefix)
+	timesRows, err := listing.MetadataCacheWithPrefix("gem", gemTimesKeyPrefix)
 	if err != nil {
 		p.Logger.Warn("failed to list cached gem versions documents", "error", err)
 		return nil, err
 	}
-	times := make(map[string]*database.MetadataCacheEntry, len(timesRows))
+	times := make(map[string]*records.MetadataEntry, len(timesRows))
 	for i := range timesRows {
 		name, ok := strings.CutSuffix(strings.TrimPrefix(timesRows[i].Name, gemTimesKeyPrefix), gemTimesKeySuffix)
 		if ok && p.streamableMetadata(&timesRows[i]) {
@@ -202,8 +203,8 @@ func (h *GemHandler) rebuildVersions(policies gemPolicies) (*gemVersionsBuild, e
 			if err != nil {
 				p.Logger.Debug("cached gem compact index not used for /versions", "gem", docs.name, "error", err)
 				state = gemIndexState{
-					indexDigest: docs.index.ContentDigest.String,
-					timesDigest: docs.times.ContentDigest.String,
+					indexDigest: docs.index.ContentDigest,
+					timesDigest: docs.times.ContentDigest,
 					policies:    policies,
 					expires:     now.Add(gemVersionsRetryAfter),
 				}
@@ -240,11 +241,11 @@ func (h *GemHandler) rebuildVersions(policies gemPolicies) (*gemVersionsBuild, e
 
 type gemCachedDocuments struct {
 	name         string
-	index, times *database.MetadataCacheEntry
+	index, times *records.MetadataEntry
 }
 
-func (state gemIndexState) current(index, times *database.MetadataCacheEntry, policies gemPolicies, now time.Time) bool {
-	return state.indexDigest == index.ContentDigest.String && state.timesDigest == times.ContentDigest.String &&
+func (state gemIndexState) current(index, times *records.MetadataEntry, policies gemPolicies, now time.Time) bool {
+	return state.indexDigest == index.ContentDigest && state.timesDigest == times.ContentDigest &&
 		state.policies == policies && (state.expires.IsZero() || now.Before(state.expires))
 }
 
@@ -269,8 +270,8 @@ func (h *GemHandler) filterCachedIndex(docs gemCachedDocuments, now time.Time, p
 		p.recordWithheld("gem", name, version, publishedAt)
 	})
 	state := gemIndexState{
-		indexDigest: docs.index.ContentDigest.String,
-		timesDigest: docs.times.ContentDigest.String,
+		indexDigest: docs.index.ContentDigest,
+		timesDigest: docs.times.ContentDigest,
 		policies:    policies,
 		index:       filtered,
 	}
@@ -284,7 +285,7 @@ func (h *GemHandler) filterCachedIndex(docs gemCachedDocuments, now time.Time, p
 	return state, nil
 }
 
-func (h *GemHandler) readCachedDocument(entry *database.MetadataCacheEntry) ([]byte, error) {
+func (h *GemHandler) readCachedDocument(entry *records.MetadataEntry) ([]byte, error) {
 	p := h.proxy
 	ctx, cancel := context.WithTimeout(context.Background(), gemVersionsReadTimeout)
 	defer cancel()
@@ -293,9 +294,9 @@ func (h *GemHandler) readCachedDocument(entry *database.MetadataCacheEntry) ([]b
 		return nil, err
 	}
 	defer func() { _ = r.Close() }()
-	raw, err := p.ReadMetadataSized(r, entry.Size.Int64)
+	raw, err := p.ReadMetadataSized(r, entry.Size)
 	if err != nil {
 		return nil, err
 	}
-	return p.decodedMetadataBody(metadataResult{body: raw, contentEncoding: entry.ContentEncoding.String})
+	return p.decodedMetadataBody(metadataResult{body: raw, contentEncoding: entry.ContentEncoding})
 }

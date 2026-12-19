@@ -1,11 +1,13 @@
 package server
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
 	"io/fs"
 	"net/http"
+	"time"
 )
 
 //go:embed static/*
@@ -43,4 +45,19 @@ func staticETags(fsys fs.FS) map[string]string {
 		return nil
 	})
 	return etags
+}
+
+// faviconHandler serves the embedded icon at /favicon.ico, the path
+// browsers request by default, so it no longer 404s (#1006). The icon is
+// an SVG; browsers accept it at the .ico path when the content type says so.
+func faviconHandler() http.Handler {
+	data, _ := staticFiles.ReadFile("static/favicon.svg")
+	sum := sha256.Sum256(data)
+	etag := `"` + hex.EncodeToString(sum[:16]) + `"`
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/svg+xml")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("ETag", etag)
+		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
+	})
 }

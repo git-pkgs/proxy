@@ -35,7 +35,7 @@ func seedCachedArtifact(t *testing.T, proxy *Proxy, store *mockStorage, content 
 // cachedDigest reports the digest the cache record holds, or "" without one.
 func cachedDigest(t *testing.T, proxy *Proxy) string {
 	t.Helper()
-	record, err := cachedArtifact(proxy.DB, stalePkgPURL, staleVersionPURL, staleFilename)
+	record, err := cachedArtifact(dbOf(proxy), stalePkgPURL, staleVersionPURL, staleFilename)
 	if err != nil {
 		t.Fatalf("reading cache record: %v", err)
 	}
@@ -96,7 +96,7 @@ func TestStaleCacheIsDiscardedBeforeTheFetch(t *testing.T) {
 	if !bytesPresent(store) {
 		t.Error("stale bytes were deleted while a reader may still open them")
 	}
-	assertQueuedForDeletion(t, proxy.DB, staleStoragePath)
+	assertQueuedForDeletion(t, dbOf(proxy), staleStoragePath)
 }
 
 func TestStaleCacheIsReplacedByTheFetch(t *testing.T) {

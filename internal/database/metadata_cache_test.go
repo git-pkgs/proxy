@@ -622,3 +622,30 @@ func TestMetadataCacheWithPrefix(t *testing.T) {
 		}
 	})
 }
+
+// TestExpireMetadataEntry checks that expiring one document clears its
+// fetched_at and leaves the other documents of the ecosystem alone.
+func TestExpireMetadataEntry(t *testing.T) {
+	db := setupMetadataCacheDB(t)
+	fetched := time.Now().Add(-time.Second)
+	for _, name := range []string{"acme/lib", "acme/other"} {
+		if err := db.UpsertMetadataCache(&MetadataCacheEntry{
+			Ecosystem:     "composer",
+			Name:          name,
+			StoragePath:   "_metadata/composer/" + name,
+			ContentDigest: sql.NullString{String: "sha256:aaaa", Valid: true},
+			FetchedAt:     sql.NullTime{Time: fetched, Valid: true},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.ExpireMetadataEntry("composer", "acme/lib"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := db.GetMetadataCache("composer", "acme/lib"); got == nil || got.FetchedAt.Valid || got.ContentDigest.String != "sha256:aaaa" {
+		t.Errorf("expired entry = %+v, want no fetched_at and the same digest", got)
+	}
+	if got, _ := db.GetMetadataCache("composer", "acme/other"); got == nil || !got.FetchedAt.Valid {
+		t.Errorf("other entry = %+v, want it left alone", got)
+	}
+}

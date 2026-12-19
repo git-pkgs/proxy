@@ -11,7 +11,9 @@ import (
 	"time"
 )
 
-func bindControl(path string) (net.Listener, error) {
+// bindSocket listens on the Unix socket at path, first removing a socket file
+// left there by a process that has exited.
+func bindSocket(path string) (net.Listener, error) {
 	// Serialize the stale socket check and bind across simultaneous starts.
 	dir, err := os.Open(filepath.Dir(path))
 	if err != nil {

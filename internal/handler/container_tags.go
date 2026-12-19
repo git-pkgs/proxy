@@ -100,20 +100,20 @@ func (h *ContainerHandler) loadContainerTags(ctx context.Context, cacheKey strin
 	h.proxy.recordMetadataRead(entry)
 
 	tags := &cachedContainerTags{body: body, contentType: contentTypeJSON, size: int64(len(body))}
-	if entry.ContentType.Valid {
-		tags.contentType = entry.ContentType.String
+	if entry.ContentType != "" {
+		tags.contentType = entry.ContentType
 	}
-	if entry.ETag.Valid {
-		tags.etag = entry.ETag.String
+	if entry.ETag != "" {
+		tags.etag = entry.ETag
 	}
-	if entry.Link.Valid {
-		tags.link = entry.Link.String
+	if entry.Link != "" {
+		tags.link = entry.Link
 	}
-	if entry.Size.Valid {
-		tags.size = entry.Size.Int64
+	if entry.Size >= 0 {
+		tags.size = entry.Size
 	}
-	if entry.FetchedAt.Valid {
-		tags.fetchedAt = entry.FetchedAt.Time
+	if !entry.FetchedAt.IsZero() {
+		tags.fetchedAt = entry.FetchedAt
 	}
 	return tags, nil
 }

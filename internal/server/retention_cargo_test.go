@@ -45,7 +45,7 @@ func newCargoRetentionProxy(t *testing.T, upstream *httptest.Server) (*httptest.
 	// refuses loopback, a stock client reaches it.
 	fetcher := fetch.NewFetcher(fetch.WithHTTPClient(upstream.Client()), fetch.WithMaxRetries(0))
 	t.Cleanup(func() { _ = fetcher.Close() })
-	proxy := handler.NewProxy(db, store, fetcher, fetch.NewResolver(), discardLogger())
+	proxy := handler.NewProxy(db.Records(), store, fetcher, fetch.NewResolver(), discardLogger())
 	proxy.HTTPClient = upstream.Client()
 	h := handler.NewCargoHandler(proxy, "http://proxy.test", upstream.URL, upstream.URL+"/crates")
 	srv := httptest.NewServer(h.Routes())
@@ -216,7 +216,7 @@ func TestCargoRetentionCoversMirroredCrates(t *testing.T) {
 	client := &http.Client{Transport: cargoRewriteTransport{target: target, base: upstream.Client().Transport}}
 	fetcher := fetch.NewFetcher(fetch.WithHTTPClient(client), fetch.WithMaxRetries(0))
 	t.Cleanup(func() { _ = fetcher.Close() })
-	proxy := handler.NewProxy(db, store, fetcher, fetch.NewResolver(), discardLogger())
+	proxy := handler.NewProxy(db.Records(), store, fetcher, fetch.NewResolver(), discardLogger())
 
 	m := mirror.New(proxy, db, store, discardLogger(), 1)
 	progress, err := m.Run(context.Background(), &mirror.PURLSource{PURLs: []string{"pkg:cargo/serde@1.0.0"}})

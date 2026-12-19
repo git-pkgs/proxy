@@ -3,13 +3,12 @@ package handler
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"errors"
 	"net/url"
 	"strings"
 	"time"
 
-	"github.com/git-pkgs/proxy/internal/database"
+	"github.com/git-pkgs/proxy/internal/records"
 )
 
 // swiftDocument is a release list or manifest as the upstream sent it.
@@ -76,9 +75,9 @@ func (h *SwiftHandler) loadDocument(ctx context.Context, cacheKey string) *swift
 	h.proxy.recordMetadataRead(entry)
 	return &swiftDocument{
 		body:        body,
-		contentType: entry.ContentType.String,
-		link:        entry.Link.String,
-		fetchedAt:   entry.FetchedAt.Time,
+		contentType: entry.ContentType,
+		link:        entry.Link,
+		fetchedAt:   entry.FetchedAt,
 	}
 }
 
@@ -91,15 +90,15 @@ func (h *SwiftHandler) storeDocument(ctx context.Context, cacheKey string, doc *
 	storagePath := metadataStoragePath("swift", cacheKey)
 	size, hash, err := h.proxy.Storage.Store(ctx, storagePath, bytes.NewReader(doc.body))
 	if err == nil {
-		err = h.proxy.DB.UpsertMetadataCache(&database.MetadataCacheEntry{
+		err = h.proxy.DB.UpsertMetadataCache(&records.MetadataEntry{
 			Ecosystem:     "swift",
 			Name:          cacheKey,
 			StoragePath:   storagePath,
-			Link:          sql.NullString{String: doc.link, Valid: doc.link != ""},
-			ContentType:   sql.NullString{String: doc.contentType, Valid: doc.contentType != ""},
-			ContentDigest: sql.NullString{String: "sha256:" + hash, Valid: hash != ""},
-			Size:          sql.NullInt64{Int64: size, Valid: true},
-			FetchedAt:     sql.NullTime{Time: doc.fetchedAt, Valid: true},
+			Link:          doc.link,
+			ContentType:   doc.contentType,
+			ContentDigest: "sha256:" + hash,
+			Size:          size,
+			FetchedAt:     doc.fetchedAt,
 		})
 	}
 	if err != nil {

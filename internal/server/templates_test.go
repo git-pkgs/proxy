@@ -155,19 +155,22 @@ func TestTemplatesRenderAllPages(t *testing.T) {
 				PURL:        "pkg:npm/lodash@4.17.20",
 				PackagePURL: "pkg:npm/lodash",
 			},
-			Artifacts: []database.Artifact{
-				{
-					VersionPURL: "pkg:npm/lodash@4.17.20",
-					Filename:    "lodash-4.17.20.tgz",
-					StoragePath: sql.NullString{String: "npm/lodash/4.17.20/lodash-4.17.20.tgz", Valid: true},
-					Size:        sql.NullInt64{Int64: 1024, Valid: true},
-					HitCount:    42,
-				},
-			},
-			Vulnerabilities:   []database.Vulnerability{},
-			IsOutdated:        true,
-			LicenseCategory:   "permissive",
-			HasCachedArtifact: true,
+			Artifacts: []ArtifactGroup{{
+				Artifacts: []VersionArtifact{{
+					Artifact: database.Artifact{
+						VersionPURL: "pkg:npm/lodash@4.17.20",
+						Filename:    "lodash-4.17.20.tgz",
+						StoragePath: sql.NullString{String: "npm/lodash/4.17.20/lodash-4.17.20.tgz", Valid: true},
+						Size:        sql.NullInt64{Int64: 1024, Valid: true},
+						HitCount:    42,
+					},
+					UpstreamFilename: "lodash-4.17.20.tgz",
+				}},
+				Browsable: true,
+			}},
+			Vulnerabilities: []database.Vulnerability{},
+			IsOutdated:      true,
+			LicenseCategory: "permissive",
 		}},
 		{"browse_source", BrowseSourceData{
 			Ecosystem:   "npm",

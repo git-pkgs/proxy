@@ -105,3 +105,25 @@ func TestDefaultRoutesRejectEncodedSlashes(t *testing.T) {
 		})
 	}
 }
+
+func TestArtifactRepository(t *testing.T) {
+	scope := newRepositoryScope("corp-eu", "https://cargo.corp.test", "https://crates.corp.test")
+	for _, tt := range []struct {
+		filename, repository, upstreamFilename string
+	}{
+		{"demo-1.0.0.crate", "", "demo-1.0.0.crate"},
+		{scope.filename("demo-1.0.0.crate"), "corp-eu", "demo-1.0.0.crate"},
+		{scope.filename("demo-1.0-py3-none-any.whl.metadata"), "corp-eu", "demo-1.0-py3-none-any.whl.metadata"},
+		// Not a scope: no hash, a short one, or one that isn't hex.
+		{"_repo/corp/demo-1.0.0.crate", "", "_repo/corp/demo-1.0.0.crate"},
+		{"_repo/corp-0123/demo-1.0.0.crate", "", "_repo/corp-0123/demo-1.0.0.crate"},
+		{"_repo/corp-0123456789abcdeg/demo-1.0.0.crate", "", "_repo/corp-0123456789abcdeg/demo-1.0.0.crate"},
+		{"_repo/-0123456789abcdef/demo-1.0.0.crate", "", "_repo/-0123456789abcdef/demo-1.0.0.crate"},
+		{"_repo/corp-0123456789abcdef", "", "_repo/corp-0123456789abcdef"},
+	} {
+		repository, upstreamFilename := ArtifactRepository(tt.filename)
+		if repository != tt.repository || upstreamFilename != tt.upstreamFilename {
+			t.Errorf("ArtifactRepository(%q) = %q, %q, want %q, %q", tt.filename, repository, upstreamFilename, tt.repository, tt.upstreamFilename)
+		}
+	}
+}

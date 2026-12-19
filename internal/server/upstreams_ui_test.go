@@ -62,6 +62,8 @@ func TestUpstreamEcosystems(t *testing.T) {
 	}
 	u.Git = map[string]config.GitUpstream{"github": {URL: "https://github.com"}}
 	u.GoSumDBs = map[string]string{"sum.example.org": "https://sum.example.org"}
+	u.MavenRepositories = map[string]string{"internal": "https://maven.example.org/releases"}
+	u.MavenRoutes = map[string]string{"com.example": "internal", "com.example.legacy": "deny"}
 	u.Auth = map[string]config.AuthConfig{
 		"https://npm.example.org":   {Type: "basic", Username: "basic-user", Password: "basic-secret"},
 		"https://files.example.org": {Type: "header", HeaderName: "X-Api-Key", HeaderValue: "header-secret"},
@@ -81,6 +83,7 @@ func TestUpstreamEcosystems(t *testing.T) {
 		"upstream.generic my files":                {Setting: "upstream.generic", Name: "my files", Path: "http://proxy.test/generic/my%20files/", host: "morefiles.example.org"},
 		"upstream.git github":                      {Setting: "upstream.git", Name: "github", Path: "http://proxy.test/git/github/", host: "github.com"},
 		"upstream.go_sumdbs sum.example.org":       {Setting: "upstream.go_sumdbs", Name: "sum.example.org", Path: "http://proxy.test/go/sumdb/sum.example.org/", host: "sum.example.org"},
+		"upstream.maven_routes 2 routes":           {Setting: "upstream.maven_routes", Name: "2 routes", Path: "http://proxy.test/maven/"},
 		"upstream.arch archlinux":                  {Setting: "upstream.arch", Name: "archlinux", Path: "http://proxy.test/arch/archlinux/", host: "geo.mirror.pkgbuild.com"},
 		"upstream.freebsd freebsd":                 {Setting: "upstream.freebsd", Name: "freebsd", Path: "http://proxy.test/freebsd/freebsd/", host: "pkg.freebsd.org"},
 		"upstream.cargo_download ":                 {Setting: "upstream.cargo_download", Path: "http://proxy.test/cargo/", host: "static.crates.io"},
@@ -94,6 +97,10 @@ func TestUpstreamEcosystems(t *testing.T) {
 	}
 	if _, ok := rows["upstream.go_sumdbs sum.golang.org"]; ok {
 		t.Error("lists the default checksum database although upstream.go_sumdbs replaces it")
+	}
+	// The page has no auth; groupId prefixes name internal packages.
+	if _, ok := rows["upstream.maven_routes com.example"]; ok {
+		t.Error("lists a Maven route prefix")
 	}
 	if _, ok := rows["upstream.helm "]; ok {
 		t.Error("lists an empty upstream.helm")
@@ -267,6 +274,62 @@ func TestSortUpstreamsByActivityKeepsNonIdleFirst(t *testing.T) {
 	}
 }
 
+func TestSortUpstreamsByActivityKeepsDefaultUpstreamsFirst(t *testing.T) {
+	now := time.Now()
+	idle := upstreamStatus(upstreamSignals{}, now)
+	recent := upstreamStatus(upstreamSignals{activity: httpclient.HostActivity{Requests: 1}}, now)
+	rows := []UpstreamRow{
+		{Setting: "upstream.cargo", Status: idle},
+		{Setting: "upstream.cargo_download", Status: recent},
+		{Setting: "upstream.repositories.corp.cargo", Status: idle},
+		{Setting: "upstream.repositories.zeta.cargo", Status: recent},
+	}
+	ecosystems := []UpstreamEcosystem{{Key: "cargo", Upstreams: rows}}
+
+	sortUpstreamsByActivity(ecosystems)
+
+	var settings []string
+	for _, row := range ecosystems[0].Upstreams {
+		settings = append(settings, row.Setting)
+	}
+	want := []string{"upstream.cargo_download", "upstream.cargo", "upstream.repositories.zeta.cargo", "upstream.repositories.corp.cargo"}
+	if !slices.Equal(settings, want) {
+		t.Errorf("rows in order %v, want %v", settings, want)
+	}
+}
+
+func TestUpstreamsPageListsActiveRepositoryAfterDefaults(t *testing.T) {
+	corp := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(corp.Close)
+	cfg, _ := startGitTestServer(t, func(cfg *config.Config) {
+		cfg.Upstream.Cargo = "https://index.cargo.invalid"
+		cfg.Upstream.CargoDownload = "https://crates.cargo.invalid"
+		cfg.Upstream.Repositories = map[string]config.RepositoryUpstreams{
+			"corp": {"cargo": corp.URL + "/index", "cargo_download": corp.URL + "/crates"},
+		}
+	})
+
+	request(t, http.MethodGet, cfg.BaseURL+"/repo/corp/cargo/de/mo/demo", "", nil)
+	status, body := request(t, http.MethodGet, cfg.BaseURL+"/ui/upstreams", "", nil)
+	if status != http.StatusOK {
+		t.Fatalf("status %d\n%s", status, body)
+	}
+	cargo := section(t, body, `id="ecosystem-cargo"`)
+	// The default upstreams are idle and corp's are not, so sorting by
+	// activity alone would list corp first.
+	if strings.Count(cargo, `data-status="idle"`) != 2 || strings.Count(cargo, `data-status="ok"`) != 3 {
+		t.Fatalf("want two idle default upstreams and an active corp repository")
+	}
+	previous := -1
+	for _, marker := range []string{"upstream.cargo<", "upstream.cargo_download<", "upstream.repositories.corp.cargo<"} {
+		pos := strings.Index(cargo, marker)
+		if pos <= previous {
+			t.Fatalf("%q is missing or out of order", marker)
+		}
+		previous = pos
+	}
+}
+
 // section returns body from marker to the next ecosystem card.
 func section(t *testing.T, body, marker string) string {
 	t.Helper()
@@ -279,4 +342,47 @@ func section(t *testing.T, body, marker string) string {
 		rest = rest[:j]
 	}
 	return rest
+}
+
+func TestUpstreamEcosystemsListNamedRepositories(t *testing.T) {
+	u := config.Default().Upstream
+	u.Repositories = map[string]config.RepositoryUpstreams{
+		"zeta": {"cargo": "https://cargo.zeta.example/index", "cargo_download": "https://crates.zeta.example"},
+		"corp": {
+			"cargo": "https://cargo.corp.example/index", "cargo_download": "https://crates.corp.example",
+			"pypi": "https://pypi.corp.example", "pypi_download": "https://files.corp.example",
+		},
+	}
+	var cargo, pypi []UpstreamRow
+	for _, e := range upstreamEcosystems("http://proxy.test", &u) {
+		switch e.Key {
+		case "cargo":
+			cargo = e.Upstreams
+		case "pypi":
+			pypi = e.Upstreams
+		}
+	}
+	// The default upstreams first, then each repository's by name.
+	want := []UpstreamRow{
+		{Setting: "upstream.cargo", Path: "http://proxy.test/cargo/", host: "index.crates.io"},
+		{Setting: "upstream.cargo_download", Path: "http://proxy.test/cargo/", host: "static.crates.io"},
+		{Setting: "upstream.repositories.corp.cargo", Path: "http://proxy.test/repo/corp/cargo/", host: "cargo.corp.example"},
+		{Setting: "upstream.repositories.corp.cargo_download", Path: "http://proxy.test/repo/corp/cargo/", host: "crates.corp.example"},
+		{Setting: "upstream.repositories.zeta.cargo", Path: "http://proxy.test/repo/zeta/cargo/", host: "cargo.zeta.example"},
+		{Setting: "upstream.repositories.zeta.cargo_download", Path: "http://proxy.test/repo/zeta/cargo/", host: "crates.zeta.example"},
+	}
+	if !slices.Equal(cargo, want) {
+		t.Errorf("cargo rows = %+v\nwant %+v", cargo, want)
+	}
+	// zeta serves no PyPI index.
+	var settings []string
+	for _, row := range pypi {
+		settings = append(settings, row.Setting)
+	}
+	if want := []string{"upstream.pypi", "upstream.pypi_download", "upstream.repositories.corp.pypi", "upstream.repositories.corp.pypi_download"}; !slices.Equal(settings, want) {
+		t.Errorf("pypi rows = %v, want %v", settings, want)
+	}
+	if !slices.Contains(upstreamHosts(&u), "crates.zeta.example") {
+		t.Error("a repository's upstream hosts aren't tracked for its status")
+	}
 }

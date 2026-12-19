@@ -101,6 +101,9 @@ func TestMirrorVersionsURL(t *testing.T) {
 	custom.Conda = "https://conda.example.com"
 	custom.Julia = "https://julia.example.com"
 	custom.Swift = "https://swift.example.com/registry/"
+	routed := custom
+	routed.MavenRepositories = map[string]string{"internal": "https://internal.example.com/maven/"}
+	routed.MavenRoutes = map[string]string{"com.example": "internal", "com.example.legacy": "deny"}
 
 	tests := []struct {
 		name      string
@@ -119,6 +122,14 @@ func TestMirrorVersionsURL(t *testing.T) {
 		{"pub", custom, "pub", "http", "https://pub.example.com", ""},
 		{"pypi", custom, "pypi", "requests", "https://pypi.example.com", ""},
 		{"maven", custom, "maven", "org.example:lib", "https://maven.example.com/maven2", ""},
+		{"maven unrouted", routed, "maven", "org.example:lib", "https://maven.example.com/maven2", ""},
+		{"maven route", routed, "maven", "com.example:lib", "https://internal.example.com/maven", ""},
+		{"maven denied", routed, "maven", "com.example.legacy:lib", "", "upstream.maven_routes"},
+		{"maven route by artifact", routed, "maven", "com:example", "https://internal.example.com/maven", ""},
+		{"maven denied by artifact", routed, "maven", "com.example:legacy", "", "upstream.maven_routes"},
+		// The client fetches com/example/maven-metadata.xml: it reads
+		// group and artifact up to the second ':'.
+		{"maven extra colon", routed, "maven", "com:example:x", "", "upstream.maven_routes"},
 		{"nuget lists through v3", custom, "nuget", "Newtonsoft.Json", "https://nuget.example.com/v3", ""},
 		{"composer", custom, "composer", "monolog/monolog", "https://packagist.example.com", ""},
 		{"composer route", custom, "composer", "acme/widget", "", "upstream.composer_routes"},

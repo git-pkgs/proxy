@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/git-pkgs/artifacts"
-	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/proxy/internal/records"
 	"github.com/git-pkgs/proxy/internal/storage"
 	"github.com/git-pkgs/purl"
 )
@@ -56,7 +56,7 @@ func (a *ApprovedArtifact) Release() {
 // integrity metadata can't be used is discarded and reported as a miss, so
 // the caller fetches the artifact again; what was found is then nil, as the
 // record has changed since. It doesn't look at the stored object.
-func (p *Proxy) findStored(pkgPURL, versionPURL, filename string) (*ApprovedArtifact, *database.FoundArtifact, error) {
+func (p *Proxy) findStored(pkgPURL, versionPURL, filename string) (*ApprovedArtifact, *records.FoundArtifact, error) {
 	found, err := p.DB.FindArtifact(pkgPURL, versionPURL, filename)
 	if err != nil {
 		return nil, nil, fmt.Errorf("checking artifact cache: %w", err)
@@ -65,7 +65,7 @@ func (p *Proxy) findStored(pkgPURL, versionPURL, filename string) (*ApprovedArti
 	if record == nil {
 		return nil, found, nil
 	}
-	checks, err := newIntegrityChecks(record.Artifact.Digest.Encoded(), record.Integrity.String)
+	checks, err := newIntegrityChecks(record.Artifact.Digest.Encoded(), record.Integrity)
 	if err != nil {
 		p.rejectUnusableCacheRecord(record, versionPURL, filename, err)
 		return nil, nil, nil
@@ -131,7 +131,7 @@ func (p *Proxy) Open(ctx context.Context, a *ApprovedArtifact) (*CacheResult, er
 		})
 	if err != nil {
 		_ = reader.Close()
-		p.rejectUnusableCacheRecord(&database.CachedArtifact{Ecosystem: a.ecosystem, StoragePath: a.StoragePath}, versionPURL, filename, err)
+		p.rejectUnusableCacheRecord(&records.CachedArtifact{Ecosystem: a.ecosystem, StoragePath: a.StoragePath}, versionPURL, filename, err)
 		return nil, nil
 	}
 	return result, nil

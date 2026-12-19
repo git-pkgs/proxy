@@ -120,7 +120,7 @@ func expireCachedMetadata(t *testing.T, proxy *Proxy, ecosystem, key string) {
 	if err != nil || entry == nil {
 		t.Fatalf("metadata entry %s/%s: %v", ecosystem, key, err)
 	}
-	entry.FetchedAt.Time = time.Now().Add(-2 * proxy.MetadataTTL)
+	entry.FetchedAt = time.Now().Add(-2 * proxy.MetadataTTL)
 	if err := proxy.DB.UpsertMetadataCache(entry); err != nil {
 		t.Fatalf("expiring metadata entry: %v", err)
 	}

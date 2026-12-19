@@ -483,7 +483,7 @@ func TestMirrorImageCountsNoCacheHits(t *testing.T) {
 	}
 	var hits int
 	var lastAccess sql.NullString
-	if err := proxy.DB.QueryRow("SELECT COALESCE(SUM(hit_count), 0), MAX(last_accessed_at) FROM artifacts").Scan(&hits, &lastAccess); err != nil {
+	if err := dbOf(proxy).QueryRow("SELECT COALESCE(SUM(hit_count), 0), MAX(last_accessed_at) FROM artifacts").Scan(&hits, &lastAccess); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.MirrorImage(context.Background(), ref, nil); err != nil {
@@ -491,7 +491,7 @@ func TestMirrorImageCountsNoCacheHits(t *testing.T) {
 	}
 	var hitsAfter int
 	var lastAccessAfter sql.NullString
-	if err := proxy.DB.QueryRow("SELECT COALESCE(SUM(hit_count), 0), MAX(last_accessed_at) FROM artifacts").Scan(&hitsAfter, &lastAccessAfter); err != nil {
+	if err := dbOf(proxy).QueryRow("SELECT COALESCE(SUM(hit_count), 0), MAX(last_accessed_at) FROM artifacts").Scan(&hitsAfter, &lastAccessAfter); err != nil {
 		t.Fatal(err)
 	}
 	if hitsAfter != hits || lastAccessAfter != lastAccess {
@@ -512,22 +512,22 @@ func TestMirrorImageKeepsCachedBlobsFromRetention(t *testing.T) {
 		t.Fatalf("first MirrorImage: %v", err)
 	}
 	old := time.Now().Add(-30 * 24 * time.Hour).UTC()
-	if _, err := proxy.DB.Exec(proxy.DB.Rebind("UPDATE artifacts SET fetched_at = ?, last_accessed_at = ?"), old, old); err != nil {
+	if _, err := dbOf(proxy).Exec(dbOf(proxy).Rebind("UPDATE artifacts SET fetched_at = ?, last_accessed_at = ?"), old, old); err != nil {
 		t.Fatal(err)
 	}
 	cutoff := time.Now().Add(-14 * 24 * time.Hour)
-	maxID, err := proxy.DB.MaxArtifactID()
+	maxID, err := dbOf(proxy).MaxArtifactID()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if candidates, err := proxy.DB.GetRetentionCandidates(0, maxID, cutoff); err != nil || len(candidates) == 0 {
+	if candidates, err := dbOf(proxy).GetRetentionCandidates(0, maxID, cutoff); err != nil || len(candidates) == 0 {
 		t.Fatalf("before the second run: %d candidates, err %v; want the aged blobs", len(candidates), err)
 	}
 
 	if _, err := h.MirrorImage(context.Background(), ref, nil); err != nil {
 		t.Fatalf("second MirrorImage: %v", err)
 	}
-	candidates, err := proxy.DB.GetRetentionCandidates(0, maxID, cutoff)
+	candidates, err := dbOf(proxy).GetRetentionCandidates(0, maxID, cutoff)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -546,7 +546,7 @@ func TestMirrorImageRefetchesBlobMissingFromStorage(t *testing.T) {
 		t.Fatalf("first MirrorImage: %v", err)
 	}
 	var path string
-	if err := proxy.DB.QueryRow("SELECT storage_path FROM artifacts WHERE filename = ?", image.amd64Layer).Scan(&path); err != nil {
+	if err := dbOf(proxy).QueryRow("SELECT storage_path FROM artifacts WHERE filename = ?", image.amd64Layer).Scan(&path); err != nil {
 		t.Fatal(err)
 	}
 	if err := proxy.Storage.Delete(context.Background(), path); err != nil {
@@ -583,7 +583,7 @@ func TestMirrorImageRefetchesBlobWhoseCheckFails(t *testing.T) {
 		t.Fatalf("first MirrorImage: %v", err)
 	}
 	var path string
-	if err := proxy.DB.QueryRow("SELECT storage_path FROM artifacts WHERE filename = ?", image.amd64Layer).Scan(&path); err != nil {
+	if err := dbOf(proxy).QueryRow("SELECT storage_path FROM artifacts WHERE filename = ?", image.amd64Layer).Scan(&path); err != nil {
 		t.Fatal(err)
 	}
 	if err := proxy.Storage.Delete(context.Background(), path); err != nil {

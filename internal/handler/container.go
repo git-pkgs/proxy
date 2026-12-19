@@ -444,7 +444,7 @@ func (h *ContainerHandler) handleBlobDownload(w http.ResponseWriter, r *http.Req
 			return
 		}
 		if errors.Is(err, ErrArtifactDigestMismatch) {
-			h.proxy.Logger.Error("upstream blob failed digest verification", "error", err)
+			h.proxy.logArtifactError(w, "upstream blob failed digest verification", err)
 			h.containerError(w, http.StatusBadGateway, "DIGEST_INVALID", "blob digest verification failed")
 			return
 		}
@@ -461,7 +461,7 @@ func (h *ContainerHandler) handleBlobDownload(w http.ResponseWriter, r *http.Req
 			h.containerError(w, http.StatusForbidden, "DENIED", message)
 			return
 		}
-		h.proxy.Logger.Error("failed to fetch blob", "error", err)
+		h.proxy.logArtifactError(w, "failed to fetch blob", err)
 		h.containerError(w, http.StatusBadGateway, "INTERNAL_ERROR", "failed to fetch blob")
 		return
 	}

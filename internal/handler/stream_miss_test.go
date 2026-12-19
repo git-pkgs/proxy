@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/git-pkgs/proxy/internal/accesslog"
 	"github.com/git-pkgs/proxy/internal/config"
 	"github.com/git-pkgs/proxy/internal/metrics/prom"
 	"github.com/git-pkgs/proxy/internal/scanner"
@@ -118,7 +119,7 @@ func newStreamMissMarked(t *testing.T, served string, detached bool) *streamMiss
 	routes := h.Routes()
 	// As the server marks client requests.
 	s.client = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx := StreamCacheMiss(r.Context())
+		ctx := StreamCacheMiss(accesslog.WithRequestID(r.Context(), "req-miss"))
 		if detached {
 			ctx = DetachUpstreamFetch(ctx)
 		}
@@ -269,7 +270,7 @@ func TestCacheMissStreamAbortedOnMismatch(t *testing.T) {
 func TestCacheMissStreamFinishesWhenStorageFails(t *testing.T) {
 	s := newStreamMiss(t, streamMissContent)
 	s.store.mu.Lock()
-	s.store.storeErr = errors.New("no space left on device")
+	s.store.storeErr = errors.New("writing https://user:secret@example.org/store?token=secret#private failed: no space left on device")
 	s.store.mu.Unlock()
 	before := testutil.ToFloat64(prom.ArtifactsServedUncached.WithLabelValues(gitEcosystem))
 	s.releaseUpstream()
@@ -287,9 +288,8 @@ func TestCacheMissStreamFinishesWhenStorageFails(t *testing.T) {
 	if got := testutil.ToFloat64(prom.ArtifactsServedUncached.WithLabelValues(gitEcosystem)) - before; got != 1 {
 		t.Errorf("served-uncached count went up by %v, want 1", got)
 	}
-	if !strings.Contains(s.logs.String(), "level=ERROR") || !strings.Contains(s.logs.String(), "not cached") {
-		t.Errorf("storage failure not logged at error level:\n%s", s.logs.String())
-	}
+	checkArtifactLog(t, s.logs.String(), "level=ERROR", "not cached", "request_id=req-miss",
+		"writing https://example.org/store failed: no space left on device")
 }
 
 func TestCacheMissStoredAfterClientLeaves(t *testing.T) {

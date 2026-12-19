@@ -58,7 +58,7 @@ func newMavenRetentionProxy(t *testing.T, central, portal *httptest.Server) (*ht
 	// refuses loopback, a stock client reaches either.
 	fetcher := fetch.NewFetcher(fetch.WithHTTPClient(central.Client()), fetch.WithMaxRetries(0))
 	t.Cleanup(func() { _ = fetcher.Close() })
-	proxy := handler.NewProxy(db, store, fetcher, fetch.NewResolver(), discardLogger())
+	proxy := handler.NewProxy(db.Records(), store, fetcher, fetch.NewResolver(), discardLogger())
 	proxy.HTTPClient = central.Client()
 	h := handler.NewMavenHandler(proxy, "http://proxy.test", central.URL, portal.URL)
 	srv := httptest.NewServer(h.Routes())

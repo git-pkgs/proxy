@@ -377,7 +377,7 @@ func TestPushLocalArtifactChecksManifest(t *testing.T) {
 // removeStored deletes the stored object of an artifact behind the cache's back.
 func removeStored(t *testing.T, proxy *Proxy, versionPURL, filename string) {
 	t.Helper()
-	record, err := proxy.DB.GetArtifact(versionPURL, filename)
+	record, err := dbOf(proxy).GetArtifact(versionPURL, filename)
 	if err != nil || record == nil {
 		t.Fatalf("GetArtifact: %+v, %v", record, err)
 	}
@@ -397,7 +397,7 @@ func TestPushedArtifactIsNeverReplacedFromUpstream(t *testing.T) {
 			damage: func(t *testing.T, proxy *Proxy) { removeStored(t, proxy, versionPURL, filename) }},
 		{name: "record cleared after an integrity failure", wantErr: ErrHostedArtifactMissing,
 			damage: func(t *testing.T, proxy *Proxy) {
-				record, err := proxy.DB.GetArtifact(versionPURL, filename)
+				record, err := dbOf(proxy).GetArtifact(versionPURL, filename)
 				if err != nil || record == nil {
 					t.Fatalf("GetArtifact: %+v, %v", record, err)
 				}
@@ -409,7 +409,7 @@ func TestPushedArtifactIsNeverReplacedFromUpstream(t *testing.T) {
 		// read it again rather than go by what the lookup found.
 		{name: "record discarded by the lookup", wantErr: ErrHostedArtifactMissing,
 			damage: func(t *testing.T, proxy *Proxy) {
-				if _, err := proxy.DB.Exec(proxy.DB.Rebind(`UPDATE artifacts SET content_hash = 'not hex'
+				if _, err := dbOf(proxy).Exec(dbOf(proxy).Rebind(`UPDATE artifacts SET content_hash = 'not hex'
 					WHERE version_purl = ? AND filename = ?`), versionPURL, filename); err != nil {
 					t.Fatalf("damaging the content hash: %v", err)
 				}

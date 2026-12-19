@@ -37,7 +37,7 @@ func TestAPKSnapshotsConfigured(t *testing.T) {
 		t.Fatalf("opening storage: %v", err)
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	proxy := handler.NewProxy(db, store, fetch.NewFetcher(), fetch.NewResolver(), logger)
+	proxy := handler.NewProxy(db.Records(), store, fetch.NewFetcher(), fetch.NewResolver(), logger)
 	proxy.HTTPClient = upstream.Client()
 	proxy.CacheMetadata = true
 

@@ -39,7 +39,7 @@ func newGenericRetentionProxy(t *testing.T, upstream *httptest.Server) (*httptes
 	db, store := setupEvictionTest(t)
 	fetcher := fetch.NewFetcher(fetch.WithHTTPClient(upstream.Client()), fetch.WithMaxRetries(0))
 	t.Cleanup(func() { _ = fetcher.Close() })
-	proxy := handler.NewProxy(db, store, fetcher, fetch.NewResolver(), discardLogger())
+	proxy := handler.NewProxy(db.Records(), store, fetcher, fetch.NewResolver(), discardLogger())
 	proxy.HTTPClient = upstream.Client()
 	routes := handler.NewGenericHandler(proxy, map[string]string{"github": upstream.URL}).Routes()
 	srv := httptest.NewServer(http.StripPrefix("/generic", routes))

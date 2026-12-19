@@ -76,7 +76,8 @@ finish before shutdown, run `proxy quit`.
 
 | Config | Environment | Flag | Default | Description |
 |--------|-------------|------|---------|-------------|
-| `listen` | `PROXY_LISTEN` | `-listen` | `:8080` | Address to listen on |
+| `listen` | `PROXY_LISTEN` | `-listen` | `:8080` | Address to listen on, or `unix:/path/to/proxy.sock` for a [Unix socket](#unix-socket) |
+| `listen_mode` | `PROXY_LISTEN_MODE` | - | `0660` | Octal permissions of the Unix socket named by `listen` |
 | `base_url` | `PROXY_BASE_URL` | `-base-url` | `http://localhost:8080` | Public URL package managers use to reach this proxy |
 | `ui_base_url` | `PROXY_UI_URL` | - | (defaults to `base_url`) | Public URL where the web UI is reached. Set separately when the UI lives behind a different hostname than package endpoints (e.g. public domain vs Docker network alias). Used for canonical/og:url tags and the install guide banner. The proxy still serves package endpoints on the same listener, so any reverse proxy fronting the UI publicly should restrict the public route to `PathPrefix(/ui)` to avoid exposing package endpoints. |
 | `trust_forwarded_for` | `PROXY_TRUST_FORWARDED_FOR` | - | `false` | Attribute requests to the leftmost `X-Forwarded-For` entry instead of the TCP peer address, in the structured log, the access log and the request-source table on `/ui/analytics`. |
@@ -98,6 +99,40 @@ scanning:
 ```
 
 These are independent limits, not reserved time slices: a download approaching 10 minutes followed by a 16-minute scan would still exceed an 18-minute response deadline. Any reverse proxy in front of the server also needs sufficient timeout allowance. The upstream transport's existing response-header timeout remains unchanged.
+
+### Unix socket
+
+When the proxy runs behind nginx, Caddy or another reverse proxy on the same host, it can listen on a Unix socket instead of a TCP port:
+
+```yaml
+listen: "unix:/run/proxy/proxy.sock"
+listen_mode: "0660"
+base_url: "https://proxy.example.com"
+```
+
+The proxy creates the socket at startup and removes it on shutdown. A socket file left behind by a proxy that has exited is replaced; if another proxy is still serving on the path, startup fails. The directory must exist and be writable by the proxy's user.
+
+`listen_mode` sets the socket's permissions and defaults to `0660`, which admits the proxy's user and group. When the reverse proxy runs as another user, put it in the proxy's group, or set `listen_mode: "0666"` when the directory already limits who can reach the socket. Quote the value in YAML.
+
+`base_url` must be set: its default, `http://localhost:8080`, does not reach a proxy that listens on a socket alone. Set it to the URL the reverse proxy serves. Requests over the socket have no client address, so set `trust_forwarded_for: true` to attribute them by the reverse proxy's `X-Forwarded-For` header. Unix sockets are not supported on Windows.
+
+nginx:
+
+```nginx
+upstream proxy {
+    server unix:/run/proxy/proxy.sock;
+}
+```
+
+Caddy:
+
+```
+proxy.example.com {
+    reverse_proxy unix//run/proxy/proxy.sock
+}
+```
+
+`proxy status` and the startup log show the socket path as the listen address.
 
 ### Memory limit
 
@@ -1373,6 +1408,70 @@ A repository's files are cached under its name and a hash of its upstream URL,
 so pointing a repository at a different URL stops serving what the old one
 sent.
 
+#### Maven routes
+
+With one URL for every build (`<mirrorOf>*</mirrorOf>`), `upstream.maven_routes`
+serves groups from a named repository and never from Maven Central or the Gradle
+Plugin Portal:
+
+```yaml
+upstream:
+  maven_repositories:
+    internal: "https://packages.example.com/maven/releases"
+  maven_routes:
+    "com.example": internal
+    "com.example.legacy": deny
+```
+
+- A key is a group ID prefix and matches whole segments: `com.example` covers
+  `com.example` and `com.example.app`, not `com.examplex`. Group `com` with
+  artifact `example` is covered too, since its path is the same. The longest
+  prefix wins. A key may reach into the artifact ID but not further: a deeper
+  key also matches versions, and on a client's path file names, which mirror
+  jobs don't see.
+- A value is a name in `upstream.maven_repositories`, or `deny`. `deny` answers
+  404 without an upstream request.
+- Every path under the prefix is routed: artifacts, checksums, signatures,
+  `maven-metadata.xml` at artifact and group level, and directory listings.
+  Paths are split on `/` and `.` to match, so `com.example/…` is decided as
+  `com/example/…`. The path isn't rewritten: as without routes, an artifact
+  under such a path gets 404, and other files are fetched as sent. With
+  routes set, a path in any group that still holds `%` once decoded (double
+  encoding), `\`, `;`, a `..` segment, or anything but printable ASCII
+  (overlong UTF-8 such as `%c0%af`, look-alikes such as `／`) gets 404, and
+  mirror jobs refuse such names and versions.
+- A routed group is served by its repository alone. A miss gives 404, an
+  upstream error or rejected credentials 502, with no fallback.
+- `/maven/{name}/` for a routed group gives 404 unless `{name}` is the route's
+  repository, so another named repository never sees the group either.
+- Files and metadata come from the repository's cache entries. Entries cached
+  from the default repository, or from a route's previous repository, are never
+  served for a routed group.
+- With cooldown enabled, a routed version's publish time comes from its
+  repository. Times recorded in the default repository are not used.
+- Mirror jobs fetch and list routed packages from their repository and refuse
+  denied ones, matching `group:artifact` and the version as the path
+  `group/artifact/version`, so a version such as `../../com/example/1.0` is
+  refused as that path would be. A name with a second `:` is refused.
+- With routes set, `deny` can't be a repository name, and no repository name
+  may share leading segments with a route: `com` would hide `/maven/com/…` from
+  route `com.example`, and `com.example.app` would hide
+  `/maven/com.example.app/…`. `com.mirror` is fine. Empty segments don't count:
+  `com..example` is `com.example`. No Maven upstream URL may lie under another
+  (`…/repository` and `…/repository/releases`), since a request through the
+  outer one could reach the inner one's routed groups. URLs are compared by
+  scheme, host, port and cleaned path, so `:443`, `/./`, `//`, `..` and a
+  trailing dot on the host don't hide it; an empty `upstream.maven` or
+  `upstream.gradle_plugin_portal` counts as its default, and one that isn't an
+  absolute URL is refused. The same URL twice is allowed.
+- Package enrichment in the web UI and API still looks names up on public
+  registries.
+- The proxy has no authentication of its own, so every client that can reach it
+  can download routed artifacts. Use `upstream.auth` for the repository's
+  credentials.
+- Routes can only be set in the configuration file, not with environment
+  variables.
+
 In every Maven repository, `maven-metadata.xml` follows `metadata_ttl`, and
 its `.md5`, `.sha1`, `.sha256` and `.sha512` files are computed from the
 cached metadata rather than fetched, so they always match it. Other files are
@@ -1437,8 +1536,16 @@ and versions it holds back are not listed on the package page.
 [Cooldown profiles](#cooldown-profiles) apply to repositories too:
 `/cooldown/3d/repo/corp/cargo/` serves the `corp` repository under the `3d`
 policy. Credentials for a repository's upstreams go in `upstream.auth` like
-any other (see [URL matching](#url-matching)). `proxy mirror`, the mirror
-API and the upstreams page don't know named repositories yet.
+any other (see [URL matching](#url-matching)). `proxy mirror` and the mirror
+API don't know named repositories yet.
+
+The upstreams page lists a repository's upstreams under their ecosystem, as
+`upstream.repositories.corp.cargo` at `/repo/corp/cargo/`. Its files are
+recorded under the same package versions as the default upstream's, so the
+version page lists them in a group of their own, and browsing, comparing and
+deleting a version's files take a `repository` parameter to reach them
+(`/ui/package/cargo/demo/1.0.0/browse?repository=corp`). Without it they
+work on the default upstream's files.
 
 This field has no environment variable, as with the other named upstream maps.
 
@@ -1665,13 +1772,13 @@ Resolution order: exact package override, then package pattern, then ecosystem o
 
 `exempt` lists single versions that cooldown lets through whatever their age, such as a release that fixes a vulnerability, so every client gets it at once without a change on their side. Entries take the same form as [denylist](#version-denylist) entries: a versioned PURL, or an object with `purl` and an optional `reason`, which is only for the operator. Names are canonicalized and versions match exactly, as for the denylist, but an entry can't give a `vers` range. A conda entry can't name a channel, as a qualifier or as the namespace, since cooldown treats a conda package alike in every channel. NuGet versions match without build metadata (`1.0.0+build` is `1.0.0`), as NuGet compares them, in the denylist too. Invalid entries prevent startup. An exempt version is listed in metadata and its downloads are served; a download of one doesn't look up its publish time. Ecosystems that check versions from the newest back to the first old enough (Go, Maven, Chef and Swift) step over an exempt version and keep checking the ones below it. Only cooldown is lifted: a version on the denylist is not exempt, so it stays withheld by cooldown as well as blocked, also where a path doesn't check the denylist, such as a Swift manifest. `exempt` is set at the top level only and applies to every [cooldown profile](#cooldown-profiles) too. A `SIGHUP` applies a changed list without a restart, as for the [denylist](#version-denylist). An entry is no longer needed once its version is out of cooldown, and can then be removed.
 
-The web UI's dashboard shows the default and the ecosystem overrides, and how many package overrides and patterns there are; their names aren't shown, since the UI has no authentication. A package's page shows the cooldown that applies to it and which kind of rule it comes from; it shows none for ecosystems without cooldown support, and the dashboard marks an ecosystem override for one as not supported. The version list marks versions held back with when they become available, and leaves out versions the proxy only saw in metadata once they're out of cooldown. When a metadata filter holds a version back, the proxy stores its publish time, so the version is listed even if nobody tried to download it, and a package with no downloads yet gets a page too. Conda and Helm don't record these versions: a conda build has a time of its own, and Helm charts are stored per repository. Neither do a Maven named repository and routed npm and Composer packages, whose publish times are kept apart from the default registry's, nor a Go module with capitals in its path, whose times are stored under the escaped path. `/api/package/{ecosystem}/{name}` returns the package's `cooldown` in the configuration's syntax, and a held-back version has `available_at`.
+The web UI's dashboard shows the default and the ecosystem overrides, and how many package overrides and patterns there are; their names aren't shown, since the UI has no authentication. A package's page shows the cooldown that applies to it and which kind of rule it comes from; it shows none for ecosystems without cooldown support, and the dashboard marks an ecosystem override for one as not supported. The version list marks versions held back with when they become available, and leaves out versions the proxy only saw in metadata once they're out of cooldown. When a metadata filter holds a version back, the proxy stores its publish time, so the version is listed even if nobody tried to download it, and a package with no downloads yet gets a page too. Conda and Helm don't record these versions: a conda build has a time of its own, and Helm charts are stored per repository. Neither do a Maven named repository, routed Maven groups and routed npm and Composer packages, whose publish times are kept apart from the default registry's, nor a Go module with capitals in its path, whose times are stored under the escaped path. `/api/package/{ecosystem}/{name}` returns the package's `cooldown` in the configuration's syntax, and a held-back version has `available_at`.
 
 Currently supported for npm, PyPI, pub.dev, Composer, Cargo, NuGet, Conda, RubyGems, Hex, Go, Maven, Helm, Chef and Swift. Most of these ecosystems include publish timestamps in their metadata; Go, Maven, Chef and Swift are described below.
 
 Go has no publish time. The module proxy's `.info` gives the commit time of the revision a version points at, so a version tagged on an old commit counts as old. The proxy reads each listed version's `.info` once, stores the time, and leaves versions in cooldown out of `@v/list` and `@latest`. When upstream's `@latest` is in cooldown, it serves the newest release out of cooldown instead. Requests for a version in cooldown, including its `.info`, `.mod` and `.zip`, and a branch or commit query that resolves to one, get 403 rather than 404, because the go command moves on to the next `GOPROXY` entry, such as `direct`, after a 404. If a version's `.info` can't be fetched, the list or download fails with 502 instead of letting the version through.
 
-Maven metadata has no publish time per version. The proxy uses the `Last-Modified` header of each version's `.pom`, which on Maven Central is the time the version was deployed. It reads the header once per version and stores the time, for each repository under `upstream.maven_repositories` separately: from the response when the `.pom` or Gradle `.module` itself is downloaded, which clients do before a version's other files, and otherwise with a `HEAD` request. A `.pom` or `.module` refused this way is still cached, so it counts toward `max_size` before the version leaves cooldown. To keep requests to the upstream down, it only checks versions that can still be in cooldown: none when the metadata's `<lastUpdated>` is older than the cooldown, and otherwise the versions from the end of the list back to the first one that is old enough. Versions in cooldown are left out of `maven-metadata.xml`, `<latest>` and `<release>` are set to the last versions left, and the metadata's `.md5`, `.sha1`, `.sha256` and `.sha512` files are computed from what is served, as they are without cooldown. Requests for any file of a version in cooldown get 403, as for a version on the denylist. If a `.pom` can't be checked, the metadata or download fails with 502 instead of letting the version through, or with 503 and `Retry-After` when the upstream rate-limits the proxy; a version without a `.pom` is let through.
+Maven metadata has no publish time per version. The proxy uses the `Last-Modified` header of each version's `.pom`, which on Maven Central is the time the version was deployed. It reads the header once per version and stores the time, for each repository under `upstream.maven_repositories` separately: from the response when the `.pom` or Gradle `.module` itself is downloaded, which clients do before a version's other files, and otherwise with a `HEAD` request. The proxy sends that time as `Last-Modified` on the version's `.pom` and `.module`, with or without cooldown. A `.pom` or `.module` refused this way is still cached, so it counts toward `max_size` before the version leaves cooldown. To keep requests to the upstream down, it only checks versions that can still be in cooldown: none when the metadata's `<lastUpdated>` is older than the cooldown, and otherwise the versions from the end of the list back to the first one that is old enough. Versions in cooldown are left out of `maven-metadata.xml`, `<latest>` and `<release>` are set to the last versions left, and the metadata's `.md5`, `.sha1`, `.sha256` and `.sha512` files are computed from what is served, as they are without cooldown. Requests for any file of a version in cooldown get 403, as for a version on the denylist. If a `.pom` can't be checked, the metadata or download fails with 502 instead of letting the version through, or with 503 and `Retry-After` when the upstream rate-limits the proxy; a version without a `.pom` is let through.
 
 Maven caveats:
 
@@ -2455,6 +2562,8 @@ curl -X DELETE 'http://localhost:8080/api/cache/maven/com.google.guava:guava/32.
 
 The name is the package name the UI shows, for example `group:artifact` for Maven. An RPM package's `filename` is its path under `upstream.rpm` (`updates/40/Everything/x86_64/Packages/c/curl-8.6.0-10.fc40.x86_64.rpm`), since repositories under one upstream can ship different files under one name. The response lists the deleted files. The next request for a deleted file fetches it from the upstream again. The stored bytes are removed after the same delay as a replaced artifact, so downloads already in progress can finish.
 
+A delete removes the default upstream's files. Add `repository=corp` to remove those of the [named repository](#named-repositories) `corp` instead, which are recorded under the same version: `?filename=demo-1.0.0.crate&repository=corp` deletes corp's crate and leaves the default upstream's.
+
 Pushed archives are not touched: a whole-version delete skips them, and naming one answers 409. Delete those through the [hosted API](#hosted-packages).
 
 With `upstream.git` set, `DELETE /api/git/{upstream}/{repo}` removes one repository from the [git cache](#git-repositories), and the `/ui/git` page gets a Delete button per repository:
@@ -2469,7 +2578,7 @@ curl -X DELETE http://localhost:8080/api/git/github/acme/widgets.git
 
 The `proxy mirror` command pre-populates the cache from various sources. It accepts the same storage and database flags as `serve`.
 
-Packages are downloaded from the configured upstreams: npm, cargo, gem, golang, hex, pub, maven and nuget from `upstream.npm`, `upstream.cargo_download`, `upstream.gem`, `upstream.go`, `upstream.hex`, `upstream.pub`, `upstream.maven` and `upstream.nuget`. npm packages in `upstream.npm_routes` come from their route and are cached under the route's keys, so clients get them from the cache as they would after an install. Mirror API jobs do the same.
+Packages are downloaded from the configured upstreams: npm, cargo, gem, golang, hex, pub, maven and nuget from `upstream.npm`, `upstream.cargo_download`, `upstream.gem`, `upstream.go`, `upstream.hex`, `upstream.pub`, `upstream.maven` and `upstream.nuget`. npm packages in `upstream.npm_routes` come from their route, and Maven groups in `upstream.maven_routes` from their repository, cached under the keys clients are served from. Denied Maven groups are refused. Mirror API jobs do the same.
 
 A PyPI version is mirrored with every file `upstream.pypi` lists for it: the sdist and each wheel, checked against the listed sha256 and cached under the name and version the download handler reads from the filename. Add the `file_name` qualifier to mirror one file, for example `pkg:pypi/zope.interface@7.2?file_name=zope.interface-7.2-cp312-cp312-macosx_11_0_arm64.whl`.
 
@@ -2514,7 +2623,7 @@ proxy mirror pkg:npm/lodash@4.17.21 pkg:cargo/serde@1.0.0
 
 ### Unversioned PURLs
 
-A PURL without a version, here or in a mirror API job, mirrors every version the configured upstream lists, through the same client, so `upstream.auth` and `upstream.allow_private_hosts` apply. npm packages in `upstream.npm_routes` are listed from their route. Listing works for npm, gem, golang, hex (from `upstream.hex_api`), pub, pypi, maven, nuget, composer, cran, brew and swift. For cargo and conda the upstream doesn't serve the API used for listing, so versions come from the public registry while the upstream is the default one; with another upstream, and for Composer packages in `upstream.composer_routes` or any other ecosystem, give a version. Julia versions are always listed from the General registry.
+A PURL without a version, here or in a mirror API job, mirrors every version the configured upstream lists, through the same client, so `upstream.auth` and `upstream.allow_private_hosts` apply. npm packages in `upstream.npm_routes` and Maven groups in `upstream.maven_routes` are listed from their route. Listing works for npm, gem, golang, hex (from `upstream.hex_api`), pub, pypi, maven, nuget, composer, cran, brew and swift. For cargo and conda the upstream doesn't serve the API used for listing, so versions come from the public registry while the upstream is the default one; with another upstream, and for Composer packages in `upstream.composer_routes` or any other ecosystem, give a version. Julia versions are always listed from the General registry.
 
 With `--latest`, or `"latest": true` in a mirror API job, only the latest version is mirrored, as git-pkgs/registries picks it: the version the registry advertises as latest where it has one, such as npm's `dist-tags.latest`, and otherwise the newest by publish time, leaving out yanked, retracted and deprecated versions. PURLs with a version, including those in an SBOM, are mirrored as given. A git repository without a version, as `pkg:git`, `pkg:github`, `pkg:bitbucket` or a `vcs_url` names it, has its branches and tags mirrored, `--latest` or not. Run it from cron to keep the newest releases of a list of packages cached:
 

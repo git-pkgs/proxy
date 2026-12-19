@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/git-pkgs/proxy/internal/database"
+	"github.com/git-pkgs/proxy/internal/records"
 	"github.com/git-pkgs/registries/fetch"
 )
 
@@ -90,7 +91,7 @@ func rollBackMetadataDates(t *testing.T, db *database.DB) {
 // moves, a second after the process start it models.
 func upgradeProxy(t *testing.T, db *database.DB, u *validatorUpstream) (*Proxy, *testClock) {
 	t.Helper()
-	proxy := NewProxy(db, newMockStorage(), &mockFetcher{}, fetch.NewResolver(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	proxy := NewProxy(db.Records(), newMockStorage(), &mockFetcher{}, fetch.NewResolver(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	proxy.HTTPClient = u.Client()
 	proxy.CacheMetadata = true
 	proxy.MetadataTTL = time.Hour
@@ -102,7 +103,7 @@ func upgradeProxy(t *testing.T, db *database.DB, u *validatorUpstream) (*Proxy, 
 
 // cachedMetadata is a metadata cache row and the bytes stored for it.
 type cachedMetadata struct {
-	entry database.MetadataCacheEntry
+	entry records.MetadataEntry
 	body  string
 }
 
@@ -164,14 +165,14 @@ func TestRewrittenMetadataAfterMetadataDatesMigration(t *testing.T) {
 // 2.0.0 and migrates. The cached row and stored bytes must survive.
 func upgradeWithCachedMetadata(t *testing.T, proxy *Proxy, u *validatorUpstream, c validatorCase) {
 	t.Helper()
-	rollBackMetadataDates(t, proxy.DB)
+	rollBackMetadataDates(t, dbOf(proxy))
 	if _, _, err := proxy.FetchOrCacheMetadata(context.Background(), c.ecosystem, c.name, u.URL+c.path); err != nil {
 		t.Fatalf("seeding metadata before the upgrade: %v", err)
 	}
 	seeded := readCachedMetadata(t, proxy, c.ecosystem, c.name)
 	u.set(npmV("2.0.0"), composerV("2.0.0"))
 
-	if err := proxy.DB.MigrateSchema(); err != nil {
+	if err := dbOf(proxy).MigrateSchema(); err != nil {
 		t.Fatalf("MigrateSchema() error = %v", err)
 	}
 	if upgraded := readCachedMetadata(t, proxy, c.ecosystem, c.name); upgraded != seeded {

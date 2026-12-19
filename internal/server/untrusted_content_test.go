@@ -39,7 +39,7 @@ func TestPackageRoutesSandboxUpstreamContent(t *testing.T) {
 	}
 	fetcher := fetch.NewFetcher(fetch.WithHTTPClient(upstream.Client()), fetch.WithMaxRetries(0))
 	t.Cleanup(func() { _ = fetcher.Close() })
-	proxy := handler.NewProxy(db, store, fetcher, fetch.NewResolver(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	proxy := handler.NewProxy(db.Records(), store, fetcher, fetch.NewResolver(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	proxy.HTTPClient = upstream.Client()
 
 	cfg := config.Default()

@@ -17,6 +17,7 @@
         </svg>
         <span class="font-mono text-green-600 dark:text-green-400">{{.ToVersion}}</span>
     </div>
+    {{if .Repository}}<p class="mt-1 text-gray-600 dark:text-gray-400">from repository <span class="font-mono">{{.Repository}}</span></p>{{end}}
 </div>
 
 <!-- Loading State -->
@@ -79,10 +80,12 @@ const packageName = '{{.PackageName}}';
 // is used rather than the decoded text shown in the heading above.
 const fromVersionPath = '{{.EscapedFromVersion}}';
 const toVersionPath = '{{.EscapedToVersion}}';
+const repository = '{{.Repository}}';
 
 async function loadDiff() {
     try {
-        const url = `/ui/api/compare/${ecosystem}/${packageName}/${fromVersionPath}/${toVersionPath}`;
+        const url = `/ui/api/compare/${ecosystem}/${packageName}/${fromVersionPath}/${toVersionPath}` +
+            (repository ? '?repository=' + encodeURIComponent(repository) : '');
         const response = await fetch(url);
 
         if (!response.ok) {

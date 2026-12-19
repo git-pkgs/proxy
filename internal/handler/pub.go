@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/metadata/pub"
+	"github.com/git-pkgs/proxy/internal/records"
 	"github.com/git-pkgs/proxy/internal/retention"
 )
 
@@ -134,13 +134,13 @@ func (h *PubHandler) discardVersionPage(name, version, filename string) {
 		return
 	}
 	record := found.Record
-	if record == nil || !record.StoragePath.Valid || record.Source == database.SourceLocal ||
+	if record == nil || record.StoragePath == "" || record.Source == records.SourceLocal ||
 		strings.HasSuffix(record.UpstreamURL, pubArchiveExt) {
 		return
 	}
 	h.proxy.Logger.Warn("cached pub archive was fetched without the archive suffix, discarding",
 		"purl", versionPURL, "filename", filename, "upstream_url", record.UpstreamURL)
-	if err := h.proxy.DB.DiscardArtifact(versionPURL, filename, record.StoragePath.String); err != nil {
+	if err := h.proxy.DB.DiscardArtifact(versionPURL, filename, record.StoragePath); err != nil {
 		h.proxy.Logger.Warn("failed to discard pub cache record",
 			"purl", versionPURL, "filename", filename, "error", err)
 	}

@@ -14,6 +14,8 @@ import (
 // survive a restart, everything here starts at zero when the proxy starts.
 type RuntimeView struct {
 	Available bool
+	// Uptime is how long the counters below have been running.
+	Uptime *Uptime
 
 	Requests       string
 	ActiveRequests string

@@ -4,8 +4,8 @@ import (
 	"context"
 	"time"
 
-	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/metrics"
+	"github.com/git-pkgs/proxy/internal/records"
 )
 
 // Instances sharing a Postgres database coalesce cache misses through fetch
@@ -25,7 +25,14 @@ var (
 
 // fetchLeasesEnabled reports whether misses are coalesced across instances.
 func (p *Proxy) fetchLeasesEnabled() bool {
-	return p.DB != nil && p.DB.FetchLeasesSupported()
+	leases, ok := p.DB.(records.FetchLeases)
+	return ok && leases.FetchLeasesSupported()
+}
+
+// fetchLeases returns the Store as what keeps fetch leases. Only call it once
+// fetchLeasesEnabled has said it does.
+func (p *Proxy) fetchLeases() records.FetchLeases { //nolint:ireturn // the Store as one of its optional interfaces
+	return p.DB.(records.FetchLeases)
 }
 
 // leaseOutcome says how a caller goes on after awaitFetchLease.
@@ -58,7 +65,7 @@ func (p *Proxy) awaitFetchLease(ctx context.Context, kind, key string, ready fun
 	delay := fetchLeasePollMin
 	waited := false
 	for {
-		lease, err := p.DB.TryFetchLease(kind, key, fetchLeaseTTL)
+		lease, err := p.fetchLeases().TryFetchLease(kind, key, fetchLeaseTTL)
 		if err != nil {
 			p.Logger.Warn("fetch lease unavailable, fetching without it", "kind", kind, "error", err)
 			return noop, leaseFetch, nil
@@ -90,7 +97,7 @@ func (p *Proxy) awaitFetchLease(ctx context.Context, kind, key string, ready fun
 func (p *Proxy) waitForLeaseHolder(ctx context.Context, kind, key string, ready func() bool, delay *time.Duration) (outcome leaseOutcome, done bool, err error) {
 	holder := ""
 	for {
-		current, failed, held, err := p.DB.FetchLeaseHolder(kind, key)
+		current, failed, held, err := p.fetchLeases().FetchLeaseHolder(kind, key)
 		if err != nil {
 			p.Logger.Warn("fetch lease unavailable, fetching without it", "kind", kind, "error", err)
 			return leaseFetch, true, nil
@@ -121,7 +128,7 @@ func (p *Proxy) waitForLeaseHolder(ctx context.Context, kind, key string, ready 
 // holdFetchLease renews lease until the returned release is called. release
 // drops the lease, or marks it failed so instances waiting on it stop
 // waiting.
-func (p *Proxy) holdFetchLease(lease *database.FetchLease) func(failed bool) {
+func (p *Proxy) holdFetchLease(lease records.Lease) func(failed bool) {
 	stop := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
@@ -156,7 +163,7 @@ func (p *Proxy) holdFetchLease(lease *database.FetchLease) func(failed bool) {
 	}
 }
 
-func (p *Proxy) releaseFetchLease(lease *database.FetchLease) {
+func (p *Proxy) releaseFetchLease(lease records.Lease) {
 	if err := lease.Release(); err != nil {
 		// The lease expires on its own; until then other instances wait
 		// on it and then fetch.
