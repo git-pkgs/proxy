@@ -357,7 +357,7 @@ func runStats(opts *statsOptions) {
 type mirrorOptions struct {
 	configPath, storageURL                    string
 	databaseDriver, databasePath, databaseURL string
-	sbomPath, platforms                       string
+	sbomPath, platforms, repository           string
 	concurrency                               int
 	dryRun, latest                            bool
 }
@@ -371,7 +371,8 @@ func newMirrorCmd() *cobra.Command {
   proxy mirror --sbom sbom.cdx.json
   proxy mirror pkg:npm/lodash  # all versions
   proxy mirror --latest pkg:npm/lodash  # newest version
-  proxy mirror --platform linux/amd64 pkg:docker/library/alpine@3.20`,
+  proxy mirror --platform linux/amd64 pkg:docker/library/alpine@3.20
+  proxy mirror --repository corp pkg:pypi/demo@1.0.0`,
 		Run: func(cmd *cobra.Command, purls []string) { runMirror(cmd, opts, purls) },
 	}
 	fs := cmd.Flags()
@@ -385,6 +386,7 @@ func newMirrorCmd() *cobra.Command {
 	fs.BoolVar(&opts.dryRun, "dry-run", false, "Show what would be mirrored without downloading")
 	fs.StringVar(&opts.platforms, "platform", "", "Comma-separated os/arch[/variant] list limiting which platforms of container images are mirrored")
 	fs.BoolVar(&opts.latest, "latest", false, "Mirror only the newest version of PURLs without a version")
+	fs.StringVar(&opts.repository, "repository", "", "Mirror PyPI packages from this upstream.repositories entry")
 	return cmd
 }
 
@@ -407,9 +409,9 @@ func runMirror(cmd *cobra.Command, opts *mirrorOptions, purls []string) {
 			fmt.Fprintf(os.Stderr, "error reading SBOM %s: %v\n", opts.sbomPath, err)
 			os.Exit(1)
 		}
-		source = &mirror.SBOMSource{Data: data, Name: opts.sbomPath, Latest: opts.latest, Platforms: platformList}
+		source = &mirror.SBOMSource{Data: data, Name: opts.sbomPath, Latest: opts.latest, Platforms: platformList, Repository: opts.repository}
 	case len(purls) > 0:
-		source = &mirror.PURLSource{PURLs: purls, Latest: opts.latest, Platforms: platformList}
+		source = &mirror.PURLSource{PURLs: purls, Latest: opts.latest, Platforms: platformList, Repository: opts.repository}
 	default:
 		fmt.Fprintf(os.Stderr, "error: provide PURLs or --sbom\n")
 		fmt.Fprint(os.Stderr, cmd.UsageString())
@@ -496,7 +498,11 @@ func runMirror(cmd *cobra.Command, opts *mirrorOptions, purls []string) {
 	}
 
 	m := newCommandMirror(cfg, proxy, images, db, store, logger, opts.concurrency)
-	useMirrorListing(source, m)
+	if err := useMirrorListing(source, m, opts.repository); err != nil {
+		_ = db.Close()
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1) //nolint:gocritic // db closed above
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
@@ -561,16 +567,21 @@ func newCommandMirror(cfg *config.Config, proxy *handler.Proxy, images *handler.
 	return m
 }
 
-// useMirrorListing has source list versions with m's lister and leave
-// out the ecosystems m turns off, which are known only once the config is
-// loaded.
-func useMirrorListing(source mirror.Source, m *mirror.Mirror) {
+// useMirrorListing has source list versions with m's lister for
+// repository and leave out the ecosystems m turns off, which are known only
+// once the config is loaded.
+func useMirrorListing(source mirror.Source, m *mirror.Mirror, repository string) error {
+	versions, err := m.Lister(repository)
+	if err != nil {
+		return err
+	}
 	switch s := source.(type) {
 	case *mirror.PURLSource:
-		s.Versions, s.Disabled = m.Versions, m.Disabled
+		s.Versions, s.Disabled = versions, m.Disabled
 	case *mirror.SBOMSource:
-		s.Versions, s.Disabled = m.Versions, m.Disabled
+		s.Versions, s.Disabled = versions, m.Disabled
 	}
+	return nil
 }
 
 // useCommandGit opens the git cache for the pkg:git items of proxy mirror,

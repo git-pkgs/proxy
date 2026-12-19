@@ -78,6 +78,14 @@ func (h *PyPIHandler) ForRepository(name string) *PyPIHandler {
 	return h
 }
 
+// PyPIRepositoryFilename returns the file name the named repository name,
+// with these upstreams, caches a PyPI file under.
+func PyPIRepositoryFilename(name, upstreamURL, downloadURL, filename string) string {
+	return newRepositoryScope(name, "pypi",
+		configuredUpstreamURL(upstreamURL, pypiUpstream),
+		configuredUpstreamURL(downloadURL, pypiDownloadUpstream)).filename(filename)
+}
+
 // Routes returns the HTTP handler for PyPI requests.
 func (h *PyPIHandler) Routes() http.Handler {
 	mux := http.NewServeMux()

@@ -1536,8 +1536,15 @@ and versions it holds back are not listed on the package page.
 [Cooldown profiles](#cooldown-profiles) apply to repositories too:
 `/cooldown/3d/repo/corp/cargo/` serves the `corp` repository under the `3d`
 policy. Credentials for a repository's upstreams go in `upstream.auth` like
-any other (see [URL matching](#url-matching)). `proxy mirror` and the mirror
-API don't know named repositories yet.
+any other (see [URL matching](#url-matching)).
+
+`proxy mirror --repository corp` and a mirror API job with
+`"repository": "corp"` mirror PyPI packages from the `corp` repository:
+versions and their files are listed from its `pypi` upstream's JSON API,
+and the files are cached as `/repo/corp/pypi/` serves them. Every package of such a run is mirrored from
+the repository, so other ecosystems' packages fail, and a repository without
+`pypi` is refused. Cargo packages and `mirror.refresh` don't take a
+repository yet.
 
 The upstreams page lists a repository's upstreams under their ecosystem, as
 `upstream.repositories.corp.cargo` at `/repo/corp/cargo/`. Its files are
@@ -2541,6 +2548,14 @@ curl -X POST http://localhost:8080/api/mirror \
   -d '{"purls":["pkg:npm/lodash"],"latest":true}'
 ```
 
+`repository` mirrors PyPI packages from a [named repository](#named-repositories), like the command's `--repository` flag. A repository that isn't configured, or has no `pypi`, gets 400:
+
+```bash
+curl -X POST http://localhost:8080/api/mirror \
+  -H "Content-Type: application/json" \
+  -d '{"purls":["pkg:pypi/demo"],"repository":"corp"}'
+```
+
 ## Cache Delete API
 
 Deleting cached artifacts is disabled by default. Enable it to register `DELETE /api/cache` and show Delete buttons on the version page of the web UI:
@@ -2609,6 +2624,7 @@ A Debian package is mirrored from the archive the namespace names: the one in `u
 | `--dry-run` | `false` | Show what would be mirrored without downloading |
 | `--platform` | | Comma-separated `os/arch[/variant]` list limiting which platforms of container images are mirrored |
 | `--latest` | `false` | Mirror only the newest version of PURLs without a version |
+| `--repository` | | Mirror PyPI packages from this [named repository](#named-repositories) |
 | `--config` | | Path to configuration file |
 | `--storage-url` | | Storage URL |
 | `--database-driver` | | Database driver |

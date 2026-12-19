@@ -44,6 +44,10 @@ type JobRequest struct {
 	Platforms []string `json:"platforms,omitempty"`
 	// Latest mirrors only the newest version of PURLs without a version.
 	Latest bool `json:"latest,omitempty"`
+	// Repository mirrors the PyPI packages from this named repository of
+	// upstream.repositories, cached as its /repo/{name}/pypi/ routes serve
+	// them.
+	Repository string `json:"repository,omitempty"`
 }
 
 // JobStore manages in-memory mirror jobs.
@@ -207,13 +211,17 @@ func (js *JobStore) sourceFromRequest(req JobRequest) (Source, error) { //nolint
 	if _, err := ParsePlatforms(req.Platforms); err != nil {
 		return nil, err
 	}
+	versions, err := js.mirror.Lister(req.Repository)
+	if err != nil {
+		return nil, err
+	}
 	switch {
 	case len(req.PURLs) > 0 && len(req.SBOM) > 0:
 		return nil, fmt.Errorf("request must include only one of purls or sbom")
 	case len(req.PURLs) > 0:
-		return &PURLSource{PURLs: req.PURLs, Versions: js.mirror.Versions, Latest: req.Latest, Platforms: req.Platforms, Disabled: js.mirror.Disabled}, nil
+		return &PURLSource{PURLs: req.PURLs, Versions: versions, Latest: req.Latest, Platforms: req.Platforms, Disabled: js.mirror.Disabled, Repository: req.Repository}, nil
 	case len(req.SBOM) > 0:
-		return &SBOMSource{Data: req.SBOM, Versions: js.mirror.Versions, Latest: req.Latest, Platforms: req.Platforms, Disabled: js.mirror.Disabled}, nil
+		return &SBOMSource{Data: req.SBOM, Versions: versions, Latest: req.Latest, Platforms: req.Platforms, Disabled: js.mirror.Disabled, Repository: req.Repository}, nil
 	case req.Registry != "":
 		return nil, fmt.Errorf("registry mirroring is not yet implemented; use purls instead")
 	default:

@@ -74,10 +74,40 @@ type Mirror struct {
 	// this reason instead of fetching it, so nothing is cached.
 	RefusePackages string
 
+	// Repositories are the named repositories of upstream.repositories that
+	// PyPI packages can be mirrored from, by name.
+	Repositories map[string]Repository
+
 	cran cranIndex
 	apk  apkIndexes
 	rpm  rpmIndexes
 	deb  debIndexes
+}
+
+// Repository is a named repository that PyPI packages are mirrored from.
+type Repository struct {
+	// Versions lists and finds versions, with their files, in the
+	// repository's pypi upstream.
+	Versions VersionLister
+	// Filename returns the file name the repository caches a file under.
+	Filename func(filename string) string
+}
+
+// repositoryEcosystem is the ecosystem packages can be mirrored from a named
+// repository in.
+const repositoryEcosystem = "pypi"
+
+// Lister returns the lister for unversioned PURLs mirrored from repository,
+// or from the default upstreams when it is empty.
+func (m *Mirror) Lister(repository string) (VersionLister, error) { //nolint:ireturn // any lister will do
+	if repository == "" {
+		return m.Versions, nil
+	}
+	repo, ok := m.Repositories[repository]
+	if !ok {
+		return nil, fmt.Errorf("unknown repository %q: no upstream.repositories entry with %s", repository, repositoryEcosystem)
+	}
+	return repo.Versions, nil
 }
 
 // New creates a new Mirror with the given dependencies.
@@ -268,6 +298,10 @@ func (m *Mirror) mirrorOne(ctx context.Context, pv PackageVersion, tracker *prog
 		m.recordFailure(tracker, pv, err)
 		return
 	}
+	if pv.Repository != "" {
+		m.mirrorFromRepository(ctx, pv, tracker)
+		return
+	}
 	if isImageEcosystem(pv.Ecosystem) && m.Images != nil {
 		m.mirrorImage(ctx, pv, tracker)
 		return
@@ -277,10 +311,7 @@ func (m *Mirror) mirrorOne(ctx context.Context, pv PackageVersion, tracker *prog
 		return
 	}
 	if m.RefusePackages != "" {
-		tracker.failed.Add(1)
-		tracker.addError(pv.Ecosystem, pv.Name, pv.Version, m.RefusePackages)
-		m.logger.Warn("mirror refused",
-			"ecosystem", pv.Ecosystem, "name", pv.Name, "version", pv.Version, "reason", m.RefusePackages)
+		m.refuse(tracker, pv)
 		return
 	}
 	if pv.fileURL != "" {
@@ -296,7 +327,7 @@ func (m *Mirror) mirrorOne(ctx context.Context, pv PackageVersion, tracker *prog
 		return
 	}
 	if eco, ok := fileEcosystems[pv.Ecosystem]; ok {
-		m.mirrorFiles(ctx, pv, eco, tracker)
+		m.mirrorFiles(ctx, pv, eco, fileSource{finder: m.versionFinder()}, tracker)
 		return
 	}
 	if pv.Ecosystem == "composer" {
@@ -345,6 +376,38 @@ func (m *Mirror) mirrorOne(ctx context.Context, pv PackageVersion, tracker *prog
 	m.recordResult(tracker, pv, result)
 }
 
+// mirrorFromRepository mirrors the files of a PyPI version from the named
+// repository pv names, cached as its /repo/{name}/pypi/ routes cache them.
+func (m *Mirror) mirrorFromRepository(ctx context.Context, pv PackageVersion, tracker *progressTracker) {
+	if m.RefusePackages != "" {
+		m.refuse(tracker, pv)
+		return
+	}
+	repo, ok := m.Repositories[pv.Repository]
+	if !ok {
+		m.recordFailure(tracker, pv, fmt.Errorf("unknown repository %q: no upstream.repositories entry with %s", pv.Repository, repositoryEcosystem))
+		return
+	}
+	if pv.Ecosystem != repositoryEcosystem {
+		m.recordFailure(tracker, pv, fmt.Errorf("only %s packages can be mirrored from a named repository", repositoryEcosystem))
+		return
+	}
+	finder, ok := repo.Versions.(VersionFinder)
+	if !ok {
+		m.recordFailure(tracker, pv, fmt.Errorf("repository %s can't find versions", pv.Repository))
+		return
+	}
+	m.mirrorFiles(ctx, pv, fileEcosystems[pv.Ecosystem], fileSource{finder: finder, filename: repo.Filename}, tracker)
+}
+
+// refuse fails pv with RefusePackages without fetching it.
+func (m *Mirror) refuse(tracker *progressTracker, pv PackageVersion) {
+	tracker.failed.Add(1)
+	tracker.addError(pv.Ecosystem, pv.Name, pv.Version, m.RefusePackages)
+	m.logger.Warn("mirror refused",
+		"ecosystem", pv.Ecosystem, "name", pv.Name, "version", pv.Version, "reason", m.RefusePackages)
+}
+
 // turnedOff returns an error when disabled_ecosystems turns off ecosystem.
 func (m *Mirror) turnedOff(ecosystem string) error {
 	if m.Disabled != nil && m.Disabled(ecosystem) {
@@ -386,7 +449,7 @@ func (m *Mirror) recordResult(tracker *progressTracker, pv PackageVersion, resul
 func (m *Mirror) mirrorComposer(ctx context.Context, pv PackageVersion, tracker *progressTracker) {
 	// Packagist names are lowercase, and so are the paths Composer requests.
 	name := strings.ToLower(pv.Name)
-	v, err := m.findRelease(ctx, pv, name)
+	v, err := findRelease(ctx, m.versionFinder(), pv, name)
 	if err != nil {
 		m.recordFailure(tracker, pv, err)
 		return
@@ -413,10 +476,17 @@ func (m *Mirror) mirrorComposer(ctx context.Context, pv PackageVersion, tracker 
 	m.recordResult(tracker, pv, result)
 }
 
+// fileSource is where mirrorFiles finds a version's files, and the file
+// name it caches each one under; a nil filename keeps the upstream's.
+type fileSource struct {
+	finder   VersionFinder
+	filename func(string) string
+}
+
 // mirrorFiles mirrors every file of a version, or those its qualifiers
 // select. Each file is cached under the name and version the download
 // handler reads from its filename, so clients are served it.
-func (m *Mirror) mirrorFiles(ctx context.Context, pv PackageVersion, eco fileEcosystem, tracker *progressTracker) {
+func (m *Mirror) mirrorFiles(ctx context.Context, pv PackageVersion, eco fileEcosystem, source fileSource, tracker *progressTracker) {
 	fail := func(err error) { m.recordFailure(tracker, pv, err) }
 	if eco.check != nil {
 		if err := eco.check(pv); err != nil {
@@ -434,7 +504,7 @@ func (m *Mirror) mirrorFiles(ctx context.Context, pv PackageVersion, eco fileEco
 			return
 		}
 	}
-	v, err := m.findRelease(ctx, sel, sel.Name)
+	v, err := findRelease(ctx, source.finder, sel, sel.Name)
 	if err != nil {
 		fail(fmt.Errorf("listing files: %w", err))
 		return
@@ -450,6 +520,9 @@ func (m *Mirror) mirrorFiles(ctx context.Context, pv PackageVersion, eco fileEco
 			continue
 		}
 		matched++
+		if source.filename != nil {
+			filename = source.filename(filename)
+		}
 		result, err := m.proxy.Acquire(ctx, handler.ArtifactRequest{
 			Ecosystem: pv.Ecosystem, Name: name, Version: version, Filename: filename,
 			DownloadURL: file.URL, Digest: fileDigest(file.Integrity),
@@ -494,11 +567,12 @@ func fileDigest(integrity string) string {
 	return ""
 }
 
-func (m *Mirror) findRelease(ctx context.Context, pv PackageVersion, name string) (registries.Version, error) {
+// findRelease returns the release pv was listed with, or finds it.
+func findRelease(ctx context.Context, finder VersionFinder, pv PackageVersion, name string) (registries.Version, error) {
 	if pv.release != nil && pv.release.Number == pv.Version {
 		return *pv.release, nil
 	}
-	return m.versionFinder().FindVersion(ctx, pv.Ecosystem, name, pv.Version)
+	return finder.FindVersion(ctx, pv.Ecosystem, name, pv.Version)
 }
 
 // versionFinder finds versions where Versions lists them, so both come from

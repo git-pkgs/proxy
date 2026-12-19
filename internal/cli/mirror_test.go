@@ -231,11 +231,37 @@ func TestCommandSourcesFollowTheMirror(t *testing.T) {
 	purls := &mirror.PURLSource{}
 	sbom := &mirror.SBOMSource{}
 	for _, source := range []mirror.Source{purls, sbom} {
-		useMirrorListing(source, m)
+		if err := useMirrorListing(source, m, ""); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for name, disabled := range map[string]func(string) bool{"purls": purls.Disabled, "sbom": sbom.Disabled} {
 		if disabled == nil || !disabled("pypi") || disabled("npm") {
 			t.Errorf("%s source Disabled doesn't follow the mirror's", name)
 		}
+	}
+}
+
+func TestCommandSourcesListFromTheRepository(t *testing.T) {
+	cfg := config.Default()
+	cfg.Upstream.Repositories = map[string]config.RepositoryUpstreams{
+		"corp": {"pypi": "https://pypi.corp.example", "pypi_download": "https://files.corp.example"},
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	proxy, images := server.NewMirrorProxy(cfg, nil, nil, logger)
+	m := newCommandMirror(cfg, proxy, images, nil, nil, logger, 1)
+	source := &mirror.PURLSource{}
+	if err := useMirrorListing(source, m, "corp"); err != nil {
+		t.Fatal(err)
+	}
+	versions, ok := source.Versions.(mirror.RegistryVersions)
+	if !ok {
+		t.Fatalf("source lists versions with %T", source.Versions)
+	}
+	if index, err := versions.URL("pypi", "demo"); err != nil || index != "https://pypi.corp.example" {
+		t.Errorf("source lists versions from %q (%v), not corp's index", index, err)
+	}
+	if err := useMirrorListing(&mirror.PURLSource{}, m, "other"); err == nil || !strings.Contains(err.Error(), `unknown repository "other"`) {
+		t.Errorf("unknown repository: %v", err)
 	}
 }
