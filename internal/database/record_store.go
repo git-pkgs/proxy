@@ -42,6 +42,7 @@ var (
 	_ records.ArtifactIndex     = (*RecordStore)(nil)
 	_ records.PushedArtifacts   = (*RecordStore)(nil)
 	_ records.MetadataSnapshots = (*RecordStore)(nil)
+	_ records.MetadataListing   = (*RecordStore)(nil)
 )
 
 // Artifacts.
@@ -147,6 +148,19 @@ func (s *RecordStore) UpsertMetadataCache(entry *records.MetadataEntry) error {
 		FetchedAt:       nullTime(entry.FetchedAt),
 		LastAccessedAt:  nullTime(entry.LastAccessedAt),
 	})
+}
+
+func (s *RecordStore) MetadataCacheWithPrefix(ecosystem, prefix string) ([]records.MetadataEntry, error) {
+	rows, err := s.db.MetadataCacheWithPrefix(ecosystem, prefix)
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]records.MetadataEntry, len(rows))
+	for i := range rows {
+		entry, _ := metadataRecord(&rows[i], nil)
+		entries[i] = *entry
+	}
+	return entries, nil
 }
 
 func (s *RecordStore) ConfirmMetadataCache(ecosystem, name, digest, upstreamURL string, fetchedAt time.Time) (*records.MetadataEntry, error) {

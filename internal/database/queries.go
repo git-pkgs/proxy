@@ -1367,6 +1367,22 @@ func (db *DB) GetMetadataCache(ecosystem, name string) (*MetadataCacheEntry, err
 	return &entry, nil
 }
 
+// MetadataCacheWithPrefix returns the metadata cache rows of ecosystem
+// whose names start with prefix, ordered by name.
+func (db *DB) MetadataCacheWithPrefix(ecosystem, prefix string) ([]MetadataCacheEntry, error) {
+	pattern := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(prefix) + "%"
+	var entries []MetadataCacheEntry
+	err := db.Select(&entries, db.Rebind(`SELECT `+metadataCacheColumns+` FROM metadata_cache
+		WHERE ecosystem = ? AND name LIKE ? ESCAPE '!' ORDER BY name`), ecosystem, pattern)
+	if err != nil {
+		return nil, err
+	}
+	// SQLite's LIKE ignores the case of ASCII letters.
+	return slices.DeleteFunc(entries, func(e MetadataCacheEntry) bool {
+		return !strings.HasPrefix(e.Name, prefix)
+	}), nil
+}
+
 // MetadataDocument names a cached metadata document and where it was
 // fetched from.
 type MetadataDocument struct {
