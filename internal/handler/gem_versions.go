@@ -206,7 +206,7 @@ func (h *GemHandler) rebuildVersions(policies gemPolicies) (*gemVersionsBuild, e
 					indexDigest: docs.index.ContentDigest,
 					timesDigest: docs.times.ContentDigest,
 					policies:    policies,
-					expires:     now.Add(gemVersionsRetryAfter),
+					expires:     p.clock().Add(gemVersionsRetryAfter),
 				}
 			}
 			states[i] = state
