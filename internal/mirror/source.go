@@ -27,6 +27,9 @@ type PackageVersion struct {
 	Qualifiers map[string]string
 	// Platforms limit which platforms of an image index are mirrored.
 	Platforms []string
+	// Repository is the named repository of upstream.repositories the item
+	// is mirrored from; empty for the default upstreams.
+	Repository string
 	// variants, when set, limit the files of a version that are mirrored to
 	// those of these variants (see fileEcosystem.variants).
 	variants map[string]bool
@@ -43,6 +46,9 @@ type PackageVersion struct {
 }
 
 func (pv PackageVersion) String() string {
+	if pv.Repository != "" {
+		return fmt.Sprintf("pkg:%s/%s@%s from repository %s", pv.Ecosystem, pv.Name, pv.Version, pv.Repository)
+	}
 	return fmt.Sprintf("pkg:%s/%s@%s", pv.Ecosystem, pv.Name, pv.Version)
 }
 
@@ -67,12 +73,23 @@ type PURLSource struct {
 	// Its unversioned PURLs aren't listed from the upstream: each yields
 	// one item, which Mirror refuses.
 	Disabled func(ecosystem string) bool
+	// Repository is the named repository every item is mirrored from, and
+	// Versions lists from. Unversioned PURLs of an ecosystem it can't be
+	// mirrored in aren't listed: each yields one item, which Mirror refuses.
+	Repository string
 }
 
 func (s *PURLSource) Enumerate(ctx context.Context, fn func(PackageVersion) error) error {
 	versions := s.Versions
 	if versions == nil {
 		versions = RegistryVersions{}
+	}
+	if s.Repository != "" {
+		emit := fn
+		fn = func(pv PackageVersion) error {
+			pv.Repository = s.Repository
+			return emit(pv)
+		}
 	}
 
 	for _, purlStr := range s.PURLs {
@@ -113,9 +130,10 @@ func (s *PURLSource) enumeratePURL(ctx context.Context, versions VersionLister, 
 		return fn(pv)
 	}
 
-	// A turned-off ecosystem's upstream isn't asked for versions; the one
-	// unversioned item fails in Mirror.
-	if s.Disabled != nil && s.Disabled(ecosystem) {
+	// A turned-off ecosystem's upstream isn't asked for versions, nor a
+	// repository for an ecosystem it isn't mirrored in; the one unversioned
+	// item fails in Mirror.
+	if (s.Disabled != nil && s.Disabled(ecosystem)) || (s.Repository != "" && ecosystem != repositoryEcosystem) {
 		return fn(PackageVersion{Ecosystem: ecosystem, Name: name, Namespace: namespace, Qualifiers: qualifiers})
 	}
 
@@ -211,6 +229,8 @@ type SBOMSource struct {
 	// Its unversioned PURLs aren't listed from the upstream: each yields
 	// one item, which Mirror refuses.
 	Disabled func(ecosystem string) bool
+	// Repository is the named repository the packages are mirrored from.
+	Repository string
 }
 
 func (s *SBOMSource) Enumerate(ctx context.Context, fn func(PackageVersion) error) error {
@@ -222,7 +242,7 @@ func (s *SBOMSource) Enumerate(ctx context.Context, fn func(PackageVersion) erro
 		return fmt.Errorf("parsing SBOM: %w", err)
 	}
 
-	inner := &PURLSource{PURLs: purls, Versions: s.Versions, Latest: s.Latest, Platforms: s.Platforms, Disabled: s.Disabled}
+	inner := &PURLSource{PURLs: purls, Versions: s.Versions, Latest: s.Latest, Platforms: s.Platforms, Disabled: s.Disabled, Repository: s.Repository}
 	return inner.Enumerate(ctx, fn)
 }
 

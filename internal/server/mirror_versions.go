@@ -43,16 +43,41 @@ func (s *Server) newMirror(proxy *handler.Proxy, workers int) *mirror.Mirror {
 // UseMirrorUpstreams points m at the configured upstreams: it lists
 // versions from them, through client, fetches Julia packages from
 // upstream.julia, Alpine packages from upstream.apk, RPM packages from
-// upstream.rpm and Debian packages from upstream.debian and
-// upstream.debian_repositories.
+// upstream.rpm, Debian packages from upstream.debian and
+// upstream.debian_repositories, and PyPI packages of a named repository
+// from upstream.repositories.
 func UseMirrorUpstreams(m *mirror.Mirror, upstream config.UpstreamConfig, client *http.Client) {
 	m.Versions = NewMirrorVersions(upstream, client)
+	m.Repositories = mirrorRepositories(upstream.Repositories, client)
 	m.JuliaUpstream = upstream.Julia
 	m.APKRepositories = upstream.APK
 	m.RPMUpstream = upstream.RPM
 	m.RPMRepositoryPaths = upstream.RPMRepositoryPaths
 	m.DebianUpstream = upstream.Debian
 	m.DebianRepositories = upstream.DebianRepositories
+}
+
+// mirrorRepositories returns the named repositories PyPI packages can be
+// mirrored from, listing versions through client.
+func mirrorRepositories(repositories map[string]config.RepositoryUpstreams, client *http.Client) map[string]mirror.Repository {
+	mirrored := make(map[string]mirror.Repository)
+	for name, repo := range repositories {
+		index, ok := repo["pypi"]
+		if !ok {
+			continue
+		}
+		index = strings.TrimSuffix(index, "/")
+		mirrored[name] = mirror.Repository{
+			Versions: mirror.RegistryVersions{
+				Client: registries.NewClient(registries.WithHTTPClient(client)),
+				URL:    func(string, string) (string, error) { return index, nil },
+			},
+			Filename: func(filename string) string {
+				return handler.PyPIRepositoryFilename(name, repo["pypi"], repo["pypi_download"], filename)
+			},
+		}
+	}
+	return mirrored
 }
 
 // mirrorVersionsURL returns the registry base URL to list a package's

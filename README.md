@@ -1317,6 +1317,9 @@ proxy mirror --platform linux/amd64 pkg:docker/library/alpine@3.20
 
 # Mirror a commit of an upstream.git repository into the git cache
 proxy mirror pkg:git/github.com/git-pkgs/purl@0123456789abcdef0123456789abcdef01234567
+
+# Mirror PyPI packages from the named repository corp
+proxy mirror --repository corp pkg:pypi/demo@1.0.0
 ```
 
 The mirror command accepts the same storage and database flags as `serve`. Already-cached artifacts are skipped. If any package version fails to mirror, the command lists the errors and exits with status 1, so a CI step that warms the cache fails on a partial mirror.
@@ -1335,6 +1338,11 @@ curl -X POST http://localhost:8080/api/mirror \
 curl -X POST http://localhost:8080/api/mirror \
   -H "Content-Type: application/json" \
   -d '{"sbom":{"bomFormat":"CycloneDX","components":[{"purl":"pkg:npm/lodash@4.17.21"}]}}'
+
+# Start a mirror job for the named repository corp
+curl -X POST http://localhost:8080/api/mirror \
+  -H "Content-Type: application/json" \
+  -d '{"purls": ["pkg:pypi/demo"], "repository": "corp"}'
 
 # Check job status
 curl http://localhost:8080/api/mirror/mirror-1
