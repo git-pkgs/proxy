@@ -67,6 +67,7 @@ func Root(build Build) *cobra.Command {
 		newServeCmd(build),
 		newStatsCmd(),
 		newMirrorCmd(),
+		newGitCmd(),
 		newHostedCmd(os.Getenv, os.Stdout, &http.Client{Timeout: hostedClientTimeout}),
 	)
 	// Registered here so the man page generator sees it too.

@@ -759,6 +759,34 @@ func TestNewRemovesRepointedUpstreams(t *testing.T) {
 	}
 }
 
+// TestNewLeavesRepointedOfflineUpstreams starts a cache whose directory
+// holds a copy made for an offline upstream at another URL, as one moved from
+// another site. It is left for the operator to rename, and not loaded.
+func TestNewLeavesRepointedOfflineUpstreams(t *testing.T) {
+	dir := t.TempDir()
+	current := UpstreamDir("up", "https://mirror.internal")
+	copied := UpstreamDir("up", "https://github.com")
+	runGit(t, "", "init", "--quiet", "--bare", filepath.Join(dir, copied, "repo.git"))
+	c, err := New(Options{
+		CacheDir:    dir,
+		StaleMaxAge: time.Hour,
+		Client:      &http.Client{},
+		Upstreams:   map[string]string{"up": current},
+		Offline:     map[string]bool{"up": true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+
+	if !fileExists(filepath.Join(dir, copied, "repo.git")) {
+		t.Errorf("removed %s of an offline upstream", copied)
+	}
+	if len(c.repos) != 0 {
+		t.Errorf("loaded %v, want nothing", slices.Collect(maps.Keys(c.repos)))
+	}
+}
+
 // TestNewFoldsRepositoriesOfLowercasedUpstreams starts a cache holding
 // repositories cached under a mixed-case path before their upstream's paths
 // were lowercased. No request reaches such a directory any more, so it is
