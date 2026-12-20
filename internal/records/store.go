@@ -117,3 +117,11 @@ type MetadataSnapshots interface {
 	// current at at, or nil.
 	MetadataSnapshotAt(ecosystem, name string, at time.Time) (*MetadataSnapshot, error)
 }
+
+// MetadataListing is a Store that lists cached metadata by name prefix.
+// Without it, RubyGems /versions is served as upstream lists it.
+type MetadataListing interface {
+	// MetadataCacheWithPrefix returns the cached documents of ecosystem
+	// whose names start with prefix, ordered by name.
+	MetadataCacheWithPrefix(ecosystem, prefix string) ([]MetadataEntry, error)
+}

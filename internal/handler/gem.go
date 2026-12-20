@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/git-pkgs/proxy/internal/metadata/gem"
@@ -32,13 +31,8 @@ type GemHandler struct {
 	upstreamURL string
 	proxyURL    string
 
-	filteredMu sync.RWMutex
-	filtered   map[string]filteredGemEntry
-}
-
-type filteredGemEntry struct {
-	index   gem.FilteredIndex
-	expires time.Time
+	// versions holds the compact indexes /versions is rewritten for.
+	versions gemVersionsState
 }
 
 // NewGemHandler creates a new RubyGems protocol handler.
@@ -187,83 +181,40 @@ func (h *GemHandler) indexVersions(doc metadataResult) ([]string, error) {
 	return gem.IndexVersions(body), nil
 }
 
-// computeFilteredIndex filters body against docs's publish times and
-// stores the resulting withheld version set and MD5s when any version was held back.
+// computeFilteredIndex filters body against docs's publish times and records the versions it holds back.
 func (h *GemHandler) computeFilteredIndex(body []byte, name string, docs timedDocuments) ([]byte, []string) {
-	start := h.proxy.clock()
-	rec := h.proxy.watchCooldown()
-	defer h.proxy.unwatchCooldown(rec)
-
-	withheld := make(map[string]struct{})
-	out, kept := gem.FilterIndex(name, body, gem.Options{
-		Cooldown:        h.proxy.cooldown(),
-		EvaluatedAt:     start,
-		Published:       docs.published,
-		WithholdUnknown: docs.withholdUnknown,
-		Exempt:          h.proxy.cooldownExemption("gem"),
-		OnWithheld: func(gemName, version string, publishedAt time.Time) {
-			withheld[version] = struct{}{}
-			h.cooldownFiltered(gemName, version, publishedAt)
-		},
-	})
-	if len(withheld) == 0 {
-		h.clearFilteredIndex(name)
-		return out, kept
-	}
-	h.setFilteredIndex(name, filteredGemEntry{
-		index: gem.FilteredIndex{
-			SourceMD5: gem.IndexMD5(body),
-			MD5:       gem.IndexMD5(out),
-			Withheld:  withheld,
-		},
-		expires: h.proxy.cooldownExpiry(rec, start),
-	})
+	out, kept, _ := h.filterIndex(name, body, docs.published, docs.withholdUnknown, h.proxy.clock(), h.cooldownFiltered)
 	return out, kept
 }
 
-func (h *GemHandler) setFilteredIndex(name string, entry filteredGemEntry) {
-	now := h.proxy.clock()
-	h.filteredMu.Lock()
-	defer h.filteredMu.Unlock()
-	if h.filtered == nil {
-		h.filtered = make(map[string]filteredGemEntry)
+// filterIndex filters body, name's compact index, by cooldown against
+// published as of evaluatedAt. index describes the result as /versions
+// lists it, and is nil when no version was held back. onWithheld, which may
+// be nil, is called for each version held back.
+func (h *GemHandler) filterIndex(name string, body []byte, published publishTimes, withholdUnknown bool, evaluatedAt time.Time,
+	onWithheld func(name, version string, publishedAt time.Time)) (out []byte, kept []string, index *gem.FilteredIndex) {
+	withheld := make(map[string]struct{})
+	out, kept = gem.FilterIndex(name, body, gem.Options{
+		Cooldown:        h.proxy.cooldown(),
+		EvaluatedAt:     evaluatedAt,
+		Published:       published,
+		WithholdUnknown: withholdUnknown,
+		Exempt:          h.proxy.cooldownExemption("gem"),
+		OnWithheld: func(gemName, version string, publishedAt time.Time) {
+			withheld[version] = struct{}{}
+			if onWithheld != nil {
+				onWithheld(gemName, version, publishedAt)
+			}
+		},
+	})
+	if len(withheld) == 0 {
+		return out, kept, nil
 	}
-	for k, existing := range h.filtered {
-		if !now.Before(existing.expires) {
-			delete(h.filtered, k)
-		}
+	return out, kept, &gem.FilteredIndex{
+		SourceMD5: gem.IndexMD5(body),
+		MD5:       gem.IndexMD5(out),
+		Withheld:  withheld,
 	}
-	h.filtered[name] = entry
-}
-
-func (h *GemHandler) clearFilteredIndex(name string) {
-	h.filteredMu.Lock()
-	defer h.filteredMu.Unlock()
-	delete(h.filtered, name)
-}
-
-func (h *GemHandler) activeFilteredIndexes() map[string]gem.FilteredIndex {
-	if !h.proxy.cooldownEnabled() {
-		return nil
-	}
-	now := h.proxy.clock()
-	h.filteredMu.Lock()
-	defer h.filteredMu.Unlock()
-	if len(h.filtered) == 0 {
-		return nil
-	}
-	out := make(map[string]gem.FilteredIndex, len(h.filtered))
-	for name, entry := range h.filtered {
-		if !h.proxy.cooldownApplies("gem", name) || !now.Before(entry.expires) {
-			delete(h.filtered, name)
-			continue
-		}
-		out[name] = entry.index
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
 }
 
 func versionsOverrideParts(overrides map[string]gem.FilteredIndex) []string {
@@ -296,10 +247,17 @@ func (h *GemHandler) rewriteVersionsBody(body []byte, overrides map[string]gem.F
 	return out
 }
 
-// handleVersions rewrites /versions when a gem has a filtered index and proxies it as is otherwise.
+// handleVersions rewrites the lines of gems whose cached compact indexes cooldown filters.
 func (h *GemHandler) handleVersions(w http.ResponseWriter, r *http.Request) {
-	overrides := h.activeFilteredIndexes()
-	if !h.proxy.CacheMetadata || len(overrides) == 0 {
+	if !h.proxy.CacheMetadata {
+		h.proxyCached(w, r)
+		return
+	}
+	overrides, err := h.cachedFilteredIndexes(r.Context())
+	if err != nil {
+		return
+	}
+	if len(overrides) == 0 {
 		h.proxyCached(w, r)
 		return
 	}
