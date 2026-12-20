@@ -1394,6 +1394,14 @@ github-c2a896c8
 $ mv /data/git/github-996e1f71 /data/git/github-c2a896c8
 ```
 
+A cache filled through `https://github.com` or `https://bitbucket.org` holds
+lowercased repository paths. An entry at another host keeps the case of the
+clone URL, so after the rename it serves `acme/widgets` and returns 404 for
+`Acme/Widgets`. To keep every spelling working, give the offline entry
+`https://github.com` as its URL instead: the copy is served from its existing
+directory, `Acme/Widgets` resolves to `acme/widgets.git`, and the site needs
+no route to github.com.
+
 An offline upstream leaves a directory of its name at another URL in place at
 startup and logs the name to rename it to (`rename_to`); with the upstream
 online, the directory is removed as that of a repointed upstream. Each
