@@ -162,6 +162,11 @@ func (m *Mirror) refreshItems(ctx context.Context, pkg database.UsedPackage) ([]
 	if !refreshable(ecosystem) {
 		return nil, nil
 	}
+	pkg.Files = defaultUpstreamFiles(pkg.Files)
+	if len(pkg.Files) == 0 {
+		// Every cached file came through a named repository.
+		return nil, nil
+	}
 	eco, files := fileEcosystems[ecosystem]
 	var variants map[string]bool
 	if files {
@@ -209,6 +214,19 @@ func (m *Mirror) refreshItems(ctx context.Context, pkg database.UsedPackage) ([]
 		items = append(items, PackageVersion{Ecosystem: ecosystem, Name: name, Version: version, variants: variants, release: byVersion[version]})
 	}
 	return items, nil
+}
+
+// defaultUpstreamFiles leaves out the files cached through a named
+// repository, which are that repository's package: the default upstream may
+// publish another one under the same name.
+func defaultUpstreamFiles(files []database.UsedFile) []database.UsedFile {
+	var out []database.UsedFile
+	for _, f := range files {
+		if repository, _ := handler.ArtifactRepository(f.Filename); repository == "" {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // cachedVariants returns the kinds of files clients downloaded. Files a

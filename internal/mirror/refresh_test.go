@@ -458,6 +458,98 @@ func TestRefreshSkipsAPackageWithNoDownloadedFileKinds(t *testing.T) {
 	}
 }
 
+// Files cached through /repo/{name}/ belong to the named repository, whose
+// package can differ from the default upstream's of the same name. A
+// refresh picks major lines and file kinds only from the default upstream's
+// files, and doesn't list a package that has none.
+func TestRefreshLeavesOutRepositoryFiles(t *testing.T) {
+	const scope = "_repo/corp-0123456789abcdef/"
+	pypiFiles := func(version string) registries.Version {
+		v := registries.Version{Number: version, PublishedAt: time.Now().Add(-30 * 24 * time.Hour)}
+		for _, tags := range []string{"py3-none-any", "cp312-cp312-manylinux_2_17_x86_64"} {
+			n := "demo-" + version + "-" + tags + ".whl"
+			v.Artifacts = append(v.Artifacts, registries.Artifact{Filename: n, URL: "https://files.example/" + n})
+		}
+		return v
+	}
+	type cachedFile struct{ version, filename string }
+	tests := []struct {
+		name, ecosystem string
+		cached          []cachedFile
+		releases        []registries.Version
+		listed          bool
+		want            []string
+	}{
+		{
+			name: "pypi repository only", ecosystem: "pypi",
+			cached:   []cachedFile{{"1.0.0", scope + "demo-1.0.0-py3-none-any.whl"}},
+			releases: []registries.Version{pypiFiles("1.0.0"), pypiFiles("1.1.0")},
+		},
+		{
+			name: "cargo repository only", ecosystem: "cargo",
+			cached:   []cachedFile{{"1.0.0", scope + "demo-1.0.0.crate"}},
+			releases: oldReleases("1.0.0", "1.1.0"),
+		},
+		{
+			name: "pypi default and repository", ecosystem: "pypi",
+			cached: []cachedFile{
+				{"1.0.0", "demo-1.0.0-py3-none-any.whl"},
+				{"2.0.0", scope + "demo-2.0.0-cp312-cp312-manylinux_2_17_x86_64.whl"},
+			},
+			releases: []registries.Version{pypiFiles("1.0.0"), pypiFiles("1.1.0"), pypiFiles("2.0.0"), pypiFiles("2.1.0")},
+			listed:   true,
+			want:     []string{"https://files.example/demo-1.1.0-py3-none-any.whl"},
+		},
+		{
+			name: "cargo default and repository", ecosystem: "cargo",
+			cached: []cachedFile{
+				{"1.0.0", "demo-1.0.0.crate"},
+				{"2.0.0", scope + "demo-2.0.0.crate"},
+			},
+			releases: oldReleases("1.0.0", "1.1.0", "2.0.0", "2.1.0"),
+			listed:   true,
+			want:     []string{"demo-1.1.0.crate"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m, fetcher := setupRefreshMirror(t, "file")
+			ctx := context.Background()
+			for _, c := range tt.cached {
+				_, upstreamFilename := handler.ArtifactRepository(c.filename)
+				result, err := m.proxy.StreamAcquire(ctx, handler.ArtifactRequest{
+					Ecosystem: tt.ecosystem, Name: "demo", Version: c.version, Filename: c.filename,
+					DownloadURL: "https://files.example/" + upstreamFilename,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = result.Reader.Close()
+			}
+			lister := &countingReleases{stubReleases: stubReleases{tt.ecosystem + "/demo": tt.releases}}
+			m.Versions = lister
+			fetcher.reset()
+
+			progress, err := m.Refresh(ctx, Refresh{Top: 10, Since: 24 * time.Hour})
+			if err != nil {
+				t.Fatalf("Refresh: %v", err)
+			}
+			if listed := lister.calls.Load() != 0; listed != tt.listed {
+				t.Errorf("listed releases = %v, want %v", listed, tt.listed)
+			}
+			got := fetcher.fetched()
+			if progress.Failed != 0 || len(got) != len(tt.want) {
+				t.Fatalf("progress = %+v, fetched %v; want %v", progress, got, tt.want)
+			}
+			for i, want := range tt.want {
+				if !strings.HasSuffix(got[i], want) {
+					t.Errorf("fetched %v, want %v", got, tt.want)
+				}
+			}
+		})
+	}
+}
+
 func TestFileVariants(t *testing.T) {
 	tests := []struct {
 		ecosystem, cacheFilename, want string
