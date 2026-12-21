@@ -348,4 +348,17 @@ func TestGzipCopiesHoldNoSpareCapacity(t *testing.T) {
 	if got, err := io.ReadAll(zr); err != nil || !bytes.Equal(got, body) {
 		t.Fatalf("round trip: %v, %d bytes", err, len(got))
 	}
+	// The copy kept must not share the pooled buffer the next call
+	// compresses into.
+	other := bytes.Repeat([]byte(`{"name":"other"},`), 20000)
+	if gzipIfSmaller(other) == nil {
+		t.Fatal("second document not compressed")
+	}
+	zr, err = gzip.NewReader(bytes.NewReader(again))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := io.ReadAll(zr); err != nil || !bytes.Equal(got, body) {
+		t.Fatalf("first copy after a second compression: %v, %d bytes", err, len(got))
+	}
 }

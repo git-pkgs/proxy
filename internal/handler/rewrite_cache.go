@@ -364,8 +364,9 @@ func rewriteWithETag(in []byte, rewrite func([]byte) ([]byte, error)) (rewritten
 // gzipIfSmaller returns body gzip-compressed, or nil when compressing does
 // not make it smaller.
 func gzipIfSmaller(body []byte) []byte {
-	var buf bytes.Buffer
-	zw := getGzipWriter(&buf)
+	buf := getGzipBuffer()
+	defer putGzipBuffer(buf)
+	zw := getGzipWriter(buf)
 	defer putGzipWriter(zw)
 	if _, err := zw.Write(body); err != nil {
 		return nil
@@ -395,6 +396,27 @@ func getGzipWriter(w io.Writer) *gzip.Writer {
 		return zw
 	}
 	return gzip.NewWriter(w)
+}
+
+// gzipBuffers holds the buffers gzip output is assembled in before it is
+// copied out at its exact size. Only buffers up to maxPooledGzipBuffer go
+// back, so the pool doesn't keep the room a rare large document needed.
+var gzipBuffers sync.Pool
+
+const maxPooledGzipBuffer = 1 << 20
+
+func getGzipBuffer() *bytes.Buffer {
+	if buf, ok := gzipBuffers.Get().(*bytes.Buffer); ok {
+		buf.Reset()
+		return buf
+	}
+	return new(bytes.Buffer)
+}
+
+func putGzipBuffer(buf *bytes.Buffer) {
+	if buf.Cap() <= maxPooledGzipBuffer {
+		gzipBuffers.Put(buf)
+	}
 }
 
 // putGzipWriter returns zw to the pool, detached from the buffer it wrote to
@@ -520,8 +542,9 @@ func (p *Proxy) streamedRewrite(ctx context.Context, ecosystem, proxyURL, name s
 // gzipRewrite runs write and keeps what it writes gzip-compressed only, with
 // the ETag and length of the uncompressed output.
 func gzipRewrite(write func(w io.Writer) error) (rewrittenMetadata, error) {
-	var buf bytes.Buffer
-	zw := getGzipWriter(&buf)
+	buf := getGzipBuffer()
+	defer putGzipBuffer(buf)
+	zw := getGzipWriter(buf)
 	defer putGzipWriter(zw)
 	sum := sha256.New()
 	n := &countingWriter{w: io.Discard}
