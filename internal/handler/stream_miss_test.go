@@ -587,3 +587,54 @@ func TestMissFeedCloseWhileWaiting(t *testing.T) {
 	}
 	m.resolve(io.NopCloser(strings.NewReader("x")), nil)
 }
+
+// TestMissFeedKeepsBytesAcrossChunks feeds pushes of sizes around the pooled
+// chunk size and reads them back in other sizes.
+func TestMissFeedKeepsBytesAcrossChunks(t *testing.T) {
+	var want bytes.Buffer
+	feed := newMissFeed(4 * artifactCopyBufferSize)
+	for i, n := range []int{1, artifactCopyBufferSize - 1, artifactCopyBufferSize, 7, artifactCopyBufferSize + 1} {
+		b := bytes.Repeat([]byte{byte('a' + i)}, n)
+		// The caller reuses its buffer, as copyToBoth does.
+		if !feed.push(b) {
+			t.Fatalf("push %d refused", i)
+		}
+		clear(b)
+		want.Write(bytes.Repeat([]byte{byte('a' + i)}, n))
+	}
+	feed.end(nil)
+
+	var got bytes.Buffer
+	buf := make([]byte, 5000)
+	for {
+		n, err := feed.Read(buf)
+		got.Write(buf[:n])
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !bytes.Equal(got.Bytes(), want.Bytes()) {
+		t.Fatalf("read %d bytes, want %d in order", got.Len(), want.Len())
+	}
+	if feed.held != 0 || len(feed.chunks) != 0 {
+		t.Errorf("held %d bytes in %d chunks after reading everything", feed.held, len(feed.chunks))
+	}
+	_ = feed.Close()
+}
+
+// TestMissFeedCloseDropsChunks checks that a client leaving early lets go of
+// what was held for it.
+func TestMissFeedCloseDropsChunks(t *testing.T) {
+	feed := newMissFeed(4 * artifactCopyBufferSize)
+	feed.push(make([]byte, 3*artifactCopyBufferSize))
+	_ = feed.Close()
+	if feed.held != 0 || feed.chunks != nil {
+		t.Errorf("held %d bytes in %d chunks after Close", feed.held, len(feed.chunks))
+	}
+	if feed.push([]byte("x")) {
+		t.Error("push after Close was taken")
+	}
+}
