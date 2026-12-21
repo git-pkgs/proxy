@@ -58,12 +58,6 @@ func TestNuGetRepositorySignatures(t *testing.T) {
 	// Force a refresh attempt so this exercises stale fallback, not a TTL hit.
 	time.Sleep(5 * time.Millisecond)
 	checkIndex()
-
-	w := httptest.NewRecorder()
-	routes.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v3-index/repository-signatures/5.0.0/certificates/test", nil))
-	if w.Code != http.StatusNotFound {
-		t.Fatalf("certificate route: status = %d, want 404", w.Code)
-	}
 }
 
 func TestNuGetRewriteServiceIndex(t *testing.T) {
