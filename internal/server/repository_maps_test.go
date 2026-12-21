@@ -11,8 +11,9 @@ import (
 )
 
 // An upstream.repositories entry for an ecosystem with a named map is
-// served where the map's entries are, and the upstreams page lists it
-// under its key in the entry.
+// served where the map's entries are, under a name its map takes, and the
+// upstreams page lists it under its key in the entry. Only entries for
+// Cargo or PyPI are served at /repo/{name}/.
 func TestRepositoryEntryServedAsNamedMapEntry(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "served "+r.URL.Path)
@@ -20,19 +21,22 @@ func TestRepositoryEntryServedAsNamedMapEntry(t *testing.T) {
 	t.Cleanup(upstream.Close)
 	cfg, _ := startGitTestServer(t, func(cfg *config.Config) {
 		cfg.Upstream.Repositories = map[string]config.RepositoryUpstreams{
-			"tools": {URLs: map[string]string{"generic": upstream.URL}, GenericPaths: []string{"releases/**"}},
+			"Tools.Mirror{": {URLs: map[string]string{"generic": upstream.URL}, GenericPaths: []string{"releases/**"}},
 		}
 	})
 
-	if status, body := request(t, http.MethodGet, cfg.BaseURL+"/generic/tools/releases/v1/notes.txt", "", nil); status != http.StatusOK || body != "served /releases/v1/notes.txt" {
+	if status, body := request(t, http.MethodGet, cfg.BaseURL+"/generic/Tools.Mirror%7B/releases/v1/notes.txt", "", nil); status != http.StatusOK || body != "served /releases/v1/notes.txt" {
 		t.Errorf("listed path: status %d, body %q", status, body)
 	}
-	if status, _ := request(t, http.MethodGet, cfg.BaseURL+"/generic/tools/admin", "", nil); status != http.StatusNotFound {
+	if status, _ := request(t, http.MethodGet, cfg.BaseURL+"/generic/Tools.Mirror%7B/admin", "", nil); status != http.StatusNotFound {
 		t.Errorf("path outside generic_paths: status %d, want 404", status)
 	}
+	if status, _ := request(t, http.MethodGet, cfg.BaseURL+"/repo/Tools.Mirror%7B/generic/releases/v1/notes.txt", "", nil); status != http.StatusNotFound {
+		t.Errorf("/repo/ path: status %d, want 404", status)
+	}
 	status, body := request(t, http.MethodGet, cfg.BaseURL+"/ui/upstreams", "", nil)
-	if status != http.StatusOK || !strings.Contains(body, "upstream.repositories.tools.generic") || strings.Contains(body, "upstream.generic · tools") {
-		t.Errorf("upstreams page doesn't list the entry under upstream.repositories.tools.generic: status %d", status)
+	if status != http.StatusOK || !strings.Contains(body, "upstream.repositories.Tools.Mirror{.generic") || strings.Contains(body, "upstream.generic · Tools.Mirror{") {
+		t.Errorf("upstreams page doesn't list the entry under upstream.repositories.Tools.Mirror{.generic: status %d", status)
 	}
 }
 

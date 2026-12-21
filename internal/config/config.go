@@ -957,9 +957,6 @@ type UpstreamConfig struct {
 	// in for its entries in the named maps of the others; see
 	// RepositoryUpstreams.
 	Repositories map[string]RepositoryUpstreams `json:"repositories" yaml:"repositories"`
-	// repositoriesApplied and standaloneMaps are set by applyRepositories.
-	repositoriesApplied bool
-	standaloneMaps      []string
 
 	// RPM is the upstream RPM repository base URL.
 	// Default: https://dl.fedoraproject.org/pub/fedora/linux

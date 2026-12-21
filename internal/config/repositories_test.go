@@ -85,7 +85,8 @@ func loadRepositoriesConfig(t *testing.T, name, data string) (*Config, error) {
 // The keys of an entry stand in for the entry's name in the named maps,
 // which their ecosystems keep serving from.
 func TestRepositoriesStandInForNamedMaps(t *testing.T) {
-	const yamlConfig = `upstream:
+	const yamlConfig = `git: {offline: true}
+upstream:
   repositories:
     alpine: {apk: https://apk.example.com/alpine}
     grails: {maven: https://repo.grails.org/grails/restricted}
@@ -103,7 +104,7 @@ func TestRepositoriesStandInForNamedMaps(t *testing.T) {
       git: {url: https://github.com, repos: [git-pkgs/*]}
     gitlab: {git: https://gitlab.com}
 `
-	const jsonConfig = `{"upstream": {"repositories": {
+	const jsonConfig = `{"git": {"offline": true}, "upstream": {"repositories": {
   "alpine": {"apk": "https://apk.example.com/alpine"},
   "grails": {"maven": "https://repo.grails.org/grails/restricted"},
   "security": {"debian": "https://security.debian.org/debian-security"},
@@ -148,8 +149,8 @@ func TestRepositoriesStandInForNamedMaps(t *testing.T) {
 				t.Errorf("list keys not added: oci_mirrors %v, generic_paths %v, generic_artifacts %v, git repos %v",
 					u.OCIMirrors, u.GenericPaths, u.GenericArtifacts, u.Git["github"].Repos)
 			}
-			if warnings := cfg.Warnings(); slices.ContainsFunc(warnings, func(w string) bool { return strings.Contains(w, "upstream.repositories") }) {
-				t.Errorf("warnings = %v, want none about upstream.repositories", warnings)
+			if !u.Git["github"].Offline || !u.Git["gitlab"].Offline {
+				t.Errorf("git.offline not applied: github %v, gitlab %v", u.Git["github"].Offline, u.Git["gitlab"].Offline)
 			}
 		})
 	}
@@ -190,34 +191,6 @@ func TestRepositoriesConflictWithNamedMaps(t *testing.T) {
     grails: {maven: https://repo.grails.org/grails/restricted}
 `); err != nil {
 		t.Fatalf("the same entry in both: %v", err)
-	}
-}
-
-func TestNamedMapsWarnUntilTheyMove(t *testing.T) {
-	cfg, err := loadRepositoriesConfig(t, "config.yaml", `upstream:
-  generic_defaults: true
-  maven_repositories: {grails: https://repo.grails.org/grails/restricted}
-  oci: {ghcr: https://ghcr.io}
-  oci_mirrors: {ghcr: [ghcr.io]}
-  repositories:
-    quay: {oci: https://quay.io}
-`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got []string
-	for _, w := range cfg.Warnings() {
-		if strings.Contains(w, "can move into upstream.repositories") {
-			got = append(got, w)
-		}
-	}
-	want := []string{
-		"upstream.maven_repositories can move into upstream.repositories: give each entry as upstream.repositories.{name}.maven",
-		"upstream.oci can move into upstream.repositories: give each entry as upstream.repositories.{name}.oci",
-		"upstream.oci_mirrors can move into upstream.repositories: give each entry as upstream.repositories.{name}.oci_mirrors",
-	}
-	if !slices.Equal(got, want) {
-		t.Errorf("warnings = %q\nwant %q", got, want)
 	}
 }
 

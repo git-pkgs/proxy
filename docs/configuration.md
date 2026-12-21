@@ -1604,8 +1604,7 @@ Each of these checks an entry's name by its own rules, as it did in its map:
 a Maven name can't be the first segment of a group ID such as `org`, and a
 Debian name can't be one of the archive's own directories. `maven_routes`
 names the entries it routes to, which need a `maven` key. The old maps still
-work, and the proxy warns at startup for each one that holds an entry of its
-own. Setting the same name in a map and in `upstream.repositories` with
+work. Setting the same name in a map and in `upstream.repositories` with
 different values stops the proxy at startup. A map the proxy fills with a
 default when it is empty, such as `upstream.apk`, counts entries from
 `upstream.repositories` too, so an `apk` key replaces the default

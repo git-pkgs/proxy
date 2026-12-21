@@ -3,7 +3,6 @@ package config
 import (
 	"encoding/json"
 	"fmt"
-	"iter"
 	"maps"
 	"reflect"
 	"regexp"
@@ -108,12 +107,7 @@ func (r *RepositoryUpstreams) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
-	return readRepository(r, raw, func(value json.RawMessage, into any) error {
-		if git, ok := into.(*GitUpstream); ok && strings.HasPrefix(string(value), `"`) {
-			return json.Unmarshal(value, &git.URL)
-		}
-		return json.Unmarshal(value, into)
-	})
+	return readRepository(r, raw, func(value json.RawMessage, into any) error { return json.Unmarshal(value, into) })
 }
 
 func readRepository[V any](r *RepositoryUpstreams, raw map[string]V, decode func(V, any) error) error {
@@ -166,6 +160,12 @@ func (r RepositoryUpstreams) MarshalJSON() ([]byte, error) {
 	return json.Marshal(out)
 }
 
+// ServedAtRepo reports whether the entry is served at /repo/{name}/, which
+// it is when it sets the index URL of one of RepositoryEcosystems.
+func (r RepositoryUpstreams) ServedAtRepo() bool {
+	return slices.ContainsFunc(RepositoryEcosystems, func(eco RepositoryEcosystem) bool { return r.Has(eco.Key) })
+}
+
 // Has reports whether the entry sets key.
 func (r RepositoryUpstreams) Has(key string) bool {
 	if _, ok := r.URLs[key]; ok {
@@ -178,13 +178,8 @@ func (r RepositoryUpstreams) Has(key string) bool {
 }
 
 // applyRepositories adds the entries of upstream.repositories to the maps
-// their keys stand in for, which the ecosystems are served from. The first
-// call notes the maps that hold entries of their own, for Warnings.
+// their keys stand in for, which the ecosystems are served from.
 func (u *UpstreamConfig) applyRepositories() error {
-	if !u.repositoriesApplied {
-		u.repositoriesApplied = true
-		u.standaloneMaps = u.mapsBesideRepositories()
-	}
 	for _, name := range slices.Sorted(maps.Keys(u.Repositories)) {
 		repo := u.Repositories[name]
 		for _, m := range repositoryMaps {
@@ -202,7 +197,12 @@ func (u *UpstreamConfig) applyRepositories() error {
 			}
 		}
 		if repo.Git != nil {
-			if err := addRepositoryEntry(&u.Git, "upstream.git", name, repositoryGitKey, *repo.Git); err != nil {
+			git := *repo.Git
+			// git.offline sets Offline on the entries a first call added.
+			if existing, ok := u.Git[name]; ok && existing.Offline {
+				git.Offline = true
+			}
+			if err := addRepositoryEntry(&u.Git, "upstream.git", name, repositoryGitKey, git); err != nil {
 				return err
 			}
 		}
@@ -221,51 +221,6 @@ func addRepositoryEntry[V any](entries *map[string]V, field, name, key string, v
 	}
 	(*entries)[name] = value
 	return nil
-}
-
-// mapsBesideRepositories returns the maps holding an entry that
-// upstream.repositories doesn't.
-func (u *UpstreamConfig) mapsBesideRepositories() []string {
-	var fields []string
-	for _, m := range repositoryMaps {
-		if u.holdsOwnEntry(maps.Keys(*m.urls(u)), m.key) {
-			fields = append(fields, m.field)
-		}
-	}
-	for _, l := range repositoryLists {
-		if u.holdsOwnEntry(maps.Keys(*l.lists(u)), l.key) {
-			fields = append(fields, l.field)
-		}
-	}
-	if u.holdsOwnEntry(maps.Keys(u.Git), repositoryGitKey) {
-		fields = append(fields, "upstream.git")
-	}
-	return fields
-}
-
-func (u *UpstreamConfig) holdsOwnEntry(names iter.Seq[string], key string) bool {
-	for name := range names {
-		if !u.Repositories[name].Has(key) {
-			return true
-		}
-	}
-	return false
-}
-
-// repositoryWarnings returns a warning for each map whose entries can move
-// into upstream.repositories.
-func (u *UpstreamConfig) repositoryWarnings() []string {
-	var warnings []string
-	for _, field := range u.standaloneMaps {
-		key := strings.TrimPrefix(field, "upstream.")
-		for _, m := range repositoryMaps {
-			if m.field == field {
-				key = m.key
-			}
-		}
-		warnings = append(warnings, fmt.Sprintf("%s can move into upstream.repositories: give each entry as upstream.repositories.{name}.%s", field, key))
-	}
-	return warnings
 }
 
 func (u *UpstreamConfig) validateRepositories() error {
@@ -293,16 +248,12 @@ func (u *UpstreamConfig) validateRepositories() error {
 				return err
 			}
 		}
-		servedAtRepo := false
 		for _, eco := range RepositoryEcosystems {
-			_, hasIndex := repo.URLs[eco.Key]
-			_, hasDownload := repo.URLs[eco.DownloadKey]
-			if hasIndex != hasDownload {
+			if repo.Has(eco.Key) != repo.Has(eco.DownloadKey) {
 				return fmt.Errorf("%s: set both %s and %s", field, eco.Key, eco.DownloadKey)
 			}
-			servedAtRepo = servedAtRepo || hasIndex
 		}
-		if servedAtRepo && !repositoryName.MatchString(name) {
+		if repo.ServedAtRepo() && !repositoryName.MatchString(name) {
 			return fmt.Errorf("invalid upstream.repositories name %q: an entry served at /repo/{name}/ takes lowercase letters, digits, hyphens or underscores", name)
 		}
 	}
