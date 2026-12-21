@@ -197,12 +197,7 @@ func (u *UpstreamConfig) applyRepositories() error {
 			}
 		}
 		if repo.Git != nil {
-			git := *repo.Git
-			// git.offline sets Offline on the entries a first call added.
-			if existing, ok := u.Git[name]; ok && existing.Offline {
-				git.Offline = true
-			}
-			if err := addRepositoryEntry(&u.Git, "upstream.git", name, repositoryGitKey, git); err != nil {
+			if err := addRepositoryEntry(&u.Git, "upstream.git", name, repositoryGitKey, *repo.Git); err != nil {
 				return err
 			}
 		}

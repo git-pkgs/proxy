@@ -2162,6 +2162,12 @@ func (c *Config) validateComponents() error {
 			git.Offline = true
 			c.Upstream.Git[name] = git
 		}
+		// So a second Validate finds the entries it added unchanged.
+		for _, repo := range c.Upstream.Repositories {
+			if repo.Git != nil {
+				repo.Git.Offline = true
+			}
+		}
 	}
 
 	if err := c.Hex.Signing.Validate(); err != nil {

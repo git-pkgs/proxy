@@ -192,6 +192,14 @@ func TestRepositoriesConflictWithNamedMaps(t *testing.T) {
 `); err != nil {
 		t.Fatalf("the same entry in both: %v", err)
 	}
+	_, err = loadRepositoriesConfig(t, "config.yaml", `upstream:
+  git: {github: {url: https://github.com, offline: true}}
+  repositories:
+    github: {git: https://github.com}
+`)
+	if err == nil || !strings.Contains(err.Error(), "upstream.git.github and upstream.repositories.github.git are both set") {
+		t.Fatalf("Validate error = %v, want both set for a different offline", err)
+	}
 }
 
 // Each ecosystem checks the names of its entries by its own rules; the
