@@ -23,6 +23,43 @@ func nugetTestProxy() *Proxy {
 	}
 }
 
+func TestNuGetRepositorySignatures(t *testing.T) {
+	const signaturePath = "/v3-index/repository-signatures/5.0.0/index.json"
+	const body = `{
+  "allRepositorySigned": true,
+  "signingCertificates": [{"contentUrl":"https://certs.example/signing.crt?revision=1"}]
+}`
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/feed"+signaturePath {
+			t.Errorf("unexpected upstream path: %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set(headerContentType, contentTypeJSON)
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(upstream.Close)
+	h := NewNuGetHandlerWithUpstreams(staleProxy(t, upstream), "https://proxy.example", upstream.URL+"/feed", "")
+	service, err := h.rewriteServiceIndex([]byte(`{"resources":[{"@type":"RepositorySignatures/5.0.0","@id":"` + h.upstreamURL + signaturePath + `"}]}`))
+	if err != nil || !strings.Contains(string(service), h.proxyURL+"/nuget"+signaturePath) {
+		t.Fatalf("rewritten service index: %s (%v)", service, err)
+	}
+	routes := h.Routes()
+	checkIndex := func() {
+		t.Helper()
+		w := httptest.NewRecorder()
+		routes.ServeHTTP(w, httptest.NewRequest(http.MethodGet, signaturePath, nil))
+		if w.Code != http.StatusOK || w.Body.String() != body {
+			t.Fatalf("signature index: status = %d, body = %q", w.Code, w.Body.String())
+		}
+	}
+	checkIndex()
+	upstream.Close()
+	// Force a refresh attempt so this exercises stale fallback, not a TTL hit.
+	time.Sleep(5 * time.Millisecond)
+	checkIndex()
+}
+
 func TestNuGetRewriteServiceIndex(t *testing.T) {
 	h := &NuGetHandler{
 		proxy:       nugetTestProxy(),

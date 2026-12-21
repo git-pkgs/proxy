@@ -418,6 +418,8 @@ Or use the CLI:
 dotnet nuget add source http://localhost:8080/nuget/v3/index.json -n proxy
 ```
 
+NuGet clients require an `https://` URL for the repository signature index. When `base_url` is an `https://` URL, the service index lists the proxy's URL for the signature index and the proxy serves a cached copy; with an `http://` `base_url` it lists the upstream's URL, so clients that verify repository signatures also require direct access to `api.nuget.org`.
+
 ### Composer (PHP)
 
 Configure in `composer.json`:

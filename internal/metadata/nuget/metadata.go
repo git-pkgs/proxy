@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -58,9 +59,22 @@ type Options struct {
 	OnWithheld func(id, version string, publishedAt time.Time)
 }
 
+// RepositorySignaturesPrefix is the path prefix for NuGet signature indexes.
+const RepositorySignaturesPrefix = "/v3-index/repository-signatures/"
+
+// RepositorySignatureVersions lists the signature index versions the proxy serves.
+var RepositorySignatureVersions = []string{"4.7.0", "4.9.0", "5.0.0"}
+
 // ServiceURL is the proxy URL of a NuGet service by its advertised type.
 // Service types the proxy does not handle are returned as origURL.
-func ServiceURL(proxyURL, origURL, serviceType string) string {
+func ServiceURL(proxyURL, upstreamURL, origURL, serviceType string) string {
+	if version, ok := strings.CutPrefix(serviceType, "RepositorySignatures/"); ok &&
+		strings.HasPrefix(proxyURL, "https://") && slices.Contains(RepositorySignatureVersions, version) {
+		path := RepositorySignaturesPrefix + version + "/index.json"
+		if upstreamURL != "" && origURL == upstreamURL+path {
+			return proxyURL + "/nuget" + path
+		}
+	}
 	switch serviceType {
 	case "PackageBaseAddress/3.0.0":
 		return proxyURL + "/nuget/v3-flatcontainer/"
@@ -83,7 +97,7 @@ func ServiceURL(proxyURL, origURL, serviceType string) string {
 // handles at it. The service type decides the route, because an upstream
 // index may advertise a different host. An index without resources is
 // returned as it is.
-func RewriteServiceIndex(body []byte, proxyURL string) ([]byte, error) {
+func RewriteServiceIndex(body []byte, proxyURL, upstreamURL string) ([]byte, error) {
 	var index map[string]any
 	if err := json.Unmarshal(body, &index); err != nil {
 		return nil, err
@@ -100,7 +114,7 @@ func RewriteServiceIndex(body []byte, proxyURL string) ([]byte, error) {
 		id, _ := rmap["@id"].(string)
 		rtype, _ := rmap["@type"].(string)
 		if id != "" {
-			rmap["@id"] = ServiceURL(proxyURL, id, rtype)
+			rmap["@id"] = ServiceURL(proxyURL, upstreamURL, id, rtype)
 		}
 	}
 	return json.Marshal(index)

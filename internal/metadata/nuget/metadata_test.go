@@ -62,7 +62,7 @@ func TestServiceURL(t *testing.T) {
 		"":                                "https://other.example/publish",
 	}
 	for serviceType, want := range tests {
-		if got := ServiceURL(proxy, "https://other.example/publish", serviceType); got != want {
+		if got := ServiceURL(proxy, upstream, "https://other.example/publish", serviceType); got != want {
 			t.Errorf("ServiceURL(%q) = %q, want %q", serviceType, got, want)
 		}
 	}
@@ -74,7 +74,7 @@ func TestRewriteServiceIndex(t *testing.T) {
 		{"@id":"https://publish.example/","@type":"PackagePublish/2.0.0"},
 		{"@type":"SearchQueryService"},
 		"not an object"]}`)
-	out, err := RewriteServiceIndex(body, proxy)
+	out, err := RewriteServiceIndex(body, proxy, upstream)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,11 +101,25 @@ func TestRewriteServiceIndex(t *testing.T) {
 	}
 
 	noResources := []byte(`{"version": "3.0.0"}`)
-	if out, err := RewriteServiceIndex(noResources, proxy); err != nil || !bytes.Equal(out, noResources) {
+	if out, err := RewriteServiceIndex(noResources, proxy, upstream); err != nil || !bytes.Equal(out, noResources) {
 		t.Errorf("index without resources = %s, %v; want it unchanged", out, err)
 	}
-	if _, err := RewriteServiceIndex([]byte(`{`), proxy); err == nil {
+	if _, err := RewriteServiceIndex([]byte(`{`), proxy, upstream); err == nil {
 		t.Error("invalid index: no error")
+	}
+}
+
+func TestRepositorySignatureServiceURL(t *testing.T) {
+	original := "https://api.nuget.org/v3-index/repository-signatures/5.0.0/index.json"
+	want := "https://proxy.example/nuget/v3-index/repository-signatures/5.0.0/index.json"
+	if got := ServiceURL("https://proxy.example", "https://api.nuget.org", original, "RepositorySignatures/5.0.0"); got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	if got := ServiceURL("http://proxy.example", "https://api.nuget.org", original, "RepositorySignatures/5.0.0"); got != original {
+		t.Fatalf("HTTP proxy: got %q, want original URL", got)
+	}
+	if got := ServiceURL("https://proxy.example", upstream, original, "RepositorySignatures/5.0.0"); got != original {
+		t.Fatalf("external URL changed: %q", got)
 	}
 }
 
