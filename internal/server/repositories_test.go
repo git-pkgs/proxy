@@ -70,11 +70,11 @@ func runNamedRepositories(t *testing.T, driver string) {
 	cfg.Upstream.PyPI = public.URL + "/pypi"
 	cfg.Upstream.PyPIDownload = public.URL + "/files"
 	cfg.Upstream.Repositories = map[string]config.RepositoryUpstreams{
-		"corp": {
+		"corp": {URLs: map[string]string{
 			"cargo": corp.URL + "/cargo", "cargo_download": corp.URL + "/crates",
 			"pypi": corp.URL + "/pypi", "pypi_download": corp.URL + "/files",
-		},
-		"crates-only": {"cargo": corp.URL + "/cargo", "cargo_download": corp.URL + "/crates"},
+		}},
+		"crates-only": {URLs: map[string]string{"cargo": corp.URL + "/cargo", "cargo_download": corp.URL + "/crates"}},
 	}
 	cfg.Cooldown = config.CooldownConfig{Profiles: map[string]config.CooldownConfig{"3d": {Default: "3d"}}}
 	cfg.CacheDelete = true

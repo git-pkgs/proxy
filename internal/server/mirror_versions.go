@@ -62,7 +62,7 @@ func UseMirrorUpstreams(m *mirror.Mirror, upstream config.UpstreamConfig, client
 func mirrorRepositories(repositories map[string]config.RepositoryUpstreams, client *http.Client) map[string]mirror.Repository {
 	mirrored := make(map[string]mirror.Repository)
 	for name, repo := range repositories {
-		index, ok := repo["pypi"]
+		index, ok := repo.URLs["pypi"]
 		if !ok {
 			continue
 		}
@@ -73,7 +73,7 @@ func mirrorRepositories(repositories map[string]config.RepositoryUpstreams, clie
 				URL:    func(string, string) (string, error) { return index, nil },
 			},
 			Filename: func(filename string) string {
-				return handler.PyPIRepositoryFilename(name, repo["pypi"], repo["pypi_download"], filename)
+				return handler.PyPIRepositoryFilename(name, repo.URLs["pypi"], repo.URLs["pypi_download"], filename)
 			},
 		}
 	}

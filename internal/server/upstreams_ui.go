@@ -114,6 +114,10 @@ type upstreamSetting struct {
 	// count, when set, replaces the entries with one row naming how
 	// many there are.
 	count int
+	// An entry that the repositories entry of its name sets with repoKey
+	// is listed under that key.
+	repoKey      string
+	repositories map[string]config.RepositoryUpstreams
 }
 
 // upstreamEcosystems lists the upstreams u configures, per ecosystem.
@@ -130,17 +134,22 @@ func upstreamEcosystems(baseURL string, u *config.UpstreamConfig) []UpstreamEcos
 		var settings []upstreamSetting
 		for _, name := range slices.Sorted(maps.Keys(u.Repositories)) {
 			repo := u.Repositories[name]
-			if repo[eco.Key] == "" {
+			if repo.URLs[eco.Key] == "" {
 				continue
 			}
 			path := "/repo/" + name + "/" + key + "/"
 			field := "upstream.repositories." + name + "."
-			settings = append(settings, single(field+eco.Key, path, repo[eco.Key]), single(field+eco.DownloadKey, path, repo[eco.DownloadKey]))
+			settings = append(settings, single(field+eco.Key, path, repo.URLs[eco.Key]), single(field+eco.DownloadKey, path, repo.URLs[eco.DownloadKey]))
 		}
 		return settings
 	}
 	named := func(key, path string, m map[string]string) upstreamSetting {
 		return upstreamSetting{key: key, path: path, named: m}
+	}
+	// entries is a map that upstream.repositories entries can stand in for
+	// with repoKey.
+	entries := func(key, path, repoKey string, m map[string]string) upstreamSetting {
+		return upstreamSetting{key: key, path: path, named: m, repoKey: repoKey, repositories: u.Repositories}
 	}
 	// The page has no auth, and Maven route prefixes name internal
 	// packages: show only how many there are, like cooldown overrides.
@@ -164,7 +173,7 @@ func upstreamEcosystems(baseURL string, u *config.UpstreamConfig) []UpstreamEcos
 		{"PyPI", "pypi", append([]upstreamSetting{single("upstream.pypi", "/pypi/", u.PyPI), single("upstream.pypi_download", "/pypi/", u.PyPIDownload)}, repositories("pypi")...)},
 		{"Maven", "maven", []upstreamSetting{
 			single("upstream.maven", "/maven/", u.Maven),
-			named("upstream.maven_repositories", "/maven/{name}/", u.MavenRepositories),
+			entries("upstream.maven_repositories", "/maven/{name}/", "maven", u.MavenRepositories),
 			counted("upstream.maven_routes", "/maven/", len(u.MavenRoutes)),
 			single("upstream.gradle_plugin_portal", "/maven/", u.GradlePluginPortal),
 		}},
@@ -186,16 +195,16 @@ func upstreamEcosystems(baseURL string, u *config.UpstreamConfig) []UpstreamEcos
 			// handler.RegisterHomebrewArtifacts).
 			single("upstream.homebrew_artifact", "/v2/homebrew/core/", u.HomebrewArtifact),
 		}},
-		{"OCI", "oci", []upstreamSetting{single("upstream.oci_default", "/v2/", u.OCIDefault), named("upstream.oci", "/v2/upstream/{name}/", u.OCI)}},
-		{"Helm", "helm", []upstreamSetting{named("upstream.helm", "/helm/{name}/", u.Helm)}},
-		{"Alpine", "alpine", []upstreamSetting{named("upstream.apk", "/apk/{name}/", handler.APKRepositories(u.APK))}},
-		{"Arch Linux", "arch", []upstreamSetting{named("upstream.arch", "/arch/{name}/", handler.ArchRepositories(u.Arch))}},
-		{"FreeBSD", "freebsd", []upstreamSetting{named("upstream.freebsd", "/freebsd/{name}/", handler.FreeBSDRepositories(u.FreeBSD))}},
+		{"OCI", "oci", []upstreamSetting{single("upstream.oci_default", "/v2/", u.OCIDefault), entries("upstream.oci", "/v2/upstream/{name}/", "oci", u.OCI)}},
+		{"Helm", "helm", []upstreamSetting{entries("upstream.helm", "/helm/{name}/", "helm", u.Helm)}},
+		{"Alpine", "alpine", []upstreamSetting{entries("upstream.apk", "/apk/{name}/", "apk", handler.APKRepositories(u.APK))}},
+		{"Arch Linux", "arch", []upstreamSetting{entries("upstream.arch", "/arch/{name}/", "arch", handler.ArchRepositories(u.Arch))}},
+		{"FreeBSD", "freebsd", []upstreamSetting{entries("upstream.freebsd", "/freebsd/{name}/", "freebsd", handler.FreeBSDRepositories(u.FreeBSD))}},
 		{"Terraform", "terraform", []upstreamSetting{named("upstream.terraform", "/terraform/providers/{name}/", handler.TerraformRegistries(u.Terraform))}},
-		{"Debian", "deb", []upstreamSetting{single("upstream.debian", "/debian/", u.Debian), named("upstream.debian_repositories", "/debian/{name}/", u.DebianRepositories)}},
+		{"Debian", "deb", []upstreamSetting{single("upstream.debian", "/debian/", u.Debian), entries("upstream.debian_repositories", "/debian/{name}/", "debian", u.DebianRepositories)}},
 		{"RPM", "rpm", []upstreamSetting{single("upstream.rpm", "/rpm/", u.RPM)}},
-		{"Generic", "generic", []upstreamSetting{named("upstream.generic", "/generic/{name}/", u.Generic)}},
-		{"Git", "git", []upstreamSetting{named("upstream.git", "/git/{name}/", git)}},
+		{"Generic", "generic", []upstreamSetting{entries("upstream.generic", "/generic/{name}/", "generic", u.Generic)}},
+		{"Git", "git", []upstreamSetting{entries("upstream.git", "/git/{name}/", "git", git)}},
 		{"OSV", "osv", []upstreamSetting{single("upstream.osv", "/osv/v1/", u.OSV)}},
 	}
 	base := strings.TrimSuffix(baseURL, "/")
@@ -220,10 +229,14 @@ func (s upstreamSetting) rows(base string) []UpstreamRow {
 		if s.named != nil {
 			rawURL = s.named[name]
 		}
+		setting, label := s.key, name
+		if s.repositories[name].Has(s.repoKey) {
+			setting, label = "upstream.repositories."+name+"."+s.repoKey, ""
+		}
 		return UpstreamRow{
 			host:    urlHost(rawURL),
-			Setting: s.key,
-			Name:    name,
+			Setting: setting,
+			Name:    label,
 			// Names are configured unescaped; clients send reserved
 			// characters in them path-escaped.
 			Path: base + strings.ReplaceAll(s.path, "{name}", url.PathEscape(name)),

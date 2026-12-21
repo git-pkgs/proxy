@@ -1562,20 +1562,54 @@ and fetched from its upstreams alone. For the `corp` repository above:
 | Cargo registry | `sparse+https://your-proxy.example/repo/corp/cargo/` |
 | pip index | `https://your-proxy.example/repo/corp/pypi/simple/` |
 
-An entry takes the keys `upstream` itself takes for an ecosystem. So far
-these are `cargo` with `cargo_download`, and `pypi` with `pypi_download`;
-an entry sets both keys of an ecosystem, since the defaults point at the
-public registry. Any other key stops the proxy at startup, and so does a
-repository name with anything but lowercase letters, digits, hyphens and
-underscores. `cargo_download` serves crates at `{name}/{name}-{version}.crate`,
-as `static.crates.io` does. An ecosystem the entry doesn't configure isn't
-served under its prefix, and one `disabled_ecosystems` turns off is turned off
-there too.
+An entry takes the keys `upstream` itself takes for an ecosystem. For the
+ecosystems served at `/repo/{name}/` these are `cargo` with `cargo_download`,
+and `pypi` with `pypi_download`; an entry sets both keys of an ecosystem,
+since the defaults point at the public registry. Such an entry's name takes
+only lowercase letters, digits, hyphens and underscores. `cargo_download`
+serves crates at `{name}/{name}-{version}.crate`, as `static.crates.io` does.
+An ecosystem the entry doesn't configure isn't served under its prefix, and
+one `disabled_ecosystems` turns off is turned off there too.
 
-`upstream.repositories` is meant to become the one shape for named upstreams.
-The maps that name upstreams today (`debian_repositories`,
-`maven_repositories`, `apk`, `helm` and others) can move into it as entries
-for their ecosystem, so new ones should not add another map.
+`upstream.repositories` is the one shape for named upstreams. The ecosystems
+that took a map of named upstreams before take an entry's key instead, and
+keep serving it where they served the map's entries, under the same cache
+keys:
+
+```yaml
+upstream:
+  repositories:
+    grails: { maven: "https://repo.grails.org/grails/restricted" }
+    security: { debian: "https://security.debian.org/debian-security" }
+    ghcr: { oci: "https://ghcr.io", oci_mirrors: ["ghcr.io"] }
+    github:
+      generic: "https://github.com"
+      generic_paths: ["*/*/releases/**"]
+      git: { url: "https://github.com", repos: ["git-pkgs/*"] }
+```
+
+| Key in an entry | Stands in for | Served at |
+|-----------------|---------------|-----------|
+| `apk` | `upstream.apk` | `/apk/{name}/` |
+| `arch` | `upstream.arch` | `/arch/{name}/` |
+| `debian` | `upstream.debian_repositories` | `/debian/{name}/` |
+| `freebsd` | `upstream.freebsd` | `/freebsd/{name}/` |
+| `generic`, `generic_artifacts`, `generic_paths` | `upstream.generic`, `upstream.generic_artifacts`, `upstream.generic_paths` | `/generic/{name}/` |
+| `git` (a URL or the object `upstream.git` takes) | `upstream.git` | `/git/{name}/` |
+| `helm` | `upstream.helm` | `/helm/{name}/` |
+| `maven` | `upstream.maven_repositories` | `/maven/{name}/` |
+| `oci`, `oci_mirrors` | `upstream.oci`, `upstream.oci_mirrors` | `/v2/upstream/{name}/` |
+
+Each of these checks an entry's name by its own rules, as it did in its map:
+a Maven name can't be the first segment of a group ID such as `org`, and a
+Debian name can't be one of the archive's own directories. `maven_routes`
+names the entries it routes to, which need a `maven` key. The old maps still
+work, and the proxy warns at startup for each one that holds an entry of its
+own. Setting the same name in a map and in `upstream.repositories` with
+different values stops the proxy at startup. A map the proxy fills with a
+default when it is empty, such as `upstream.apk`, counts entries from
+`upstream.repositories` too, so an `apk` key replaces the default
+`alpine` repository as an entry in `upstream.apk` does.
 
 A repository's metadata and files are cached under its name and a hash of its
 upstream URLs, so the same name and version in another registry never shares

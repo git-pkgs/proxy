@@ -79,8 +79,8 @@ func TestMirrorAPIFromNamedRepository(t *testing.T) {
 	cfg.Upstream.PyPI = public.URL + "/pypi"
 	cfg.Upstream.PyPIDownload = public.URL + "/files"
 	cfg.Upstream.Repositories = map[string]config.RepositoryUpstreams{
-		"corp":        {"pypi": corp.URL + "/pypi", "pypi_download": corp.URL + "/files"},
-		"crates-only": {"cargo": corp.URL + "/cargo", "cargo_download": corp.URL + "/crates"},
+		"corp":        {URLs: map[string]string{"pypi": corp.URL + "/pypi", "pypi_download": corp.URL + "/files"}},
+		"crates-only": {URLs: map[string]string{"cargo": corp.URL + "/cargo", "cargo_download": corp.URL + "/crates"}},
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)

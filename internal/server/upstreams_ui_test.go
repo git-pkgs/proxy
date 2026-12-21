@@ -305,7 +305,7 @@ func TestUpstreamsPageListsActiveRepositoryAfterDefaults(t *testing.T) {
 		cfg.Upstream.Cargo = "https://index.cargo.invalid"
 		cfg.Upstream.CargoDownload = "https://crates.cargo.invalid"
 		cfg.Upstream.Repositories = map[string]config.RepositoryUpstreams{
-			"corp": {"cargo": corp.URL + "/index", "cargo_download": corp.URL + "/crates"},
+			"corp": {URLs: map[string]string{"cargo": corp.URL + "/index", "cargo_download": corp.URL + "/crates"}},
 		}
 	})
 
@@ -347,11 +347,11 @@ func section(t *testing.T, body, marker string) string {
 func TestUpstreamEcosystemsListNamedRepositories(t *testing.T) {
 	u := config.Default().Upstream
 	u.Repositories = map[string]config.RepositoryUpstreams{
-		"zeta": {"cargo": "https://cargo.zeta.example/index", "cargo_download": "https://crates.zeta.example"},
-		"corp": {
+		"zeta": {URLs: map[string]string{"cargo": "https://cargo.zeta.example/index", "cargo_download": "https://crates.zeta.example"}},
+		"corp": {URLs: map[string]string{
 			"cargo": "https://cargo.corp.example/index", "cargo_download": "https://crates.corp.example",
 			"pypi": "https://pypi.corp.example", "pypi_download": "https://files.corp.example",
-		},
+		}},
 	}
 	var cargo, pypi []UpstreamRow
 	for _, e := range upstreamEcosystems("http://proxy.test", &u) {
