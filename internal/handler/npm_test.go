@@ -1552,3 +1552,47 @@ func TestNPMHeadProbesUpstream(t *testing.T) {
 		t.Errorf("cached HEAD hit upstream again: %v", methods)
 	}
 }
+
+// TestNPMHeadCooldownWithheld checks that HEAD for a version still inside the
+// cooldown window returns 404 without fetching the tarball, and that HEAD for
+// an aged version still succeeds. ProbeArtifactHeaders is left off so this
+// covers the acquire path taken when an artifact size cap is configured.
+// Restored after 1ba9efa removed it from TestNPMHeadTarball (review on #985).
+func TestNPMHeadCooldownWithheld(t *testing.T) {
+	now := time.Now()
+	packument := `{
+		"name": "testpkg",
+		"time": {
+			"1.0.0": "` + now.Add(-30*24*time.Hour).Format(time.RFC3339) + `",
+			"2.0.0": "` + now.Add(-1*time.Hour).Format(time.RFC3339) + `"
+		},
+		"versions": {"1.0.0": {}, "2.0.0": {}}
+	}`
+	const tarballBody = "tarball data"
+	const tarballPath = "/testpkg/-/testpkg-1.0.0.tgz"
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", contentTypeJSON)
+		_, _ = io.WriteString(w, packument)
+	}))
+	defer upstream.Close()
+
+	proxy, _, _, fetcher := setupTestProxy(t)
+	proxy.HTTPClient = upstream.Client()
+	proxy.Cooldown = &cooldown.Config{Default: "7d"}
+	fetcher.artifact = &fetch.Artifact{
+		Body:        io.NopCloser(strings.NewReader(tarballBody)),
+		ContentType: "application/octet-stream",
+	}
+	h := NewNPMHandler(proxy, "http://proxy.test", upstream.URL)
+
+	if w := serveNPMHead(t, h, "/testpkg/-/testpkg-2.0.0.tgz"); w.Code != http.StatusNotFound {
+		t.Errorf("HEAD in-cooldown = %d, want %d", w.Code, http.StatusNotFound)
+	}
+	if fetcher.fetchCalled {
+		t.Error("HEAD inside cooldown fetched the tarball")
+	}
+	if w := serveNPMHead(t, h, tarballPath); w.Code != http.StatusOK || w.Body.Len() != 0 {
+		t.Errorf("HEAD outside cooldown = %d body %d, want 200 empty", w.Code, w.Body.Len())
+	}
+}
