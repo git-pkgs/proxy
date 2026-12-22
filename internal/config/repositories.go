@@ -223,11 +223,24 @@ func addRepositoryEntry[V any](entries *map[string]V, field, name, key string, v
 	if *entries == nil {
 		*entries = make(map[string]V)
 	}
-	if existing, ok := (*entries)[name]; ok && !reflect.DeepEqual(existing, value) {
+	if existing, ok := (*entries)[name]; ok && !sameRepositoryEntry(existing, value) {
 		return fmt.Errorf("%s.%s and upstream.repositories.%s.%s are both set: keep the second", field, name, name, key)
 	}
 	(*entries)[name] = value
 	return nil
+}
+
+// sameRepositoryEntry compares entries by content, so an empty list and
+// an unset one are the same, as everything reading them treats them.
+func sameRepositoryEntry[V any](a, b V) bool {
+	switch x := any(a).(type) {
+	case []string:
+		return slices.Equal(x, any(b).([]string))
+	case GitUpstream:
+		y := any(b).(GitUpstream)
+		return x.URL == y.URL && x.Offline == y.Offline && slices.Equal(x.Repos, y.Repos)
+	}
+	return reflect.DeepEqual(a, b)
 }
 
 func (u *UpstreamConfig) validateRepositories() error {

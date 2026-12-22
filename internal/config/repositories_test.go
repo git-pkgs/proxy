@@ -200,6 +200,17 @@ func TestRepositoriesConflictWithNamedMaps(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "upstream.git.github and upstream.repositories.github.git are both set") {
 		t.Fatalf("Validate error = %v, want both set for a different offline", err)
 	}
+	// An empty list and an unset one are the same entry.
+	if _, err := loadRepositoriesConfig(t, "config.yaml", `upstream:
+  git: {github: {url: https://github.com}}
+  oci: {ghcr: https://ghcr.io}
+  oci_mirrors: {ghcr: null}
+  repositories:
+    github: {git: {url: https://github.com, repos: []}}
+    ghcr: {oci: https://ghcr.io, oci_mirrors: []}
+`); err != nil {
+		t.Fatalf("empty and unset lists: %v", err)
+	}
 	// git.offline sets both, so they no longer differ.
 	if _, err := loadRepositoriesConfig(t, "config.yaml", `git: {offline: true}
 upstream:
