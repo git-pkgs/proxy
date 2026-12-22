@@ -179,8 +179,8 @@ type gitTestSetup struct {
 	upstreamURL string
 	handler     *GitHandler
 	logs        *syncLog
-	// slow delays every upstream request by half a second.
-	slow atomic.Bool
+	// slow delays every upstream request by this long.
+	slow atomic.Int64
 	// active counts the requests the handler is serving, and requests
 	// those the upstream got.
 	active   atomic.Int32
@@ -216,9 +216,7 @@ func newGitTestSetup(t *testing.T, readTimeout, writeStall time.Duration) *gitTe
 	}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.requests.Add(1)
-		if g.slow.Load() {
-			time.Sleep(500 * time.Millisecond)
-		}
+		time.Sleep(time.Duration(g.slow.Load()))
 		backend.ServeHTTP(w, r)
 	}))
 	t.Cleanup(upstream.Close)
@@ -279,7 +277,9 @@ func (l *syncLog) String() string {
 // whose haves come after a want the cache must fetch first, so upload-pack
 // reads them after the server's read timeout has passed.
 func TestGitRequestBodyOutlastsServerReadTimeout(t *testing.T) {
-	g := newGitTestSetup(t, 200*time.Millisecond, 0)
+	// Long enough for a slow runner to send the whole body within it.
+	const readTimeout = time.Second
+	g := newGitTestSetup(t, readTimeout, 0)
 	runGitCommand(t, g.work, "commit", "--quiet", "--allow-empty", "-m", "pull request")
 	runGitCommand(t, g.work, "push", "--quiet", "origin", "HEAD:refs/pull/1/head")
 	sha := runGitCommand(t, g.work, "rev-parse", "HEAD")
@@ -292,7 +292,7 @@ func TestGitRequestBodyOutlastsServerReadTimeout(t *testing.T) {
 	}
 	body.WriteString(pktLine("done\n"))
 
-	g.slow.Store(true)
+	g.slow.Store(int64(readTimeout + 200*time.Millisecond))
 	resp, err := http.Post(g.url()+"/git-upload-pack", gitRequestType, strings.NewReader(body.String()))
 	if err != nil {
 		t.Fatal(err)
@@ -300,7 +300,7 @@ func TestGitRequestBodyOutlastsServerReadTimeout(t *testing.T) {
 	defer func() { _ = resp.Body.Close() }()
 	out, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(out), "PACK") {
-		t.Errorf("status %d, no pack in %d bytes: %.200q", resp.StatusCode, len(out), out)
+		t.Errorf("status %d, no pack in %d bytes: %.200q\n%s", resp.StatusCode, len(out), out, g.logs.String())
 	}
 }
 

@@ -301,6 +301,7 @@ func (h *GitHandler) serveRequestError(w http.ResponseWriter, req gitRequest, er
 		http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 		return
 	}
+	h.proxy.Logger.Warn("git: cannot read the request body", "repository", req.key, "error", err)
 	http.Error(w, "cannot read the request body", http.StatusBadRequest)
 }
 

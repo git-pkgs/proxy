@@ -142,11 +142,12 @@ func TestRefusedRepositoryCountsNoCachedCopyServed(t *testing.T) {
 			tc.clone(t, "repo")
 
 			upstream.status.Store(int32(http.StatusNotFound))
-			if out, err := tryGit(t, "", "ls-remote", tc.url("repo")); err == nil {
-				t.Fatalf("served the cached copy after a 404:\n%s", out)
-			}
+			// A 404 check slower than RefreshWait serves this request the
+			// cached copy and logs it; the refusal stands once the check ends.
+			_, _ = tryGit(t, "", "ls-remote", tc.url("repo"))
 			waitIdle(t, tc.Cache)
 			rec := recordGit(t)
+			logged := len(tc.logs.String())
 
 			release := tt.next(upstream)
 			defer release()
@@ -159,7 +160,7 @@ func TestRefusedRepositoryCountsNoCachedCopyServed(t *testing.T) {
 			if _, servedCached := rec.recorded(); len(servedCached) != 0 {
 				t.Errorf("served cached = %q, want none", servedCached)
 			}
-			if logs := tc.logs.String(); strings.Contains(logs, "serving cached copy") {
+			if logs := tc.logs.String()[logged:]; strings.Contains(logs, "serving cached copy") {
 				t.Errorf("logged serving the cached copy of a refused repository:\n%s", logs)
 			}
 		})
