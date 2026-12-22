@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/iotest"
 
@@ -556,4 +557,50 @@ func BenchmarkStoredObjectVerification(b *testing.B) {
 			}
 		})
 	}
+}
+
+// TestFailOnMismatchPooledHoldBuffer reads bodies the way an artifact
+// response does, with read sizes that move the held chunk between pooled and
+// larger buffers, from several readers at once so a buffer shared between
+// them shows up as wrong bytes.
+func TestFailOnMismatchPooledHoldBuffer(t *testing.T) {
+	sizes := []int{artifactCopyBufferSize, 7, holdBufferSize + 1, artifactCopyBufferSize, 1}
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() {
+			data := bytes.Repeat([]byte{byte('a' + i)}, 5*holdBufferSize+i)
+			checks, err := newIntegrityChecks(sha256Hex(string(data)), "")
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			reader, err := checks.wrapFailOnMismatch(io.NopCloser(bytes.NewReader(data)), func(string) {
+				t.Error("onMismatch called for matching bytes")
+			})
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			var got bytes.Buffer
+			for n := 0; ; n++ {
+				p := make([]byte, sizes[n%len(sizes)])
+				k, err := reader.Read(p)
+				got.Write(p[:k])
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				if err != nil {
+					t.Error(err)
+					return
+				}
+			}
+			if !bytes.Equal(got.Bytes(), data) {
+				t.Errorf("reader %d read %d bytes, want %d of its own", i, got.Len(), len(data))
+			}
+			if v := reader.(*verifyingReader); v.pooled != nil || v.held != nil {
+				t.Errorf("reader %d still holds its buffer after EOF", i)
+			}
+		})
+	}
+	wg.Wait()
 }
