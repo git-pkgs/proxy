@@ -604,3 +604,42 @@ func TestFailOnMismatchPooledHoldBuffer(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// TestFailOnMismatchReturnsPooledHoldBuffer reads a body only in copy-buffer
+// sized reads, as an artifact response does, so the held chunk stays in a
+// pooled buffer until EOF, which gives it back.
+func TestFailOnMismatchReturnsPooledHoldBuffer(t *testing.T) {
+	data := bytes.Repeat([]byte("0123456789"), 3*holdBufferSize/10)
+	checks, err := newIntegrityChecks(sha256Hex(string(data)), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := checks.wrapFailOnMismatch(io.NopCloser(bytes.NewReader(data)), func(string) {
+		t.Error("onMismatch called for matching bytes")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := reader.(*verifyingReader)
+	var got bytes.Buffer
+	p := make([]byte, artifactCopyBufferSize)
+	for {
+		n, err := reader.Read(p)
+		got.Write(p[:n])
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v.pooled == nil {
+			t.Fatalf("no pooled buffer after reading %d bytes", got.Len())
+		}
+	}
+	if !bytes.Equal(got.Bytes(), data) {
+		t.Fatalf("read %d bytes, want %d", got.Len(), len(data))
+	}
+	if v.pooled != nil || v.held != nil {
+		t.Error("buffer still held after EOF")
+	}
+}
