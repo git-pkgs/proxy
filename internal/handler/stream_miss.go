@@ -298,7 +298,7 @@ var clientFeedLimit = 8 << 20
 type missFeed struct {
 	mu     sync.Mutex
 	cond   *sync.Cond
-	chunks [][]byte
+	chunks []feedChunk
 	held   int
 	limit  int
 	// fed counts the bytes pushed before the client fell behind, where it
@@ -318,6 +318,13 @@ type missFeed struct {
 	release func()
 }
 
+// feedChunk is a pooled buffer holding bytes start to end of what the client
+// is still to read.
+type feedChunk struct {
+	buf        *[]byte
+	start, end int
+}
+
 func newMissFeed(limit int) *missFeed {
 	m := &missFeed{limit: limit}
 	m.cond = sync.NewCond(&m.mu)
@@ -335,9 +342,19 @@ func (m *missFeed) push(b []byte) bool {
 		m.behind = true
 		return false
 	}
-	m.chunks = append(m.chunks, append([]byte(nil), b...))
 	m.held += len(b)
 	m.fed += int64(len(b))
+	for len(b) > 0 {
+		last := len(m.chunks) - 1
+		if last < 0 || m.chunks[last].end == len(*m.chunks[last].buf) {
+			m.chunks = append(m.chunks, feedChunk{buf: artifactCopyBufferPool.Get().(*[]byte)})
+			last++
+		}
+		c := &m.chunks[last]
+		n := copy((*c.buf)[c.end:], b)
+		c.end += n
+		b = b[n:]
+	}
 	m.cond.Broadcast()
 	return true
 }
@@ -398,9 +415,11 @@ func (m *missFeed) Read(p []byte) (int, error) {
 			m.mu.Unlock()
 			return 0, io.ErrClosedPipe
 		case len(m.chunks) > 0:
-			n := copy(p, m.chunks[0])
-			if m.chunks[0] = m.chunks[0][n:]; len(m.chunks[0]) == 0 {
-				m.chunks[0] = nil
+			c := &m.chunks[0]
+			n := copy(p, (*c.buf)[c.start:c.end])
+			if c.start += n; c.start == c.end {
+				artifactCopyBufferPool.Put(c.buf)
+				m.chunks[0] = feedChunk{}
 				m.chunks = m.chunks[1:]
 			}
 			m.held -= n
@@ -439,6 +458,9 @@ func (m *missFeed) Close() error {
 	}
 	m.closed = true
 	m.early = !m.ended || len(m.chunks) > 0
+	for _, c := range m.chunks {
+		artifactCopyBufferPool.Put(c.buf)
+	}
 	m.chunks, m.held = nil, 0
 	if m.stored != nil {
 		_ = m.stored.Close()
