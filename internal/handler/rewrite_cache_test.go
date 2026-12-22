@@ -2,8 +2,10 @@ package handler
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -317,5 +319,46 @@ func TestCooldownRewriteTTL(t *testing.T) {
 		if got := p.cooldownRewriteTTL(); got != tc.want {
 			t.Errorf("shortest cooldown %v: TTL = %v, want %v", tc.shortest, got, tc.want)
 		}
+	}
+}
+
+// The cache counts an entry by its length, so the gzip copy it keeps must not
+// carry spare capacity from the buffer it was compressed into.
+func TestGzipCopiesHoldNoSpareCapacity(t *testing.T) {
+	body := bytes.Repeat([]byte(`{"name":"pkg","versions":{"1.0.0":{}}},`), 20000)
+	if z := gzipIfSmaller(body); z == nil || cap(z) != len(z) {
+		t.Fatalf("gzipIfSmaller: len %d cap %d", len(z), cap(z))
+	}
+	m, err := gzipRewrite(func(w io.Writer) error {
+		_, err := w.Write(body)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.gzipped) == 0 || cap(m.gzipped) != len(m.gzipped) || m.size != len(body) {
+		t.Fatalf("gzipRewrite: len %d cap %d size %d", len(m.gzipped), cap(m.gzipped), m.size)
+	}
+	// A pooled writer starts a fresh stream.
+	again := gzipIfSmaller(body)
+	zr, err := gzip.NewReader(bytes.NewReader(again))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := io.ReadAll(zr); err != nil || !bytes.Equal(got, body) {
+		t.Fatalf("round trip: %v, %d bytes", err, len(got))
+	}
+	// The copy kept must not share the pooled buffer the next call
+	// compresses into.
+	other := bytes.Repeat([]byte(`{"name":"other"},`), 20000)
+	if gzipIfSmaller(other) == nil {
+		t.Fatal("second document not compressed")
+	}
+	zr, err = gzip.NewReader(bytes.NewReader(again))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := io.ReadAll(zr); err != nil || !bytes.Equal(got, body) {
+		t.Fatalf("first copy after a second compression: %v, %d bytes", err, len(got))
 	}
 }
