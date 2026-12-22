@@ -396,12 +396,21 @@ func exactCopy(b []byte) []byte {
 // megabyte of compressor state.
 var gzipWriters sync.Pool
 
+// gzipLevel is the compression the rewrite cache uses. Metadata documents
+// come out about 8% larger than at the default level in about half the time,
+// and each is compressed again whenever it changes upstream.
+const gzipLevel = gzip.BestSpeed
+
 func getGzipWriter(w io.Writer) *gzip.Writer {
 	if zw, ok := gzipWriters.Get().(*gzip.Writer); ok {
 		zw.Reset(w)
 		return zw
 	}
-	return gzip.NewWriter(w)
+	zw, err := gzip.NewWriterLevel(w, gzipLevel)
+	if err != nil {
+		panic(err) // gzipLevel is a valid level
+	}
+	return zw
 }
 
 // gzipBuffers holds the buffers gzip output is assembled in before it is

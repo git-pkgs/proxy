@@ -365,3 +365,15 @@ func TestGzipCopiesHoldNoSpareCapacity(t *testing.T) {
 		t.Fatalf("copy after its buffer was overwritten: %v, %d bytes", err, len(got))
 	}
 }
+
+// TestGzipCopiesUseFastestLevel checks the level through the gzip header,
+// whose XFL byte is 4 for the fastest compression.
+func TestGzipCopiesUseFastestLevel(t *testing.T) {
+	body := bytes.Repeat([]byte(`{"name":"pkg","versions":{"1.0.0":{}}},`), 2000)
+	for range 2 { // a new writer, then one from the pool
+		z := gzipIfSmaller(body)
+		if len(z) < 10 || z[8] != 4 {
+			t.Fatalf("gzip header %x, want XFL 4", z[:min(len(z), 10)])
+		}
+	}
+}
