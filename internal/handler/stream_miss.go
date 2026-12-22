@@ -186,9 +186,10 @@ func (p *Proxy) storeWhileServing(ctx context.Context, h *missHandoff, ecosystem
 			PURL:      versionPURL,
 			Filename:  filename,
 			MediaType: artifact.ContentType,
-			// Unknown until stored, so the response goes out chunked and
-			// can still be aborted.
-			Size: -1,
+			// The upstream's declared size, so the response carries a
+			// Content-Length: ALT's apt corrupts large chunked downloads.
+			// A response that ends short of it is aborted.
+			Size: artifact.Size,
 		},
 	}
 	if hash != "" {

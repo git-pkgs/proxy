@@ -56,6 +56,7 @@ type streamMissSetup struct {
 	objects   *httptest.Server
 	release   chan struct{}
 	content   string // what the object store sends
+	sized     bool   // the object store sends a Content-Length
 	oid       string // the object ID clients ask for
 	path      string
 	downloads atomic.Int32
@@ -85,6 +86,9 @@ func newStreamMissMarked(t *testing.T, served string, detached bool) *streamMiss
 	s.objects = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.downloads.Add(1)
 		half := len(s.content) / 2
+		if s.sized {
+			w.Header().Set("Content-Length", fmt.Sprint(len(s.content)))
+		}
 		_, _ = io.WriteString(w, s.content[:half])
 		w.(http.Flusher).Flush()
 		select {
@@ -243,6 +247,39 @@ func TestCacheMissStreamsBeforeUpstreamFinishes(t *testing.T) {
 	}
 	if s.downloads.Load() != 1 {
 		t.Errorf("downloads = %d, want 1", s.downloads.Load())
+	}
+}
+
+func TestCacheMissStreamCarriesUpstreamLength(t *testing.T) {
+	s := newStreamMiss(t, streamMissContent)
+	s.sized = true
+	resp := s.get(t)
+	defer func() { _ = resp.Body.Close() }()
+	if resp.ContentLength != int64(len(streamMissContent)) {
+		t.Fatalf("Content-Length %d, want %d", resp.ContentLength, len(streamMissContent))
+	}
+	if first := readFirst(t, resp.Body); first != streamMissContent[:streamMissPrefix] {
+		t.Fatal("first bytes differ from the artifact's")
+	}
+	s.releaseUpstream()
+	rest, err := io.ReadAll(resp.Body)
+	if err != nil || string(rest) != streamMissContent[streamMissPrefix:] {
+		t.Fatalf("rest: %d bytes, %v", len(rest), err)
+	}
+}
+
+func TestCacheMissStreamWithLengthAbortedOnMismatch(t *testing.T) {
+	s := newStreamMiss(t, "X"+streamMissContent[1:])
+	s.sized = true
+	s.releaseUpstream()
+	resp := s.get(t)
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err == nil {
+		t.Fatalf("read %d bytes without error; want the response aborted", len(body))
+	}
+	if len(body) >= len(streamMissContent) {
+		t.Error("client got every byte of an artifact that doesn't match its object ID")
 	}
 }
 
