@@ -1300,9 +1300,29 @@ func GenericPathAllowed(patterns []string, p string) bool {
 	return false
 }
 
+// applyGitOffline sets Offline on every git upstream when git.offline is
+// set, in upstream.git and in upstream.repositories.
+func (c *Config) applyGitOffline() {
+	if !c.Git.Offline {
+		return
+	}
+	for name, git := range c.Upstream.Git {
+		git.Offline = true
+		c.Upstream.Git[name] = git
+	}
+	for _, repo := range c.Upstream.Repositories {
+		if repo.Git != nil {
+			repo.Git.Offline = true
+		}
+	}
+}
+
 // validateUpstream checks the upstream block, including the one setting in
 // it that depends on a top-level option.
 func (c *Config) validateUpstream() error {
+	// Before the git entries of upstream.repositories are compared with
+	// upstream.git, so both sides carry git.offline.
+	c.applyGitOffline()
 	if err := c.Upstream.Validate(); err != nil {
 		return err
 	}
@@ -2157,18 +2177,7 @@ func (c *Config) validateComponents() error {
 	if err := c.Git.Validate(); err != nil {
 		return err
 	}
-	if c.Git.Offline {
-		for name, git := range c.Upstream.Git {
-			git.Offline = true
-			c.Upstream.Git[name] = git
-		}
-		// So a second Validate finds the entries it added unchanged.
-		for _, repo := range c.Upstream.Repositories {
-			if repo.Git != nil {
-				repo.Git.Offline = true
-			}
-		}
-	}
+	c.applyGitOffline()
 
 	if err := c.Hex.Signing.Validate(); err != nil {
 		return err

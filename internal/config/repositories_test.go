@@ -200,6 +200,15 @@ func TestRepositoriesConflictWithNamedMaps(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "upstream.git.github and upstream.repositories.github.git are both set") {
 		t.Fatalf("Validate error = %v, want both set for a different offline", err)
 	}
+	// git.offline sets both, so they no longer differ.
+	if _, err := loadRepositoriesConfig(t, "config.yaml", `git: {offline: true}
+upstream:
+  git: {github: {url: https://github.com, offline: true}}
+  repositories:
+    github: {git: https://github.com}
+`); err != nil {
+		t.Fatalf("offline in upstream.git under git.offline: %v", err)
+	}
 }
 
 // Each ecosystem checks the names of its entries by its own rules; the
@@ -221,5 +230,43 @@ func TestRepositoryNamesFollowTheirEcosystem(t *testing.T) {
 				t.Fatalf("Validate error = %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestLoadStrictReadsRepositoryKeys(t *testing.T) {
+	for _, tc := range []struct{ name, data, want string }{
+		{"config.yaml", `upstream:
+  repositories:
+    corp:
+      cargo: https://cargo.example.com/index
+      cargo_download: https://cargo.example.com/dl
+    github:
+      generic: https://github.com
+      generic_paths: ["*/*/releases/**"]
+      git: {url: https://github.com, repos: [git-pkgs/*]}
+    gitlab: {git: https://gitlab.com}
+`, ""},
+		{"config.json", `{"upstream": {"repositories": {
+  "corp": {"cargo": "https://cargo.example.com/index", "cargo_download": "https://cargo.example.com/dl"},
+  "github": {"generic": "https://github.com", "generic_paths": ["*/*/releases/**"],
+    "git": {"url": "https://github.com", "repos": ["git-pkgs/*"]}},
+  "gitlab": {"git": "https://gitlab.com"}
+}}}`, ""},
+		{"config.yaml", `upstream:
+  repositories:
+    github: {git: {url: https://github.com, offlne: true}}
+`, `unknown configuration key "upstream.repositories.github.git.offlne", did you mean "offline"?`},
+	} {
+		filename := filepath.Join(t.TempDir(), tc.name)
+		if err := os.WriteFile(filename, []byte(tc.data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := LoadStrict(filename)
+		if tc.want == "" && err != nil {
+			t.Errorf("%s: LoadStrict: %v", tc.name, err)
+		}
+		if tc.want != "" && (err == nil || err.Error() != tc.want) {
+			t.Errorf("%s: LoadStrict error = %v, want %q", tc.name, err, tc.want)
+		}
 	}
 }

@@ -166,6 +166,18 @@ func (r RepositoryUpstreams) ServedAtRepo() bool {
 	return slices.ContainsFunc(RepositoryEcosystems, func(eco RepositoryEcosystem) bool { return r.Has(eco.Key) })
 }
 
+// repositoryKeyType returns the type an entry's key is read into, for
+// LoadStrict. validateRepositories rejects unknown keys.
+func repositoryKeyType(key string) reflect.Type {
+	if _, ok := findRepositoryList(key); ok {
+		return reflect.TypeFor[[]string]()
+	}
+	if key == repositoryGitKey {
+		return reflect.TypeFor[GitUpstream]()
+	}
+	return reflect.TypeFor[string]()
+}
+
 // Has reports whether the entry sets key.
 func (r RepositoryUpstreams) Has(key string) bool {
 	if _, ok := r.URLs[key]; ok {

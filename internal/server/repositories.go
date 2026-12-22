@@ -13,9 +13,9 @@ import (
 )
 
 // mountRepositories mounts each named repository of upstream.repositories
-// that serves an ecosystem there at /repo/{name}/ on r, which is served at baseURL: the server's root, or a
-// cooldown profile's /cooldown/{profile}/, so a profile's policy applies to
-// its repositories too.
+// that serves an ecosystem there at /repo/{name}/ on r, which is served at
+// baseURL: the server's root, or a cooldown profile's /cooldown/{profile}/,
+// so a profile's policy applies to its repositories too.
 func (s *Server) mountRepositories(r chi.Router, proxy *handler.Proxy, baseURL string) {
 	for _, name := range slices.Sorted(maps.Keys(s.cfg.Upstream.Repositories)) {
 		if !s.cfg.Upstream.Repositories[name].ServedAtRepo() {
