@@ -366,6 +366,12 @@ func rewriteWithETag(in []byte, rewrite func([]byte) ([]byte, error)) (rewritten
 func gzipIfSmaller(body []byte) []byte {
 	buf := getGzipBuffer()
 	defer putGzipBuffer(buf)
+	return gzipInto(buf, body)
+}
+
+// gzipInto is gzipIfSmaller compressing into buf, which the result doesn't
+// share.
+func gzipInto(buf *bytes.Buffer, body []byte) []byte {
 	zw := getGzipWriter(buf)
 	defer putGzipWriter(zw)
 	if _, err := zw.Write(body); err != nil {
