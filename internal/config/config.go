@@ -2177,7 +2177,6 @@ func (c *Config) validateComponents() error {
 	if err := c.Git.Validate(); err != nil {
 		return err
 	}
-	c.applyGitOffline()
 
 	if err := c.Hex.Signing.Validate(); err != nil {
 		return err

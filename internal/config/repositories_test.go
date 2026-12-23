@@ -200,16 +200,39 @@ func TestRepositoriesConflictWithNamedMaps(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "upstream.git.github and upstream.repositories.github.git are both set") {
 		t.Fatalf("Validate error = %v, want both set for a different offline", err)
 	}
-	// An empty list and an unset one are the same entry.
-	if _, err := loadRepositoriesConfig(t, "config.yaml", `upstream:
+	// Lists are compared by content: different ones conflict, and an empty
+	// list and an unset one are the same entry.
+	for _, tc := range []struct{ name, data, want string }{
+		{"different git repos", `upstream:
+  git: {github: {url: https://github.com, repos: [mediawiki/*]}}
+  repositories:
+    github: {git: {url: https://github.com, repos: [git-pkgs/*]}}
+`, "upstream.git.github and upstream.repositories.github.git are both set"},
+		{"different oci_mirrors", `upstream:
+  oci: {ghcr: https://ghcr.io}
+  oci_mirrors: {ghcr: [ghcr.io]}
+  repositories:
+    ghcr: {oci: https://ghcr.io, oci_mirrors: [mirror.example.com]}
+`, "upstream.oci_mirrors.ghcr and upstream.repositories.ghcr.oci_mirrors are both set"},
+		{"empty and unset git repos", `upstream:
   git: {github: {url: https://github.com}}
+  repositories:
+    github: {git: {url: https://github.com, repos: []}}
+`, ""},
+		{"empty and unset oci_mirrors", `upstream:
   oci: {ghcr: https://ghcr.io}
   oci_mirrors: {ghcr: null}
   repositories:
-    github: {git: {url: https://github.com, repos: []}}
     ghcr: {oci: https://ghcr.io, oci_mirrors: []}
-`); err != nil {
-		t.Fatalf("empty and unset lists: %v", err)
+`, ""},
+	} {
+		_, err := loadRepositoriesConfig(t, "config.yaml", tc.data)
+		if tc.want == "" && err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+		if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s: Validate error = %v, want %q", tc.name, err, tc.want)
+		}
 	}
 	// git.offline sets both, so they no longer differ.
 	if _, err := loadRepositoriesConfig(t, "config.yaml", `git: {offline: true}
