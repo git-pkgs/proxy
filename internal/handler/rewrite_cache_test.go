@@ -348,17 +348,37 @@ func TestGzipCopiesHoldNoSpareCapacity(t *testing.T) {
 	if got, err := io.ReadAll(zr); err != nil || !bytes.Equal(got, body) {
 		t.Fatalf("round trip: %v, %d bytes", err, len(got))
 	}
-	// The copy kept must not share the pooled buffer the next call
-	// compresses into.
-	other := bytes.Repeat([]byte(`{"name":"other"},`), 20000)
-	if gzipIfSmaller(other) == nil {
-		t.Fatal("second document not compressed")
+	// The copy kept must not share the buffer it was compressed into,
+	// which goes back to the pool for the next call.
+	buf := new(bytes.Buffer)
+	kept := gzipInto(buf, body)
+	if kept == nil {
+		t.Fatal("gzipInto: no output")
 	}
-	zr, err = gzip.NewReader(bytes.NewReader(again))
+	buf.Reset()
+	buf.Write(bytes.Repeat([]byte{0xff}, buf.Cap()))
+	zr, err = gzip.NewReader(bytes.NewReader(kept))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got, err := io.ReadAll(zr); err != nil || !bytes.Equal(got, body) {
-		t.Fatalf("first copy after a second compression: %v, %d bytes", err, len(got))
+		t.Fatalf("copy after its buffer was overwritten: %v, %d bytes", err, len(got))
+	}
+}
+
+// TestGzipCopiesUseFastestLevel checks the level through the gzip header,
+// whose XFL byte is 4 for the fastest compression.
+func TestGzipCopiesUseFastestLevel(t *testing.T) {
+	body := bytes.Repeat([]byte(`{"name":"pkg","versions":{"1.0.0":{}}},`), 2000)
+	// Empty the pool, so the first call makes its writer. The second one
+	// reuses it unless the pool drops it, which it may, above all under
+	// -race; either way it checks the writer it gets.
+	for gzipWriters.Get() != nil {
+	}
+	for range 2 {
+		z := gzipIfSmaller(body)
+		if len(z) < 10 || z[8] != 4 {
+			t.Fatalf("gzip header %x, want XFL 4", z[:min(len(z), 10)])
+		}
 	}
 }
