@@ -245,7 +245,7 @@ func TestCommandSourcesFollowTheMirror(t *testing.T) {
 func TestCommandSourcesListFromTheRepository(t *testing.T) {
 	cfg := config.Default()
 	cfg.Upstream.Repositories = map[string]config.RepositoryUpstreams{
-		"corp": {"pypi": "https://pypi.corp.example", "pypi_download": "https://files.corp.example"},
+		"corp": {URLs: map[string]string{"pypi": "https://pypi.corp.example", "pypi_download": "https://files.corp.example"}},
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	proxy, images := server.NewMirrorProxy(cfg, nil, nil, logger)

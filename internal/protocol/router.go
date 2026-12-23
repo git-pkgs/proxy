@@ -178,11 +178,11 @@ func MountOSV(r chi.Router, osv *handler.OSVHandler) {
 // config.RepositoryEcosystems.
 var repositoryRegistries = map[string]func(proxy *handler.Proxy, baseURL, name string, repo config.RepositoryUpstreams) http.Handler{
 	"cargo": func(proxy *handler.Proxy, baseURL, name string, repo config.RepositoryUpstreams) http.Handler {
-		return handler.NewCargoHandler(proxy, baseURL, repo["cargo"], repo["cargo_download"]).
+		return handler.NewCargoHandler(proxy, baseURL, repo.URLs["cargo"], repo.URLs["cargo_download"]).
 			ForRepository(name).Routes()
 	},
 	"pypi": func(proxy *handler.Proxy, baseURL, name string, repo config.RepositoryUpstreams) http.Handler {
-		return handler.NewPyPIHandlerWithUpstreams(proxy, baseURL, repo["pypi"], repo["pypi_download"]).
+		return handler.NewPyPIHandlerWithUpstreams(proxy, baseURL, repo.URLs["pypi"], repo.URLs["pypi_download"]).
 			ForRepository(name).Routes()
 	},
 }
@@ -194,7 +194,7 @@ func MountRepository(r chi.Router, proxy *handler.Proxy, cfg *config.Config, nam
 	r = r.With(sandboxUpstreamContent, rejectQueryInPath, rejectDoubleEscapedPath, rejectDotSegments)
 	for _, reg := range registries {
 		build, ok := repositoryRegistries[reg.key]
-		if _, named := repo[reg.key]; !ok || !named {
+		if _, named := repo.URLs[reg.key]; !ok || !named {
 			continue
 		}
 		if cfg.EcosystemDisabled(reg.key) {

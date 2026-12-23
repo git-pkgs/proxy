@@ -90,6 +90,9 @@ func (c *keyChecker) fieldType(typ reflect.Type, key, prefix string) (reflect.Ty
 	if typ.Kind() == reflect.Map {
 		return typ.Elem(), nil
 	}
+	if typ == reflect.TypeFor[RepositoryUpstreams]() {
+		return repositoryKeyType(key), nil
+	}
 	if typ.Kind() != reflect.Struct {
 		return nil, fmt.Errorf("unexpected object at %s", prefix)
 	}

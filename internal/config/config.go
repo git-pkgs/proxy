@@ -952,9 +952,10 @@ type UpstreamConfig struct {
 	// Example: {"security": "https://security.debian.org/debian-security"}.
 	DebianRepositories map[string]string `json:"debian_repositories" yaml:"debian_repositories"`
 
-	// Repositories are named repositories, each served at /repo/{name}/ next
-	// to the default upstreams. An entry takes the keys of upstream itself
-	// for the ecosystems it serves; see RepositoryUpstreams.
+	// Repositories are named repositories. An entry takes the keys of
+	// upstream itself for the ecosystems served at /repo/{name}/, and stands
+	// in for its entries in the named maps of the others; see
+	// RepositoryUpstreams.
 	Repositories map[string]RepositoryUpstreams `json:"repositories" yaml:"repositories"`
 
 	// RPM is the upstream RPM repository base URL.
@@ -1094,6 +1095,12 @@ func (u *UpstreamConfig) AuthForURL(url string) *AuthConfig {
 
 // Validate checks upstream authentication URL scopes.
 func (u *UpstreamConfig) Validate() error {
+	if err := u.validateRepositories(); err != nil {
+		return err
+	}
+	if err := u.applyRepositories(); err != nil {
+		return err
+	}
 	u.addGenericDefaults()
 	if err := u.validateAuth(); err != nil {
 		return err
@@ -1169,9 +1176,6 @@ func (u *UpstreamConfig) Validate() error {
 				name,
 			)
 		}
-	}
-	if err := u.validateRepositories(); err != nil {
-		return err
 	}
 	return validateRPMRepositoryPaths(u.RPMRepositoryPaths)
 }
@@ -1296,9 +1300,29 @@ func GenericPathAllowed(patterns []string, p string) bool {
 	return false
 }
 
+// applyGitOffline sets Offline on every git upstream when git.offline is
+// set, in upstream.git and in upstream.repositories.
+func (c *Config) applyGitOffline() {
+	if !c.Git.Offline {
+		return
+	}
+	for name, git := range c.Upstream.Git {
+		git.Offline = true
+		c.Upstream.Git[name] = git
+	}
+	for _, repo := range c.Upstream.Repositories {
+		if repo.Git != nil {
+			repo.Git.Offline = true
+		}
+	}
+}
+
 // validateUpstream checks the upstream block, including the one setting in
 // it that depends on a top-level option.
 func (c *Config) validateUpstream() error {
+	// Before the git entries of upstream.repositories are compared with
+	// upstream.git, so both sides carry git.offline.
+	c.applyGitOffline()
 	if err := c.Upstream.Validate(); err != nil {
 		return err
 	}
@@ -2152,12 +2176,6 @@ func (c *Config) validateComponents() error {
 
 	if err := c.Git.Validate(); err != nil {
 		return err
-	}
-	if c.Git.Offline {
-		for name, git := range c.Upstream.Git {
-			git.Offline = true
-			c.Upstream.Git[name] = git
-		}
 	}
 
 	if err := c.Hex.Signing.Validate(); err != nil {
