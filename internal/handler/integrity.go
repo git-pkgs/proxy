@@ -3,6 +3,7 @@ package handler
 import (
 	"fmt"
 	"io"
+	"sync"
 
 	"github.com/git-pkgs/integrity"
 )
@@ -150,6 +151,8 @@ type verifyingReader struct {
 	held       []byte
 	releasable int
 	eof        bool
+	// pooled is buf's pool entry, when it came from holdBufferPool.
+	pooled *[]byte
 }
 
 // seekableVerifyingReader verifies ordinary reads until a successful seek,
@@ -202,9 +205,13 @@ func (r *verifyingReader) readHoldingBack(p []byte) (int, error) {
 		// chunk after it; once that arrives, the held chunk is not the last.
 		var pending int
 		if cap(r.buf) < len(r.held)+len(p) {
-			buf := make([]byte, len(r.held)+len(p))
+			old := r.pooled
+			buf := r.takeHoldBuffer(len(r.held) + len(p))
 			pending = copy(buf, r.held)
 			r.buf = buf
+			if old != nil {
+				holdBufferPool.Put(old)
+			}
 		} else {
 			pending = copy(r.buf[:cap(r.buf)], r.held)
 		}
@@ -226,11 +233,13 @@ func (r *verifyingReader) readHoldingBack(p []byte) (int, error) {
 	}
 	if r.eof {
 		if r.mismatched {
-			r.held, r.releasable = nil, 0
+			r.releasable = 0
+			r.releaseHoldBuffer()
 			return 0, ErrArtifactDigestMismatch
 		}
 		r.releasable = len(r.held)
 		if r.releasable == 0 {
+			r.releaseHoldBuffer()
 			return 0, io.EOF
 		}
 	}
@@ -238,6 +247,39 @@ func (r *verifyingReader) readHoldingBack(p []byte) (int, error) {
 	r.held = r.held[n:]
 	r.releasable -= n
 	return n, nil
+}
+
+// holdBufferSize fits a held chunk and the next read of an artifact copy
+// buffer, which is what serving an artifact reads with.
+const holdBufferSize = 2 * artifactCopyBufferSize
+
+var holdBufferPool = sync.Pool{ //nolint:gochecknoglobals // shared across artifact responses
+	New: func() any {
+		buffer := make([]byte, holdBufferSize)
+		return &buffer
+	},
+}
+
+// takeHoldBuffer returns room for n bytes, from the pool when it fits there.
+// The caller returns a pooled buffer it replaces once it has copied out of it.
+func (r *verifyingReader) takeHoldBuffer(n int) []byte {
+	if n > holdBufferSize {
+		r.pooled = nil
+		return make([]byte, n)
+	}
+	r.pooled = holdBufferPool.Get().(*[]byte)
+	return (*r.pooled)[:n]
+}
+
+// releaseHoldBuffer drops the buffer, returning it to the pool when it came
+// from there. It runs once nothing held refers to it: at the end of the body,
+// in the goroutine reading it. A reader abandoned before then leaves its
+// buffer to the garbage collector.
+func (r *verifyingReader) releaseHoldBuffer() {
+	if r.pooled != nil {
+		holdBufferPool.Put(r.pooled)
+	}
+	r.pooled, r.buf, r.held = nil, nil, nil
 }
 
 func (r *verifyingReader) Close() error {
