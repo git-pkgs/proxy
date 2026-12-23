@@ -1,6 +1,10 @@
 version: 2
 updates:
   - package-ecosystem: gomod
+    groups:
+      git-pkgs:
+        patterns:
+          - "github.com/git-pkgs/*"
     directory: /
     schedule:
       interval: weekly
