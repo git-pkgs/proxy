@@ -20,7 +20,7 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build \
     -ldflags="-s -w -X main.Version=${VERSION} -X main.Commit=${COMMIT}" \
     -o /proxy ./cmd/proxy
 
-FROM alpine:3.25.0
+FROM alpine:3.25.1
 
 # The base image's packages lag Alpine's security fixes until its next tag.
 RUN apk upgrade --no-cache && apk add --no-cache ca-certificates git
