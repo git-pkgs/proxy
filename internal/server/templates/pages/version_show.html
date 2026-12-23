@@ -36,7 +36,10 @@
     {{end}}
 </div>
 
+{{$info := or .Version.License.Valid .Version.PublishedAt.Valid .ImageTags .Version.Integrity.Valid}}
+{{if or $info .Vulnerabilities}}
 <div class="grid md:grid-cols-2 gap-6 mb-8">
+    {{if $info}}
     <div class="bg-white dark:bg-gray-900 rounded-xl p-6 shadow-sm border border-gray-200 dark:border-gray-800">
         <h2 class="text-lg font-semibold mb-4">Version Info</h2>
         <dl class="space-y-2">
@@ -54,6 +57,7 @@
             {{end}}
         </dl>
     </div>
+    {{end}}
 
     {{if .Vulnerabilities}}
     <div class="bg-white dark:bg-gray-900 rounded-xl p-6 shadow-sm border border-red-200 dark:border-red-900">
@@ -73,6 +77,7 @@
     </div>
     {{end}}
 </div>
+{{end}}
 
 {{range .Artifacts}}
 <div class="mb-6 bg-white dark:bg-gray-900 rounded-xl shadow-sm border border-gray-200 dark:border-gray-800"{{if $.CacheDelete}} data-cache-url="/ui/api/cache/{{$.Package.Ecosystem}}/{{$.Package.Name}}/{{$.Version.EscapedVersion}}"{{if .Repository}} data-repository="{{.Repository}}"{{end}}{{end}}>
