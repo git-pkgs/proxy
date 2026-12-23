@@ -44,6 +44,7 @@ func (f *gatedFetcher) FetchWithHeaders(ctx context.Context, _ string, _ http.He
 	return &fetch.Artifact{
 		Body:        io.NopCloser(strings.NewReader(f.content)),
 		ContentType: "application/octet-stream",
+		Size:        -1, // as the fetcher reports a body of unknown length
 	}, nil
 }
 
