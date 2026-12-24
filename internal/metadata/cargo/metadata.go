@@ -4,6 +4,8 @@ package cargo
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -147,6 +149,27 @@ func PublishTime(body []byte, version string) (published time.Time, ok, listed b
 		return published, err == nil, true, nil
 	}
 	return time.Time{}, false, false, nil
+}
+
+// SHA256 returns the hex SHA-256 a sparse index lists for a version's crate
+// file, its cksum, or "" without a well-formed one.
+func SHA256(body []byte, version string) string {
+	for line := range bytes.Lines(body) {
+		// Entry leaves cksum out, so that a malformed one doesn't make
+		// Filter drop the line.
+		var entry struct {
+			Version string `json:"vers"`
+			Cksum   string `json:"cksum"`
+		}
+		if json.Unmarshal(line, &entry) != nil || entry.Version != version {
+			continue
+		}
+		if sum, err := hex.DecodeString(entry.Cksum); err != nil || len(sum) != sha256.Size {
+			return ""
+		}
+		return strings.ToLower(entry.Cksum)
+	}
+	return ""
 }
 
 // IndexPath is a crate's path in the sparse index, by the length of its
