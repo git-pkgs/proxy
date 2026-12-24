@@ -91,7 +91,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(proxy_ecosystem_downloaded_bytes{job=~\"$job\", ecosystem=~\"$ecosystem\"})",
+          "expr": "sum(max by (job, ecosystem) (proxy_ecosystem_downloaded_bytes{job=~\"$job\", ecosystem=~\"$ecosystem\"}))",
           "range": true,
           "instant": false,
           "refId": "A"
@@ -157,7 +157,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(proxy_cache_size_bytes{job=~\"$job\"})",
+          "expr": "sum(max by (job) (proxy_cache_size_bytes{job=~\"$job\"}))",
           "range": true,
           "instant": false,
           "refId": "A"
@@ -290,7 +290,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(proxy_ecosystem_downloaded_bytes{job=~\"$job\", ecosystem=~\"$ecosystem\"}) / sum(proxy_ecosystem_cache_size_bytes{job=~\"$job\", ecosystem=~\"$ecosystem\"})",
+          "expr": "sum(max by (job, ecosystem) (proxy_ecosystem_downloaded_bytes{job=~\"$job\", ecosystem=~\"$ecosystem\"})) / sum(max by (job, ecosystem) (proxy_ecosystem_cache_size_bytes{job=~\"$job\", ecosystem=~\"$ecosystem\"}))",
           "range": true,
           "instant": false,
           "refId": "A"
@@ -356,7 +356,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(proxy_cached_artifacts_total{job=~\"$job\"})",
+          "expr": "sum(max by (job) (proxy_cached_artifacts_total{job=~\"$job\"}))",
           "range": true,
           "instant": false,
           "refId": "A"
@@ -513,7 +513,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (ecosystem) (proxy_ecosystem_downloaded_bytes{job=~\"$job\", ecosystem=~\"$ecosystem\"})",
+          "expr": "sum by (ecosystem) (max by (job, ecosystem) (proxy_ecosystem_downloaded_bytes{job=~\"$job\", ecosystem=~\"$ecosystem\"}))",
           "range": false,
           "instant": true,
           "refId": "A",
@@ -636,7 +636,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (ecosystem) (proxy_ecosystem_downloaded_bytes{job=~\"$job\", ecosystem=~\"$ecosystem\"})",
+          "expr": "sum by (ecosystem) (max by (job, ecosystem) (proxy_ecosystem_downloaded_bytes{job=~\"$job\", ecosystem=~\"$ecosystem\"}))",
           "range": true,
           "instant": false,
           "refId": "A",
@@ -745,7 +745,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (ecosystem) (proxy_ecosystem_downloaded_bytes{job=~\"$job\", ecosystem=~\"$ecosystem\"})",
+          "expr": "sum by (ecosystem) (max by (job, ecosystem) (proxy_ecosystem_downloaded_bytes{job=~\"$job\", ecosystem=~\"$ecosystem\"}))",
           "range": false,
           "instant": true,
           "refId": "A",
@@ -757,7 +757,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (ecosystem) (proxy_ecosystem_artifact_downloads{job=~\"$job\", ecosystem=~\"$ecosystem\"})",
+          "expr": "sum by (ecosystem) (max by (job, ecosystem) (proxy_ecosystem_artifact_downloads{job=~\"$job\", ecosystem=~\"$ecosystem\"}))",
           "range": false,
           "instant": true,
           "refId": "B",
@@ -769,7 +769,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (ecosystem) (proxy_ecosystem_cache_size_bytes{job=~\"$job\", ecosystem=~\"$ecosystem\"})",
+          "expr": "sum by (ecosystem) (max by (job, ecosystem) (proxy_ecosystem_cache_size_bytes{job=~\"$job\", ecosystem=~\"$ecosystem\"}))",
           "range": false,
           "instant": true,
           "refId": "C",
@@ -781,7 +781,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (ecosystem) (proxy_ecosystem_cached_artifacts{job=~\"$job\", ecosystem=~\"$ecosystem\"})",
+          "expr": "sum by (ecosystem) (max by (job, ecosystem) (proxy_ecosystem_cached_artifacts{job=~\"$job\", ecosystem=~\"$ecosystem\"}))",
           "range": false,
           "instant": true,
           "refId": "D",
@@ -793,7 +793,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (ecosystem) (proxy_ecosystem_packages{job=~\"$job\", ecosystem=~\"$ecosystem\"})",
+          "expr": "sum by (ecosystem) (max by (job, ecosystem) (proxy_ecosystem_packages{job=~\"$job\", ecosystem=~\"$ecosystem\"}))",
           "range": false,
           "instant": true,
           "refId": "E",
@@ -805,7 +805,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (ecosystem) (proxy_ecosystem_versions{job=~\"$job\", ecosystem=~\"$ecosystem\"})",
+          "expr": "sum by (ecosystem) (max by (job, ecosystem) (proxy_ecosystem_versions{job=~\"$job\", ecosystem=~\"$ecosystem\"}))",
           "range": false,
           "instant": true,
           "refId": "F",
@@ -2335,7 +2335,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (ecosystem) (proxy_ecosystem_cache_size_bytes{job=~\"$job\", ecosystem=~\"$ecosystem\"})",
+          "expr": "sum by (ecosystem) (max by (job, ecosystem) (proxy_ecosystem_cache_size_bytes{job=~\"$job\", ecosystem=~\"$ecosystem\"}))",
           "range": true,
           "instant": false,
           "refId": "A",
@@ -2433,7 +2433,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (ecosystem) (proxy_ecosystem_cached_artifacts{job=~\"$job\", ecosystem=~\"$ecosystem\"})",
+          "expr": "sum by (ecosystem) (max by (job, ecosystem) (proxy_ecosystem_cached_artifacts{job=~\"$job\", ecosystem=~\"$ecosystem\"}))",
           "range": true,
           "instant": false,
           "refId": "A",
@@ -2530,7 +2530,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (ecosystem) (proxy_ecosystem_packages{job=~\"$job\", ecosystem=~\"$ecosystem\"})",
+          "expr": "sum by (ecosystem) (max by (job, ecosystem) (proxy_ecosystem_packages{job=~\"$job\", ecosystem=~\"$ecosystem\"}))",
           "range": true,
           "instant": false,
           "refId": "A",
@@ -2542,7 +2542,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (ecosystem) (proxy_ecosystem_versions{job=~\"$job\", ecosystem=~\"$ecosystem\"})",
+          "expr": "sum by (ecosystem) (max by (job, ecosystem) (proxy_ecosystem_versions{job=~\"$job\", ecosystem=~\"$ecosystem\"}))",
           "range": true,
           "instant": false,
           "refId": "B",

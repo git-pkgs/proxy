@@ -1848,6 +1848,8 @@ A ready-made dashboard lives at [`deploy/grafana/git-pkgs-proxy.json`](deploy/gr
 
 It carries three ecosystem filters rather than one, because `ecosystem` means three different things across `/metrics` -- see the label sets above. **Ecosystem** filters the database-derived gauges, **Route** the request-path counters, and **Upstream** the two upstream fetch metrics. All three are query variables, so they populate from whatever labels your proxy is actually reporting; a panel is on the one its metric belongs to, and the panel descriptions say which.
 
+When [several instances](docs/configuration.md#several-instances) use one database, each exports the same database-derived gauges. The panels for those gauges use the maximum within each `job` and sum across jobs, so a shared database is counted once. Give proxies with separate databases different `job` labels in your Prometheus scrape configuration.
+
 ### Health Check
 
 `/health` returns a structured JSON report of subsystem health. HTTP 200 if all checks pass; 503 if any fail.
