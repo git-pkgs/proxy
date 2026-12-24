@@ -1519,7 +1519,8 @@ upstream:
   trailing dot on the host don't hide it; an empty `upstream.maven` or
   `upstream.gradle_plugin_portal` counts as its default, and one that isn't an
   absolute URL is refused. The same URL twice is allowed.
-- Package enrichment in the API still looks names up on public registries.
+- Package enrichment, in the API and behind the web UI's package pages, still
+  looks names up on public registries.
 - The proxy has no authentication of its own, so every client that can reach it
   can download routed artifacts. Use `upstream.auth` for the repository's
   credentials.

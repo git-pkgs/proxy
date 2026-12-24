@@ -60,10 +60,6 @@ type execer interface {
 	Get(dest any, query string, args ...any) error
 }
 
-func (db *DB) UpsertPackage(pkg *Package) error {
-	return db.upsertPackage(db, pkg, nil)
-}
-
 // writeGuard is a condition, with its arguments, that every write of a
 // transaction carries, so a write the condition refuses changes nothing.
 type writeGuard struct {
@@ -82,18 +78,13 @@ func (g *writeGuard) rows(args []any) (string, []any) {
 	return "SELECT " + marks + " WHERE " + g.cond, append(args, g.args...)
 }
 
-func (db *DB) upsertPackage(exec execer, pkg *Package, guard *writeGuard) error {
+func (db *DB) UpsertPackage(pkg *Package) error {
 	now := time.Now()
-	rows, args := guard.rows([]any{
-		pkg.PURL, pkg.Ecosystem, pkg.Name, pkg.LatestVersion,
-		pkg.License, pkg.Description, pkg.Homepage, pkg.RepositoryURL,
-		pkg.RegistryURL, pkg.EnrichedAt, now, now,
-	})
-	_, err := exec.Exec(db.Rebind(`
+	_, err := db.Exec(db.Rebind(`
 		INSERT INTO packages (purl, ecosystem, name, latest_version, license,
 		                      description, homepage, repository_url, registry_url,
 		                      enriched_at, created_at, updated_at)
-		`+rows+`
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(purl) DO UPDATE SET
 			latest_version = excluded.latest_version,
 			license = excluded.license,
@@ -103,9 +94,68 @@ func (db *DB) upsertPackage(exec execer, pkg *Package, guard *writeGuard) error 
 			registry_url = excluded.registry_url,
 			enriched_at = excluded.enriched_at,
 			updated_at = excluded.updated_at
-	`), args...)
+	`), pkg.PURL, pkg.Ecosystem, pkg.Name, pkg.LatestVersion,
+		pkg.License, pkg.Description, pkg.Homepage, pkg.RepositoryURL,
+		pkg.RegistryURL, pkg.EnrichedAt, now, now)
 	if err != nil {
 		return fmt.Errorf("upserting package: %w", err)
+	}
+	return nil
+}
+
+// PackageMetadata is what a registry lookup returned for a package.
+type PackageMetadata struct {
+	LatestVersion string
+	License       string
+	Description   string
+	Homepage      string
+	RepositoryURL string
+}
+
+// StorePackageLookup records a registry lookup of a package made at the time
+// at: the metadata it returned, or with a nil m only that it was made, for a
+// package the registry doesn't have.
+func (db *DB) StorePackageLookup(purl string, m *PackageMetadata, at time.Time) error {
+	var err error
+	if m == nil {
+		_, err = db.Exec(db.Rebind(`UPDATE packages SET enriched_at = ?, updated_at = ? WHERE purl = ?`), at.UTC(), at.UTC(), purl)
+	} else {
+		_, err = db.Exec(db.Rebind(`
+			UPDATE packages SET latest_version = ?, license = ?, description = ?, homepage = ?,
+			                    repository_url = ?, enriched_at = ?, updated_at = ?
+			WHERE purl = ?
+		`), nullString(m.LatestVersion), nullString(m.License), nullString(m.Description), nullString(m.Homepage),
+			nullString(m.RepositoryURL), at.UTC(), at.UTC(), purl)
+	}
+	if err != nil {
+		return fmt.Errorf("storing package lookup: %w", err)
+	}
+	return nil
+}
+
+// VersionMetadata is what a registry lookup returned for a version.
+type VersionMetadata struct {
+	License     string
+	Yanked      bool
+	PublishedAt time.Time
+}
+
+// StoreVersionLookup is StorePackageLookup for a version. A publish time
+// already stored is kept.
+func (db *DB) StoreVersionLookup(purl string, m *VersionMetadata, at time.Time) error {
+	var err error
+	if m == nil {
+		_, err = db.Exec(db.Rebind(`UPDATE versions SET enriched_at = ?, updated_at = ? WHERE purl = ?`), at.UTC(), at.UTC(), purl)
+	} else {
+		published := sql.NullTime{Time: m.PublishedAt.UTC(), Valid: !m.PublishedAt.IsZero()}
+		_, err = db.Exec(db.Rebind(`
+			UPDATE versions SET license = ?, yanked = ?, published_at = COALESCE(published_at, ?),
+			                    enriched_at = ?, updated_at = ?
+			WHERE purl = ?
+		`), nullString(m.License), m.Yanked, published, at.UTC(), at.UTC(), purl)
+	}
+	if err != nil {
+		return fmt.Errorf("storing version lookup: %w", err)
 	}
 	return nil
 }
@@ -145,19 +195,11 @@ func (db *DB) GetVersionsByPackagePURL(packagePURL string) ([]Version, error) {
 }
 
 func (db *DB) UpsertVersion(v *Version) error {
-	return db.upsertVersion(db, v, nil)
-}
-
-func (db *DB) upsertVersion(exec execer, v *Version, guard *writeGuard) error {
 	now := time.Now()
-	rows, args := guard.rows([]any{
-		v.PURL, v.PackagePURL, v.License, v.Integrity,
-		inUTC(v.PublishedAt), v.Yanked, v.EnrichedAt, now, now,
-	})
-	_, err := exec.Exec(db.Rebind(`
+	_, err := db.Exec(db.Rebind(`
 		INSERT INTO versions (purl, package_purl, license, integrity, published_at,
 		                      yanked, enriched_at, created_at, updated_at)
-		`+rows+`
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(purl) DO UPDATE SET
 			license = excluded.license,
 			integrity = excluded.integrity,
@@ -165,7 +207,8 @@ func (db *DB) upsertVersion(exec execer, v *Version, guard *writeGuard) error {
 			yanked = excluded.yanked,
 			enriched_at = excluded.enriched_at,
 			updated_at = excluded.updated_at
-	`), args...)
+	`), v.PURL, v.PackagePURL, v.License, v.Integrity,
+		inUTC(v.PublishedAt), v.Yanked, v.EnrichedAt, now, now)
 	if err != nil {
 		return fmt.Errorf("upserting version: %w", err)
 	}
@@ -441,11 +484,45 @@ var ErrLocalArtifactExists = records.ErrLocalArtifactExists
 // returned, so the push's version integrity is kept as well.
 func (db *DB) RecordCachedArtifact(pkg *Package, v *Version, a *Artifact) error {
 	return db.recordArtifact(a, notPushed(a), func(tx execer, guard *writeGuard) error {
-		if err := db.upsertPackage(tx, pkg, guard); err != nil {
+		if err := db.recordCachedPackage(tx, pkg, guard); err != nil {
 			return err
 		}
-		return db.upsertVersion(tx, v, guard)
+		return db.recordCachedVersion(tx, v, guard)
 	}, ErrLocalArtifactExists)
+}
+
+// recordCachedPackage adds the package of a cached artifact. An existing row
+// keeps the metadata a lookup stored on it.
+func (db *DB) recordCachedPackage(exec execer, pkg *Package, guard *writeGuard) error {
+	now := time.Now()
+	rows, args := guard.rows([]any{pkg.PURL, pkg.Ecosystem, pkg.Name, pkg.RegistryURL, now, now})
+	_, err := exec.Exec(db.Rebind(`
+		INSERT INTO packages (purl, ecosystem, name, registry_url, created_at, updated_at)
+		`+rows+`
+		ON CONFLICT(purl) DO UPDATE SET
+			registry_url = excluded.registry_url,
+			updated_at = excluded.updated_at
+	`), args...)
+	if err != nil {
+		return fmt.Errorf("recording cached package: %w", err)
+	}
+	return nil
+}
+
+func (db *DB) recordCachedVersion(exec execer, v *Version, guard *writeGuard) error {
+	now := time.Now()
+	rows, args := guard.rows([]any{v.PURL, v.PackagePURL, v.Integrity, now, now})
+	_, err := exec.Exec(db.Rebind(`
+		INSERT INTO versions (purl, package_purl, integrity, created_at, updated_at)
+		`+rows+`
+		ON CONFLICT(purl) DO UPDATE SET
+			integrity = excluded.integrity,
+			updated_at = excluded.updated_at
+	`), args...)
+	if err != nil {
+		return fmt.Errorf("recording cached version: %w", err)
+	}
+	return nil
 }
 
 // recordArtifact writes before's records and a in one transaction. Every
