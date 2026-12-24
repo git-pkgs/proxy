@@ -237,6 +237,7 @@ func TestPyPIDownloadIsNotCheckedAgainstAStaleDocument(t *testing.T) {
 				t.Fatal(err)
 			}
 			setJSON("") // the JSON API now answers 404
+			awaitClock()
 
 			wantPyPIFile(t, pypiDigestGet(t, handler.Routes(), fetcher, "new upstream"), "new upstream")
 		})

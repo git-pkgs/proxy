@@ -210,6 +210,15 @@ func setupTestProxy(t testing.TB) (*Proxy, *database.DB, *mockStorage, *mockFetc
 	return proxy, db, store, fetcher
 }
 
+// awaitClock returns once the wall clock has moved, so that an entry fetched
+// before the call is older than a one-nanosecond TTL. A coarse clock, as on
+// Windows, otherwise reads the same instant for the fetch and the next request.
+func awaitClock() {
+	for start := time.Now().Round(0); !time.Now().Round(0).After(start); {
+		time.Sleep(time.Microsecond)
+	}
+}
+
 // localOnlyTransport refuses hosts other than this machine.
 type localOnlyTransport struct{}
 

@@ -213,6 +213,7 @@ func TestNPMStreamedPackumentStale(t *testing.T) {
 	decodeStreamed(t, serve(handler, "/big", nil))
 
 	proxy.MetadataTTL = time.Nanosecond
+	awaitClock()
 	proxy.SetMetadataRewriteCacheSize(64 << 20) // drop the cached rewrite
 	u.fail.Store(true)
 	if doc := decodeStreamed(t, serve(handler, "/big", nil)); len(doc.Versions) != 10 {
@@ -233,6 +234,7 @@ func TestNPMStreamedPackumentStaleOn404(t *testing.T) {
 	decodeStreamed(t, serve(handler, "/big", nil))
 
 	proxy.MetadataTTL = time.Nanosecond
+	awaitClock()
 	u.gone.Store(true)
 	for _, size := range []int64{64 << 20, 0} { // streamed, then in memory
 		proxy.SetMetadataRewriteCacheSize(size)
@@ -265,6 +267,7 @@ func TestNPMStreamedPackumentBlobMissing(t *testing.T) {
 			delete(store.files, path)
 			store.mu.Unlock()
 			proxy.MetadataTTL = tt.ttl
+			awaitClock()
 			proxy.SetMetadataRewriteCacheSize(64 << 20)
 
 			if doc := decodeStreamed(t, serve(handler, "/big", nil)); len(doc.Versions) != 400 {
@@ -349,6 +352,7 @@ func TestNPMStreamedPackumentRevalidates(t *testing.T) {
 	store.mu.Unlock()
 
 	proxy.MetadataTTL = time.Nanosecond
+	awaitClock()
 	second := serve(handler, "/big", nil)
 	decodeStreamed(t, second)
 	if second.Header().Get("ETag") != first.Header().Get("ETag") {
@@ -374,6 +378,7 @@ func TestNPMStreamedPackumentKeepsFullCopy(t *testing.T) {
 	decodeStreamed(t, serve(handler, "/big", nil))
 
 	proxy.MetadataTTL = time.Nanosecond
+	awaitClock()
 	proxy.SetMetadataRewriteCacheSize(64 << 20)
 	u.replace(`{"name":"big","modified":"2026-01-01T00:00:00Z","dist-tags":{"latest":"1.0.0"},"versions":{"1.0.0":{}}}`, `"v2"`)
 	if doc := decodeStreamed(t, serve(handler, "/big", nil)); len(doc.Versions) != 10 {

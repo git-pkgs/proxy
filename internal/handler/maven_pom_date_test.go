@@ -185,7 +185,6 @@ func TestMavenPomTimeHungUpstream(t *testing.T) {
 	t.Cleanup(srv.Close)
 	t.Cleanup(func() { close(release) })
 	defer func(w time.Duration) { pomTimeWait = w }(pomTimeWait)
-	pomTimeWait = 100 * time.Millisecond
 	db, handler := pomHandlers(t, srv)
 	pomRequest(handler(), http.MethodGet)
 	forgetTimes(t, db)
@@ -193,18 +192,17 @@ func TestMavenPomTimeHungUpstream(t *testing.T) {
 
 	for _, method := range []string{http.MethodHead, http.MethodGet} {
 		h := handler()
-		var first time.Duration
-		for i := range 2 {
+		// The second wait is long so that a slow runner can't pass for one.
+		for i, wait := range []time.Duration{100 * time.Millisecond, 5 * time.Second} {
+			pomTimeWait = wait
 			start := time.Now()
 			w := pomRequest(h, method)
 			took := time.Since(start)
-			if i == 0 {
-				first = took
-				if took < pomTimeWait {
-					t.Errorf("%s 1 took %v, want at least %v", method, took, pomTimeWait)
-				}
-			} else if took >= first/2 {
-				t.Errorf("%s 2 took %v, want well under the first's %v", method, took, first)
+			if i == 0 && took < wait {
+				t.Errorf("%s 1 took %v, want at least %v", method, took, wait)
+			}
+			if i == 1 && took >= wait {
+				t.Errorf("%s 2 took %v, want it not to wait %v", method, took, wait)
 			}
 			if w.Code != http.StatusOK || w.Header().Get("Last-Modified") != "" {
 				t.Errorf("%s %d: status %d, Last-Modified %q; want 200 and none", method, i+1, w.Code, w.Header().Get("Last-Modified"))
@@ -344,18 +342,18 @@ func TestMavenPomTimeBreaker(t *testing.T) {
 	hang.Store(true)
 
 	h := handler()
-	var first time.Duration
 	for i, p := range poms {
 		start := time.Now()
 		pomAt(h, http.MethodGet, p)
 		took := time.Since(start)
 		if i == 0 {
-			first = took
 			if took < pomTimeWait {
 				t.Errorf("GET %s took %v, want at least %v", p, took, pomTimeWait)
 			}
-		} else if took >= first/2 {
-			t.Errorf("GET %s took %v, want well under the first's %v", p, took, first)
+			// Long from here on so that a slow runner can't pass for a wait.
+			pomTimeWait = 5 * time.Second
+		} else if took >= pomTimeWait {
+			t.Errorf("GET %s took %v, want it not to wait %v", p, took, pomTimeWait)
 		}
 	}
 	// Let each lookup read the database before it is removed.

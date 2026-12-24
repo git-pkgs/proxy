@@ -159,6 +159,7 @@ func TestHomebrewHandler_HeadUsesMetadataCacheAndSurvivesOutage(t *testing.T) {
 	}
 
 	proxy.MetadataTTL = time.Nanosecond
+	awaitClock()
 	available = false
 	stale := httptest.NewRecorder()
 	h.ServeHTTP(stale, httptest.NewRequest(http.MethodHead, "/formula.jws.json", nil))

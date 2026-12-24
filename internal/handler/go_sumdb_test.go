@@ -217,6 +217,7 @@ func TestGoSumDB_SupportedWithCachedTreeWhileUnreachable(t *testing.T) {
 			if w := serveGoRequest(h, "/sumdb/sum.example/latest"); w.Code != http.StatusOK {
 				t.Fatalf("latest: status = %d, want 200", w.Code)
 			}
+			awaitClock()
 			db.down.Store(true)
 			want := http.StatusNotFound
 			if offline {
@@ -274,6 +275,7 @@ func TestGoSumDB_SupportedWithStaleTreeWhileSilent(t *testing.T) {
 	if w := serveGoRequest(h, "/sumdb/sum.example/latest"); w.Code != http.StatusOK {
 		t.Fatalf("latest: status = %d, want 200", w.Code)
 	}
+	awaitClock()
 	db.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		<-release
 	})
@@ -341,6 +343,7 @@ func TestGoSumDB_StaleFallbackIsNotAnAnswer(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 		inner.ServeHTTP(w, r)
 	})
+	awaitClock()
 	db.down.Store(true)
 
 	if w := serveGoRequest(h, "/sumdb/sum.example/supported"); w.Code != http.StatusOK {
@@ -365,6 +368,7 @@ func TestGoSumDB_AnswerCountsWhenCacheWriteFails(t *testing.T) {
 					t.Fatalf("latest: status = %d, want 200", w.Code)
 				}
 			}
+			awaitClock()
 			h.proxy.Storage.(*mockStorage).storeErr = errors.New("disk full")
 
 			if w := serveGoRequest(h, "/sumdb/sum.example/supported"); w.Code != http.StatusOK {
@@ -394,6 +398,7 @@ func TestGoSumDB_OfflineServesCacheWithoutWaiting(t *testing.T) {
 			t.Fatalf("%s: status = %d, want 200", path, w.Code)
 		}
 	}
+	awaitClock()
 	db.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		<-release
 	})
@@ -428,6 +433,7 @@ func TestGoSumDB_StaleLookupRemembersFailure(t *testing.T) {
 	if h.sumDBProbes.recentlyFailed(testSumDBName) {
 		t.Fatal("an answered lookup was recorded as a failure")
 	}
+	awaitClock()
 	db.down.Store(true)
 	if w := serveGoRequest(h, "/sumdb/sum.example"+lookup); w.Code != http.StatusOK || w.Body.String() != testSumDBRecord {
 		t.Fatalf("outage: status = %d, body = %q, want the cached record", w.Code, w.Body.String())
@@ -447,6 +453,7 @@ func TestGoSumDB_LateStaleLookupKeepsNewerSuccess(t *testing.T) {
 	if w := serveGoRequest(h, "/sumdb/sum.example"+lookup); w.Code != http.StatusOK {
 		t.Fatalf("lookup: status = %d, want 200", w.Code)
 	}
+	awaitClock()
 
 	var sentOnce sync.Once
 	sent := make(chan struct{})
@@ -486,6 +493,7 @@ func TestGoSumDB_ShortcutNeedsOfflineMode(t *testing.T) {
 	if w := serveGoRequest(h, "/sumdb/sum.example"+lookup); w.Code != http.StatusOK {
 		t.Fatalf("lookup: status = %d, want 200", w.Code)
 	}
+	awaitClock()
 
 	h.sumDBProbes.record(testSumDBName, false)
 	if w := serveGoRequest(h, "/sumdb/sum.example"+lookup); w.Code != http.StatusOK {
@@ -578,6 +586,7 @@ func TestGoSumDB_LookupRefusesBlockPage(t *testing.T) {
 			if w := serveGoRequest(h, "/sumdb/sum.example"+lookup); w.Code != http.StatusOK {
 				t.Fatalf("lookup: status = %d, want 200", w.Code)
 			}
+			awaitClock()
 			db.setFile(lookup, page)
 			if w := serveGoRequest(h, "/sumdb/sum.example"+lookup); w.Code != http.StatusOK || w.Body.String() != testSumDBRecord {
 				t.Errorf("behind a block page: status = %d, body = %q, want the cached record", w.Code, w.Body.String())
@@ -652,6 +661,7 @@ func TestGoSumDB_CompleteTilesSkipRevalidation(t *testing.T) {
 	h := newSumDBTestHandler(t, db.server.URL, true, time.Nanosecond)
 
 	for range 2 {
+		awaitClock()
 		for path, want := range files {
 			w := serveGoRequest(h, "/sumdb/sum.example"+path)
 			if w.Code != http.StatusOK || w.Body.String() != want {
@@ -744,6 +754,7 @@ func TestGoSumDB_DamagedCachedTileIsFetchedAgain(t *testing.T) {
 			if w := serveGoRequest(h, "/sumdb/sum.example"+tile); w.Code != http.StatusOK {
 				t.Fatalf("status = %d, want 200", w.Code)
 			}
+			awaitClock()
 
 			store := h.proxy.Storage.(*mockStorage)
 			blob := metadataStoragePath(goEcosystem, goSumDBCacheKey(testSumDBName, db.server.URL, "tile/8/0/000"))
@@ -797,6 +808,7 @@ func TestGoSumDB_OfflineFallback(t *testing.T) {
 		}
 	}
 
+	awaitClock()
 	db.down.Store(true)
 	for path, want := range files {
 		w := serveGoRequest(h, "/sumdb/sum.example"+path)

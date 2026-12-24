@@ -128,6 +128,7 @@ func TestGoVulnDB_RefreshedAfterTTL(t *testing.T) {
 	h := newVulnDBTestHandler(t, db.server.URL, true, time.Nanosecond)
 
 	serveGoRequest(h, "/vulndb/ID/GO-2021-0113.json")
+	awaitClock()
 	updated := `{"id":"GO-2021-0113","modified":"2026-10-27T00:00:00Z"}`
 	db.setFile("/ID/GO-2021-0113.json", updated)
 	if w := serveGoRequest(h, "/vulndb/ID/GO-2021-0113.json"); w.Body.String() != updated {
@@ -146,6 +147,7 @@ func TestGoVulnDB_StaleFallbackWhenUnreachable(t *testing.T) {
 		}
 	}
 
+	awaitClock()
 	db.down.Store(true)
 	for path, want := range files {
 		w := serveGoRequest(h, "/vulndb"+path)

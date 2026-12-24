@@ -66,6 +66,7 @@ func TestNPMStreamedPackumentTruncated(t *testing.T) {
 			u.replace(bigPackument(401), `"v2"`)
 			u.truncate.Store(true)
 			proxy.MetadataTTL = time.Nanosecond
+			awaitClock()
 			proxy.SetMetadataRewriteCacheSize(64 << 20)
 
 			if doc := decodeStreamed(t, serve(handler, "/big", nil)); len(doc.Versions) != want {
@@ -173,6 +174,7 @@ func TestNPMStreamedPackumentClientRevalidates(t *testing.T) {
 
 	u.replace(bigPackument(401), `"v2"`)
 	proxy.MetadataTTL = time.Nanosecond
+	awaitClock()
 	rec := serve(handler, "/big", http.Header{"If-None-Match": {etag}})
 	if rec.Code != http.StatusOK || rec.Header().Get("ETag") == etag {
 		t.Errorf("changed document: status %d, ETag %q (was %q)", rec.Code, rec.Header().Get("ETag"), etag)
@@ -202,6 +204,7 @@ func TestNPMStreamedPackumentOverStreamLimit(t *testing.T) {
 
 			u.replace(bigPackument(500), `"v2"`)
 			proxy.MetadataTTL = time.Nanosecond
+			awaitClock()
 			proxy.SetMetadataRewriteCacheSize(64 << 20)
 
 			if doc := decodeStreamed(t, serve(handler, "/big", nil)); len(doc.Versions) != want {
