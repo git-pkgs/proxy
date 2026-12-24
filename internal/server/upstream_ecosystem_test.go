@@ -43,7 +43,7 @@ func TestEcosystemCaches(t *testing.T) {
 	ecosystemCaches(ecosystems, stats, snap)
 
 	npm := ecosystems[0].Cache
-	if npm == nil || npm.Packages != "1,200" || npm.Artifacts != "3,400" || npm.Size != "5.0 GB" || npm.Downloads != "9,000" {
+	if npm == nil || npm.Packages != "1,200" || npm.Artifacts != "3,400" || npm.Size != "5.0 GiB" || npm.Downloads != "9,000" {
 		t.Fatalf("npm cache = %+v", npm)
 	}
 	// Artifact hits only: a metadata hit costs and saves something else.

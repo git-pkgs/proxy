@@ -37,7 +37,7 @@ func TestCacheLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.MaxSize != "10.0 GB" || got.Size != "1.0 GB" || got.Used != "10.0%" {
+	if got.MaxSize != "10.0 GiB" || got.Size != "1.0 GiB" || got.Used != "10.0%" {
 		t.Errorf("max size = %q, size %q, used %q", got.MaxSize, got.Size, got.Used)
 	}
 	r := got.Retention
@@ -51,7 +51,7 @@ func TestCacheLimits(t *testing.T) {
 	if len(r.Ecosystems) != len(want) || r.Ecosystems[0] != want[0] || r.Ecosystems[1] != want[1] {
 		t.Errorf("ecosystem overrides = %+v, want %+v", r.Ecosystems, want)
 	}
-	if got.Git == nil || got.Git.MaxSize != "20.0 GB" || got.Git.MaxRepoSize != "5.0 GB" {
+	if got.Git == nil || got.Git.MaxSize != "20.0 GiB" || got.Git.MaxRepoSize != "5.0 GiB" {
 		t.Errorf("git limits = %+v", got.Git)
 	}
 }
@@ -116,7 +116,7 @@ func TestDashboardShowsCacheLimits(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("status %d", status)
 	}
-	for _, want := range []string{`id="cache-limits"`, "Max size:", "10.0 GB", "of files and metadata", "rpm:", ">1d<", "Package overrides:", "Retention covers", "rpm"} {
+	for _, want := range []string{`id="cache-limits"`, "Max size:", "10.0 GiB", "of files and metadata", "rpm:", ">1d<", "Package overrides:", "Retention covers", "rpm"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("dashboard lacks %q", want)
 		}

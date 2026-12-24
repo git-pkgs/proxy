@@ -48,7 +48,7 @@ func TestGitRepositoriesPage(t *testing.T) {
 		t.Fatalf("status %d", status)
 	}
 	for _, want := range []string{"1 repository in the git cache", ">up<", "team/repo", cfg.BaseURL + "/git/up/team/repo.git", "1 request", "main", "1 branch, 0 tags",
-		"No size limit", "A repository may take up to 5.0 GB.", "Retention doesn't apply to the git cache."} {
+		"No size limit", "A repository may take up to 5.0 GiB.", "Retention doesn't apply to the git cache."} {
 		if !strings.Contains(body, want) {
 			t.Errorf("page lacks %q:\n%s", want, body)
 		}
@@ -208,7 +208,7 @@ func TestGitRepositoryRows(t *testing.T) {
 	}
 	r := rows[0]
 	if r.Upstream != "github" || r.Repo != "acme/widgets" || r.CloneURL != "http://proxy.example/git/github/acme/widgets.git" ||
-		r.Size != "3.0 MB" || r.Requests != "1 request" || r.LastError != "fetch_failed" ||
+		r.Size != "3.0 MiB" || r.Requests != "1 request" || r.LastError != "fetch_failed" ||
 		r.Branch != "main" || r.Commit != "0123456" || r.Subject != "Fix the build" || r.CommitAge != "3 hours ago" || r.Refs != "2 branches, 1 tag" {
 		t.Errorf("row %+v", r)
 	}

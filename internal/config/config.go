@@ -2602,7 +2602,8 @@ func (c *Config) ParseDirectServeTTL() time.Duration {
 	return d
 }
 
-// ParseSize parses a human-readable size string (e.g., "10GB", "500MB").
+// ParseSize parses a human-readable size string (e.g., "10GB", "500MiB").
+// KB, MB, GB and TB are powers of 1024, the same as KiB, MiB, GiB and TiB.
 // Returns the size in bytes.
 func ParseSize(s string) (int64, error) {
 	s = strings.TrimSpace(strings.ToUpper(s))
@@ -2615,6 +2616,10 @@ func ParseSize(s string) (int64, error) {
 		suffix string
 		mult   int64
 	}{
+		{"TIB", 1024 * 1024 * 1024 * 1024},
+		{"GIB", 1024 * 1024 * 1024},
+		{"MIB", 1024 * 1024},
+		{"KIB", 1024},
 		{"TB", 1024 * 1024 * 1024 * 1024},
 		{"GB", 1024 * 1024 * 1024},
 		{"MB", 1024 * 1024},

@@ -190,7 +190,7 @@ func TestAnalyticsPageRendersTotals(t *testing.T) {
 	}
 	for _, want := range []string{
 		"accumulated download size",
-		"2.9 KB", // the total, stated in the middle of the ring
+		"2.9 KiB", // the total, stated in the middle of the ring
 		`aria-label="Cache size by ecosystem, 1000 B in total"`,
 		"donut-slot-0",  // the single slice takes the first categorical slot
 		"3.0x",          // 3000 bytes served from 1000 stored
@@ -231,7 +231,7 @@ func TestAnalyticsPageFlagsStaleFigures(t *testing.T) {
 		}
 	}
 	// The figures themselves still render — stale beats absent.
-	if !strings.Contains(body, "2.9 KB") {
+	if !strings.Contains(body, "2.9 KiB") {
 		t.Error("the retained snapshot was not rendered alongside the warning")
 	}
 }
@@ -298,7 +298,7 @@ func TestAnalyticsPageShowsMetadataCache(t *testing.T) {
 	}
 
 	body := ts.getOK(t, "/ui/analytics")
-	for _, want := range []string{"Metadata cache", "Cached documents", "4.0 KB", "100.0%"} {
+	for _, want := range []string{"Metadata cache", "Cached documents", "4.0 KiB", "100.0%"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("rendered page missing %q", want)
 		}
@@ -326,8 +326,8 @@ func TestMetadataCacheView(t *testing.T) {
 		{Ecosystem: "pypi", Entries: 1, Size: 1000},
 	}, true)
 
-	if !v.Enabled || v.Entries != "4" || v.Size != "3.9 KB" {
-		t.Errorf("totals = %+v, want enabled, 4 entries, 3.9 KB", v)
+	if !v.Enabled || v.Entries != "4" || v.Size != "3.9 KiB" {
+		t.Errorf("totals = %+v, want enabled, 4 entries, 3.9 KiB", v)
 	}
 	if len(v.Rows) != 2 || v.Rows[0].SharePct != "75.0" || v.Rows[1].SharePct != "25.0" {
 		t.Errorf("rows = %+v, want npm 75.0%% then pypi 25.0%%", v.Rows)
@@ -358,17 +358,17 @@ func TestAnalyticsPageMetadataCardUsesSnapshot(t *testing.T) {
 
 	seed("requests", 1<<10)
 	ts.server.updateMetadataCacheStats()
-	if !strings.Contains(ts.getOK(t, "/ui/analytics"), "1.0 KB") {
+	if !strings.Contains(ts.getOK(t, "/ui/analytics"), "1.0 KiB") {
 		t.Fatal("page did not show the snapshot the metrics tick read")
 	}
 
 	seed("urllib3", 2<<10)
-	if body := ts.getOK(t, "/ui/analytics"); !strings.Contains(body, "1.0 KB") || strings.Contains(body, "3.0 KB") {
+	if body := ts.getOK(t, "/ui/analytics"); !strings.Contains(body, "1.0 KiB") || strings.Contains(body, "3.0 KiB") {
 		t.Error("a page load re-queried the database instead of serving the snapshot")
 	}
 
 	ts.server.updateMetadataCacheStats()
-	if !strings.Contains(ts.getOK(t, "/ui/analytics"), "3.0 KB") {
+	if !strings.Contains(ts.getOK(t, "/ui/analytics"), "3.0 KiB") {
 		t.Error("page did not pick up the refreshed snapshot")
 	}
 }

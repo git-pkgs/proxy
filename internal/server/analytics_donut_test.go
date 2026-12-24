@@ -123,7 +123,7 @@ func TestDonutOffsetsAdvanceInOrder(t *testing.T) {
 // carry its real value.
 func TestDonutTinySliceStaysVisible(t *testing.T) {
 	stats := []database.EcosystemStats{eco("npm", 10_000_000), eco("composer", 1)}
-	view := donutView(stats, 10_000_001, "9.5 MB")
+	view := donutView(stats, 10_000_001, "9.5 MiB")
 
 	tiny := view.Slices[1]
 	dash, err := strconv.ParseFloat(tiny.Dash, 64)
@@ -146,7 +146,7 @@ func TestCacheDonutViewRanksByCacheSizeAndKeepsSlots(t *testing.T) {
 		{Ecosystem: "pypi", DownloadedBytes: 500, Downloads: 5, CacheSize: 300, Artifacts: 3},
 		{Ecosystem: "maven", CacheSize: 600, Artifacts: 4}, // cached, never served again
 	}
-	view := cacheDonutView(stats, 1000, "1000 B", donutView(stats, 1400, "1.4 KB"))
+	view := cacheDonutView(stats, 1000, "1000 B", donutView(stats, 1400, "1.4 KiB"))
 
 	want := []struct {
 		label, value, share, detail string
@@ -229,7 +229,7 @@ func TestDonutClampedSliceDoesNotOverdrawItsSuccessor(t *testing.T) {
 	stats := []database.EcosystemStats{
 		eco("npm", 10_000_000), eco("a", 1), eco("b", 1), eco("c", 1), eco("d", 1),
 	}
-	view := donutView(stats, 10_000_004, "9.5 MB")
+	view := donutView(stats, 10_000_004, "9.5 MiB")
 
 	for i := 0; i < len(view.Slices)-1; i++ {
 		dash := mustFloat(t, view.Slices[i].Dash)
@@ -261,7 +261,7 @@ func TestDonutNeverExceedsOneTurn(t *testing.T) {
 		eco("npm", 100_000_000),
 		eco("a", 1), eco("b", 1), eco("c", 1), eco("d", 1), eco("e", 1),
 	}
-	view := donutView(stats, 100_000_005, "95.4 MB")
+	view := donutView(stats, 100_000_005, "95.4 MiB")
 
 	if len(view.Slices) != 6 {
 		t.Fatalf("expected 6 slices, got %d", len(view.Slices))
