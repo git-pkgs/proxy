@@ -2,6 +2,7 @@ package server
 
 import (
 	"math"
+	"sort"
 	"strconv"
 
 	"github.com/git-pkgs/proxy/internal/database"
@@ -35,16 +36,17 @@ type DonutSlice struct {
 	// Index selects the fixed categorical slot. The hues themselves live in
 	// the .donut-slot-N and .swatch-N rules in the analytics template, so the
 	// validated palette has exactly one definition; slots are assigned here in
-	// sequence and never cycled.
-	Index     int
-	Label     string
-	Value     string
-	SharePct  string
-	Downloads string
-	CacheSize string
-	Dash      string
-	Gap       string
-	Offset    string
+	// sequence and never cycled. The cache size ring reuses the slots of the
+	// download ring, so an ecosystem has the same hue in both.
+	Index    int
+	Label    string
+	Value    string
+	SharePct string
+	// Detail is the tooltip's second line: the figures the ring doesn't draw.
+	Detail string
+	Dash   string
+	Gap    string
+	Offset string
 	// IsOther marks the folded tail, which has no single ecosystem behind it.
 	IsOther bool
 	// Members lists what was folded in, for the tooltip.
@@ -60,31 +62,75 @@ type DonutView struct {
 	Radius string
 	Stroke string
 	Center string
-	// CenterValue is the accumulated download size across every ecosystem,
-	// stated in the middle of the ring.
+	// CenterValue is the measure's total across every ecosystem, stated in the
+	// middle of the ring.
 	CenterValue string
 	CenterLabel string
-	HasSlices   bool
+	// Title names the chart for screen readers.
+	Title     string
+	HasSlices bool
 }
 
-// donutView folds the per-ecosystem rows into at most donutSlices arcs and
-// computes the dash geometry for each.
+// donutMeasure is the figure a ring divides between the ecosystems.
+type donutMeasure struct {
+	title  string
+	center string
+	bytes  func(database.EcosystemStats) int64
+	detail func(database.EcosystemStats) string
+}
+
+var downloadMeasure = donutMeasure{
+	title:  "Accumulated download size by ecosystem",
+	center: "accumulated download size",
+	bytes:  func(e database.EcosystemStats) int64 { return e.DownloadedBytes },
+	detail: func(e database.EcosystemStats) string {
+		return formatCount(e.Downloads) + " downloads · " + formatSize(e.CacheSize) + " cached"
+	},
+}
+
+var cacheMeasure = donutMeasure{
+	title:  "Cache size by ecosystem",
+	center: "cache size",
+	bytes:  func(e database.EcosystemStats) int64 { return e.CacheSize },
+	detail: func(e database.EcosystemStats) string {
+		return formatCount(e.Artifacts) + " artifacts · " + formatSize(e.DownloadedBytes) + " downloaded"
+	},
+}
+
+// donutView draws the ring of accumulated download size.
 func donutView(stats []database.EcosystemStats, totalBytes int64, centerValue string) DonutView {
+	return ringView(stats, downloadMeasure, totalBytes, centerValue, nil)
+}
+
+// cacheDonutView draws the ring of cache size. The two rings rank the
+// ecosystems differently, so this one takes its slots from the download ring.
+func cacheDonutView(stats []database.EcosystemStats, totalBytes int64, centerValue string, downloads DonutView) DonutView {
+	// The rows arrive ordered by download volume.
+	bySize := append([]database.EcosystemStats(nil), stats...)
+	sort.SliceStable(bySize, func(i, j int) bool { return bySize[i].CacheSize > bySize[j].CacheSize })
+	return ringView(bySize, cacheMeasure, totalBytes, centerValue, downloads.Slices)
+}
+
+// ringView folds the per-ecosystem rows into at most donutSlices arcs and
+// computes the dash geometry for each. An ecosystem that has a slice in like
+// keeps its slot from there.
+func ringView(stats []database.EcosystemStats, measure donutMeasure, totalBytes int64, centerValue string, like []DonutSlice) DonutView {
 	view := DonutView{
 		Size:        trimFloat(donutSize),
 		Radius:      trimFloat(donutRadius),
 		Stroke:      trimFloat(donutStroke),
 		Center:      trimFloat(donutSize / 2), //nolint:mnd // the centre of the viewBox
 		CenterValue: centerValue,
-		CenterLabel: "accumulated download size",
+		CenterLabel: measure.center,
+		Title:       measure.title,
 	}
 
-	// Only ecosystems that have actually served bytes get an arc; an
-	// ecosystem at zero would be an invisible slice with a legend entry
-	// claiming a share it does not have.
+	// Only ecosystems that hold a share get an arc; an ecosystem at zero
+	// would be an invisible slice with a legend entry claiming a share it does
+	// not have.
 	active := make([]database.EcosystemStats, 0, len(stats))
 	for _, e := range stats {
-		if e.DownloadedBytes > 0 {
+		if measure.bytes(e) > 0 {
 			active = append(active, e)
 		}
 	}
@@ -97,68 +143,92 @@ func donutView(stats []database.EcosystemStats, totalBytes int64, centerValue st
 		head, tail = active[:donutSlices-1], active[donutSlices-1:]
 	}
 
+	// The byte values go to the geometry next to the slices, so it is driven by
+	// the numbers rather than by the rendered text.
 	slices := make([]DonutSlice, 0, donutSlices)
-	for i, e := range head {
+	values := make([]int64, 0, donutSlices)
+	for _, e := range head {
+		bytes := measure.bytes(e)
+		values = append(values, bytes)
 		slices = append(slices, DonutSlice{
-			Index:     i,
-			Label:     ecosystemBadgeLabel(e.Ecosystem),
-			Value:     formatSize(e.DownloadedBytes),
-			SharePct:  formatPercent(e.DownloadedBytes, totalBytes),
-			Downloads: formatCount(e.Downloads),
-			CacheSize: formatSize(e.CacheSize),
+			Label:    ecosystemBadgeLabel(e.Ecosystem),
+			Value:    formatSize(bytes),
+			SharePct: formatPercent(bytes, totalBytes),
+			Detail:   measure.detail(e),
 		})
 	}
 
 	if len(tail) > 0 {
-		var bytes, downloads, cacheSize int64
+		var sum database.EcosystemStats
 		members := ""
 		for i, e := range tail {
-			bytes += e.DownloadedBytes
-			downloads += e.Downloads
-			cacheSize += e.CacheSize
+			sum.DownloadedBytes += e.DownloadedBytes
+			sum.Downloads += e.Downloads
+			sum.CacheSize += e.CacheSize
+			sum.Artifacts += e.Artifacts
 			if i > 0 {
 				members += ", "
 			}
 			members += ecosystemBadgeLabel(e.Ecosystem)
 		}
+		bytes := measure.bytes(sum)
+		values = append(values, bytes)
 		slices = append(slices, DonutSlice{
-			Index:     donutSlices - 1,
-			Label:     otherSliceLabel,
-			Value:     formatSize(bytes),
-			SharePct:  formatPercent(bytes, totalBytes),
-			Downloads: formatCount(downloads),
-			CacheSize: formatSize(cacheSize),
-			IsOther:   true,
-			Members:   members,
+			Label:    otherSliceLabel,
+			Value:    formatSize(bytes),
+			SharePct: formatPercent(bytes, totalBytes),
+			Detail:   measure.detail(sum),
+			IsOther:  true,
+			Members:  members,
 		})
 	}
 
-	applyDonutGeometry(slices, active, tail, totalBytes)
+	assignDonutSlots(slices, like)
+	applyDonutGeometry(slices, values, totalBytes)
 	view.Slices = slices
 	view.HasSlices = true
 	return view
 }
 
-// applyDonutGeometry sets each slice's dash length and offset.
-func applyDonutGeometry(slices []DonutSlice, active, tail []database.EcosystemStats, totalBytes int64) {
-	// Recover each slice's byte value in the same order the slices were built,
-	// so the geometry is driven by the numbers rather than by the rendered text.
-	values := make([]int64, 0, len(slices))
-	head := active
-	if len(tail) > 0 {
-		head = active[:len(active)-len(tail)]
-	}
-	for _, e := range head {
-		values = append(values, e.DownloadedBytes)
-	}
-	if len(tail) > 0 {
-		var sum int64
-		for _, e := range tail {
-			sum += e.DownloadedBytes
-		}
-		values = append(values, sum)
+// assignDonutSlots gives every slice its own slot. "Other" always takes the
+// last one, an ecosystem that is also in like keeps the slot it has there, and
+// the rest fill the free slots in sequence.
+func assignDonutSlots(slices, like []DonutSlice) {
+	taken := make(map[int]bool, len(slices))
+	assigned := make([]bool, len(slices))
+	take := func(i, slot int) {
+		slices[i].Index = slot
+		taken[slot], assigned[i] = true, true
 	}
 
+	slots := make(map[string]int, len(like))
+	for _, s := range like {
+		if !s.IsOther {
+			slots[s.Label] = s.Index
+		}
+	}
+	if last := len(slices) - 1; slices[last].IsOther {
+		take(last, donutSlices-1)
+	}
+	for i := range slices {
+		if slot, ok := slots[slices[i].Label]; ok && !assigned[i] && !taken[slot] {
+			take(i, slot)
+		}
+	}
+	next := 0
+	for i := range slices {
+		if assigned[i] {
+			continue
+		}
+		for taken[next] {
+			next++
+		}
+		take(i, next)
+	}
+}
+
+// applyDonutGeometry sets each slice's dash length and offset from its value.
+func applyDonutGeometry(slices []DonutSlice, values []int64, totalBytes int64) {
 	dashes := make([]float64, len(slices))
 	widest := 0
 	for i := range slices {

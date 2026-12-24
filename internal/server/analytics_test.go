@@ -176,6 +176,9 @@ func TestAnalyticsPageRendersTotals(t *testing.T) {
 	data.Donut = donutView([]database.EcosystemStats{
 		{Ecosystem: "npm", Packages: 1, Versions: 1, Artifacts: 1, CacheSize: 1000, Downloads: 3, DownloadedBytes: 3000},
 	}, totals.DownloadedBytes, totals.Downloaded)
+	data.CacheDonut = cacheDonutView([]database.EcosystemStats{
+		{Ecosystem: "npm", Packages: 1, Versions: 1, Artifacts: 1, CacheSize: 1000, Downloads: 3, DownloadedBytes: 3000},
+	}, totals.CachedBytes, totals.CacheSize, data.Donut)
 
 	if err := tpl.Render(w, "analytics", data); err != nil {
 		t.Fatalf("Render: %v", err)
@@ -187,7 +190,8 @@ func TestAnalyticsPageRendersTotals(t *testing.T) {
 	}
 	for _, want := range []string{
 		"accumulated download size",
-		"2.9 KB",        // the total, stated in the middle of the ring
+		"2.9 KB", // the total, stated in the middle of the ring
+		`aria-label="Cache size by ecosystem, 1000 B in total"`,
 		"donut-slot-0",  // the single slice takes the first categorical slot
 		"3.0x",          // 3000 bytes served from 1000 stored
 		"/ui/analytics", // nav link renders on the page itself
