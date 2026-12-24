@@ -1576,6 +1576,7 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(stats)
 }
 
+// formatSize formats bytes in binary units, the base config.ParseSize reads.
 func formatSize(bytes int64) string {
 	const unit = 1024
 	if bytes < unit {
@@ -1586,7 +1587,7 @@ func formatSize(bytes int64) string {
 		div *= unit
 		exp++
 	}
-	return fmt.Sprintf("%.1f %cB", float64(bytes)/float64(div), "KMGTPE"[exp])
+	return fmt.Sprintf("%.1f %ciB", float64(bytes)/float64(div), "KMGTPE"[exp])
 }
 
 func formatTimeAgo(t time.Time) string {

@@ -452,7 +452,7 @@ func TestAnalyticsPageShowsSourcesWhenEnabled(t *testing.T) {
 	ts.server.sources.Record("10.1.2.3", "npm", 4096)
 
 	body := ts.getOK(t, "/ui/analytics")
-	for _, want := range []string{"Request sources", "10.1.2.3", "4.0 KB"} {
+	for _, want := range []string{"Request sources", "10.1.2.3", "4.0 KiB"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("rendered page missing %q", want)
 		}

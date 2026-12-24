@@ -1403,7 +1403,7 @@ Cache Statistics
 Packages:   45
 Versions:   128
 Artifacts:  128
-Total size: 892.4 MB
+Total size: 892.4 MiB
 Total hits: 1547
 
 Packages by ecosystem:
@@ -1411,13 +1411,13 @@ Packages by ecosystem:
   cargo      13
 
 Most popular packages:
-   1. npm/lodash (342 hits, 24.7 KB)
-   2. npm/react (198 hits, 89.3 KB)
-   3. cargo/serde (156 hits, 234.1 KB)
+   1. npm/lodash (342 hits, 24.7 KiB)
+   2. npm/react (198 hits, 89.3 KiB)
+   3. cargo/serde (156 hits, 234.1 KiB)
 
 Recently cached:
-  npm/express@4.18.2 (2024-01-15 14:32, 54.2 KB)
-  cargo/tokio@1.35.0 (2024-01-15 14:28, 412.8 KB)
+  npm/express@4.18.2 (2024-01-15 14:32, 54.2 KiB)
+  cargo/tokio@1.35.0 (2024-01-15 14:28, 412.8 KiB)
 ```
 
 ## API Endpoints
@@ -1663,11 +1663,11 @@ Response:
 {
   "cached_artifacts": 142,
   "total_size_bytes": 523456789,
-  "total_size": "499.2 MB",
+  "total_size": "499.2 MiB",
   "git_cache": {
     "repositories": 3,
     "size_bytes": 104857600,
-    "size": "100.0 MB"
+    "size": "100.0 MiB"
   }
 }
 ```

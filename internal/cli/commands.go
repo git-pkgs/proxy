@@ -751,23 +751,24 @@ func outputText(stats *database.CacheStats, popular []database.PopularPackage, r
 	}
 }
 
+// formatSize formats bytes in binary units, the base config.ParseSize reads.
 func formatSize(bytes int64) string {
 	const (
-		KB = 1024
-		MB = KB * 1024
-		GB = MB * 1024
-		TB = GB * 1024
+		KiB = 1024
+		MiB = KiB * 1024
+		GiB = MiB * 1024
+		TiB = GiB * 1024
 	)
 
 	switch {
-	case bytes >= TB:
-		return fmt.Sprintf("%.1f TB", float64(bytes)/TB)
-	case bytes >= GB:
-		return fmt.Sprintf("%.1f GB", float64(bytes)/GB)
-	case bytes >= MB:
-		return fmt.Sprintf("%.1f MB", float64(bytes)/MB)
-	case bytes >= KB:
-		return fmt.Sprintf("%.1f KB", float64(bytes)/KB)
+	case bytes >= TiB:
+		return fmt.Sprintf("%.1f TiB", float64(bytes)/TiB)
+	case bytes >= GiB:
+		return fmt.Sprintf("%.1f GiB", float64(bytes)/GiB)
+	case bytes >= MiB:
+		return fmt.Sprintf("%.1f MiB", float64(bytes)/MiB)
+	case bytes >= KiB:
+		return fmt.Sprintf("%.1f KiB", float64(bytes)/KiB)
 	default:
 		return fmt.Sprintf("%d B", bytes)
 	}

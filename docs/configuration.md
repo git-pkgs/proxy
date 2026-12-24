@@ -4,6 +4,8 @@ The proxy can be configured via command line flags, environment variables, or a 
 
 Boolean environment variables accept `true`, `t`, `1`, `yes` or `on`, and `false`, `f`, `0`, `no` or `off`, in any case. Any other value, such as a typo, is ignored: the setting keeps its value from the configuration file or default, and the proxy logs a warning at startup.
 
+In sizes such as `10GB`, `KB`, `MB`, `GB` and `TB` are powers of 1024, so `10GB` is 10 x 1024^3 bytes. `KiB`, `MiB`, `GiB` and `TiB` mean the same and are the units the UI, `proxy stats` and `GET /stats` display.
+
 ## Configuration File
 
 Create a YAML or JSON file and pass it with `-config`:

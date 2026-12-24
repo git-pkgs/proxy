@@ -23,7 +23,7 @@ func TestTemplatesRenderAllPages(t *testing.T) {
 		{"dashboard", DashboardData{
 			Stats: DashboardStats{
 				CachedArtifacts: 42,
-				TotalSize:       "1.5 GB",
+				TotalSize:       "1.5 GiB",
 				TotalPackages:   10,
 				TotalVersions:   25,
 			},
@@ -34,18 +34,18 @@ func TestTemplatesRenderAllPages(t *testing.T) {
 				HasVulns:             true,
 			},
 			PopularPackages: []PackageInfo{
-				{Ecosystem: "npm", Name: "lodash", Hits: 100, Size: "500 KB", License: "MIT", LicenseCategory: "permissive"},
+				{Ecosystem: "npm", Name: "lodash", Hits: 100, Size: "500 KiB", License: "MIT", LicenseCategory: "permissive"},
 			},
 			RecentPackages: []PackageInfo{
-				{Ecosystem: "cargo", Name: "serde", Version: "1.0.0", Size: "200 KB", CachedAt: "1 hour ago"},
+				{Ecosystem: "cargo", Name: "serde", Version: "1.0.0", Size: "200 KiB", CachedAt: "1 hour ago"},
 			},
 		}},
 		{"analytics", AnalyticsData{
 			Totals: AnalyticsTotals{
 				DownloadedBytes:  1_500_000_000,
-				Downloaded:       "1.4 GB",
+				Downloaded:       "1.4 GiB",
 				Downloads:        "12,004",
-				CacheSize:        "420.0 MB",
+				CacheSize:        "420.0 MiB",
 				CachedArtifacts:  "1,204",
 				Packages:         "310",
 				Versions:         "902",
@@ -55,14 +55,14 @@ func TestTemplatesRenderAllPages(t *testing.T) {
 			},
 			EnrichmentStats: EnrichmentStatsView{TotalVulnerabilities: 3, CriticalVulns: 1, HasVulns: true},
 			Ecosystems: []EcosystemRow{
-				{Ecosystem: "npm", DownloadedBytes: 1_000_000_000, Downloaded: "953.7 MB", Downloads: "9,000", CacheSize: "300.0 MB", AvgArtifactSize: "120 KB", Artifacts: "900", Packages: "200", Versions: "700", SharePct: "66.7"},
-				{Ecosystem: "cargo", DownloadedBytes: 500_000_000, Downloaded: "476.8 MB", Downloads: "3,004", CacheSize: "120.0 MB", AvgArtifactSize: "400 KB", Artifacts: "300", Packages: "100", Versions: "200", SharePct: "33.3"},
+				{Ecosystem: "npm", DownloadedBytes: 1_000_000_000, Downloaded: "953.7 MiB", Downloads: "9,000", CacheSize: "300.0 MiB", AvgArtifactSize: "120 KiB", Artifacts: "900", Packages: "200", Versions: "700", SharePct: "66.7"},
+				{Ecosystem: "cargo", DownloadedBytes: 500_000_000, Downloaded: "476.8 MiB", Downloads: "3,004", CacheSize: "120.0 MiB", AvgArtifactSize: "400 KiB", Artifacts: "300", Packages: "100", Versions: "200", SharePct: "33.3"},
 				{Ecosystem: "rpm", Downloaded: "0 B", Downloads: "0", CacheSize: "0 B", AvgArtifactSize: "0 B", Artifacts: "0", Packages: "10", Versions: "2", SharePct: "0.0"},
 			},
 			Donut: donutView([]database.EcosystemStats{
 				{Ecosystem: "npm", CacheSize: 300, Downloads: 9000, DownloadedBytes: 1_000_000_000},
 				{Ecosystem: "cargo", CacheSize: 120, Downloads: 3004, DownloadedBytes: 500_000_000},
-			}, 1_500_000_000, "1.4 GB"),
+			}, 1_500_000_000, "1.4 GiB"),
 			Runtime: RuntimeView{
 				Available:      true,
 				Requests:       "12,004",
@@ -70,7 +70,7 @@ func TestTemplatesRenderAllPages(t *testing.T) {
 				RequestMean:    "8.1 ms",
 				ArtifactCache:  CacheLookups{Hits: "9,000", Misses: "1,000", HitRatio: "90.0", HasTraffic: true},
 				MetadataCache:  CacheLookups{Hits: "4,000", Misses: "500", HitRatio: "88.9", HasTraffic: true},
-				MetadataServed: "12.0 MB",
+				MetadataServed: "12.0 MiB",
 				StatusClasses:  []LabelledCount{{Label: "2xx", Count: "11,900"}, {Label: "5xx", Count: "104", Bad: true}},
 				StorageOps:     []LabelledStat{{Label: "get", Count: "9,000", Mean: "412 µs"}},
 				ScanErrors:     []LabelledCount{{Label: "npm · clamav · timeout", Count: "3", Bad: true}},
@@ -90,7 +90,7 @@ func TestTemplatesRenderAllPages(t *testing.T) {
 		{"search", SearchPageData{
 			Query:      "lodash",
 			Ecosystem:  "npm",
-			Results:    []SearchResultItem{{Ecosystem: "npm", Name: "lodash", LatestVersion: "4.17.21", Hits: 50, SizeFormatted: "1 MB"}},
+			Results:    []SearchResultItem{{Ecosystem: "npm", Name: "lodash", LatestVersion: "4.17.21", Hits: 50, SizeFormatted: "1 MiB"}},
 			Count:      1,
 			Page:       1,
 			PerPage:    50,
@@ -107,7 +107,7 @@ func TestTemplatesRenderAllPages(t *testing.T) {
 		{"packages_list", PackagesListPageData{
 			Ecosystem:        "",
 			SortBy:           defaultSortBy,
-			Results:          []SearchResultItem{{Ecosystem: "npm", Name: "express", Hits: 200, SizeFormatted: "2 MB"}},
+			Results:          []SearchResultItem{{Ecosystem: "npm", Name: "express", Hits: 200, SizeFormatted: "2 MiB"}},
 			Count:            1,
 			TotalPackages:    1,
 			EcosystemFilters: []EcosystemFilter{{Ecosystem: "npm", Count: 1}},
@@ -659,10 +659,10 @@ func TestFormatSize(t *testing.T) {
 	}{
 		{0, "0 B"},
 		{100, "100 B"},
-		{1024, "1.0 KB"},
-		{1536, "1.5 KB"},
-		{1048576, "1.0 MB"},
-		{1073741824, "1.0 GB"},
+		{1024, "1.0 KiB"},
+		{1536, "1.5 KiB"},
+		{1048576, "1.0 MiB"},
+		{1073741824, "1.0 GiB"},
 	}
 
 	for _, tt := range tests {

@@ -275,8 +275,8 @@ func TestRuntimeViewSplitsCacheKinds(t *testing.T) {
 			t.Errorf("%s lookups = %+v, want %+v", kind, c.got, c.want)
 		}
 	}
-	if v.MetadataServed != "2.0 KB" {
-		t.Errorf("MetadataServed = %q, want %q", v.MetadataServed, "2.0 KB")
+	if v.MetadataServed != "2.0 KiB" {
+		t.Errorf("MetadataServed = %q, want %q", v.MetadataServed, "2.0 KiB")
 	}
 }
 
