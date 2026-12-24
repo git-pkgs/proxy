@@ -86,6 +86,8 @@ func (h *RPMHandler) Routes() http.Handler {
 		case strings.Contains(path, "/repodata/"):
 			// Repository metadata
 			h.handleMetadata(w, r, path)
+		case altIndex(path):
+			h.handleALTIndex(w, r, path)
 		default:
 			// Other files - proxy directly
 			h.proxyFile(w, r, path)
@@ -161,7 +163,38 @@ func (h *RPMHandler) handleMetadata(w http.ResponseWriter, r *http.Request, path
 	if repomd != nil {
 		want = RepomdSHA256(repomd.body, path[i+1:])
 	}
-	h.proxy.proxyListedIndex(w, r, upstreamURL, "rpm", h.metadataCacheKey(path), repomd, want)
+	h.proxy.proxyListedIndex(w, r, upstreamURL, "rpm", h.metadataCacheKey(path), repomd, listedSum{hex: want})
+}
+
+// altIndex reports whether path is an index of an ALT Linux apt-rpm
+// repository: base/release, or one of the per-component files it lists.
+// contents_index, which it doesn't list, is not one.
+func altIndex(path string) bool {
+	dir, name := pathpkg.Split(path)
+	if pathpkg.Base(dir) != "base" {
+		return false
+	}
+	return name == "release" || strings.HasPrefix(name, "release.") ||
+		strings.HasPrefix(name, "pkglist.") || strings.HasPrefix(name, "srclist.")
+}
+
+// handleALTIndex proxies the indexes of an ALT Linux apt-rpm repository.
+// base/release follows the metadata TTL, and pkglist.*, srclist.* and
+// release.* follow the BLAKE2b the cached base/release lists for them (see
+// proxyListedIndex). base/release carries its signature inline.
+func (h *RPMHandler) handleALTIndex(w http.ResponseWriter, r *http.Request, path string) {
+	upstreamURL := fmt.Sprintf("%s/%s", h.upstreamURL, path)
+	if pathpkg.Base(path) == "release" {
+		h.proxy.ProxyCached(w, r, upstreamURL, "rpm", h.metadataCacheKey(path), "*/*")
+		return
+	}
+	releasePath := pathpkg.Dir(path) + "/release"
+	release := h.proxy.readCachedRelease(r.Context(), "rpm", h.metadataCacheKey(releasePath))
+	var want listedSum
+	if release != nil {
+		want = listedSum{hex: ALTReleaseBLAKE2b(release.body, "base/"+pathpkg.Base(path)), blake2b: true}
+	}
+	h.proxy.proxyListedIndex(w, r, upstreamURL, "rpm", h.metadataCacheKey(path), release, want)
 }
 
 // rpmChecksumPrefix matches a repodata filename that createrepo prefixed

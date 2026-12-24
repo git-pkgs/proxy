@@ -207,7 +207,7 @@ func (h *DebianHandler) handleMetadata(
 		return
 	}
 	release, want := h.releaseListing(r, repository, upstreamURL, path)
-	h.proxy.proxyListedIndex(w, r, fileURL, "debian", cacheKey, release, want)
+	h.proxy.proxyListedIndex(w, r, fileURL, "debian", cacheKey, release, listedSum{hex: want})
 }
 
 // releaseListing finds the cached release file of the suite path belongs

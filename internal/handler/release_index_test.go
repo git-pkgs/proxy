@@ -15,9 +15,9 @@ import (
 type releaseArchive struct {
 	gen atomic.Int32
 	// releasePath and indexPath are the request paths, release renders the
-	// release file listing index's sha256 for a generation.
+	// release file listing the checksum of index for a generation.
 	releasePath, indexPath string
-	release                func(indexSHA256 string, size int) string
+	release                func(index string) string
 }
 
 func indexBody(gen int32) string { return fmt.Sprintf("index generation %d\n", gen) }
@@ -27,7 +27,7 @@ func (a *releaseArchive) serve(w http.ResponseWriter, r *http.Request) {
 	index := indexBody(gen)
 	switch r.URL.Path {
 	case "/" + a.releasePath:
-		_, _ = w.Write([]byte(a.release(sha256Hex(index), len(index))))
+		_, _ = w.Write([]byte(a.release(index)))
 	case "/" + a.indexPath:
 		_, _ = w.Write([]byte(index))
 	default:
@@ -50,9 +50,9 @@ func releaseIndexCases() []releaseIndexCase {
 			archive: &releaseArchive{
 				releasePath: "dists/stable/InRelease",
 				indexPath:   "dists/stable/main/binary-amd64/Packages",
-				release: func(sum string, size int) string {
+				release: func(index string) string {
 					return "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n\nSuite: stable\nMD5Sum:\n 00000000000000000000000000000000 1 main/binary-amd64/Packages\nSHA256:\n" +
-						fmt.Sprintf(" %s %d main/binary-amd64/Packages\n", sum, size) +
+						fmt.Sprintf(" %s %d main/binary-amd64/Packages\n", sha256Hex(index), len(index)) +
 						"-----BEGIN PGP SIGNATURE-----\n\nxx\n-----END PGP SIGNATURE-----\n"
 				},
 			},
@@ -67,11 +67,28 @@ func releaseIndexCases() []releaseIndexCase {
 			archive: &releaseArchive{
 				releasePath: "f/39/os/repodata/repomd.xml",
 				indexPath:   "f/39/os/repodata/primary.xml.gz",
-				release: func(sum string, _ int) string {
+				release: func(index string) string {
 					return `<?xml version="1.0" encoding="UTF-8"?>
 <repomd xmlns="http://linux.duke.edu/metadata/repo"><revision>1</revision>
-<data type="primary"><checksum type="sha256">` + sum + `</checksum><location href="repodata/primary.xml.gz"/></data>
+<data type="primary"><checksum type="sha256">` + sha256Hex(index) + `</checksum><location href="repodata/primary.xml.gz"/></data>
 </repomd>`
+				},
+			},
+			handler: func(p *Proxy, upstreamURL string) (http.Handler, func(string) string) {
+				h := NewRPMHandlerWithUpstream(p, "http://proxy.test", upstreamURL)
+				return h.Routes(), h.metadataCacheKey
+			},
+		},
+		{
+			name:      "alt base/release",
+			ecosystem: "rpm",
+			archive: &releaseArchive{
+				releasePath: "c10f2/branch/x86_64/base/release",
+				indexPath:   "c10f2/branch/x86_64/base/pkglist.classic.xz",
+				release: func(index string) string {
+					return "Origin: ALT Linux Team\nSuite: c10f2\nMD5Sum:\n 00000000000000000000000000000000 1 base/pkglist.classic.xz\nBLAKE2b:\n" +
+						fmt.Sprintf(" %s %d base/pkglist.classic.xz\n", blake2bHex([]byte(index)), len(index)) +
+						"\n-----BEGIN PGP SIGNATURE-----\n\nxx\n-----END PGP SIGNATURE-----\n"
 				},
 			},
 			handler: func(p *Proxy, upstreamURL string) (http.Handler, func(string) string) {
@@ -261,5 +278,56 @@ func TestCachedReleaseChecksStoredBytes(t *testing.T) {
 	store.mu.Unlock()
 	if release := proxy.readCachedRelease(context.Background(), "test", "pkg"); release != nil {
 		t.Errorf("read a release file whose bytes don't match its row: %q", release.body)
+	}
+}
+
+// TestALTIndexCheckedAgainstStoredBytes checks that an instance that didn't
+// fetch an ALT index itself, and so has only the row's sha256 for it, serves
+// the stored copy once it has matched it against the BLAKE2b the release
+// file lists, and that files base/release doesn't list are not cached.
+func TestALTIndexCheckedAgainstStoredBytes(t *testing.T) {
+	const (
+		release  = "c10f2/branch/x86_64/base/release"
+		index    = "c10f2/branch/x86_64/base/pkglist.classic.xz"
+		contents = "c10f2/branch/x86_64/base/contents_index"
+	)
+	hits := map[string]*atomic.Int32{index: {}, contents: {}}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := r.URL.Path[1:]
+		if n := hits[path]; n != nil {
+			n.Add(1)
+		}
+		switch path {
+		case release:
+			_, _ = fmt.Fprintf(w, "Suite: c10f2\nBLAKE2b:\n %s %d base/pkglist.classic.xz\n", blake2bHex([]byte(indexBody(0))), len(indexBody(0)))
+		case index, contents:
+			_, _ = w.Write([]byte(indexBody(0)))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	proxy, _, _, _ := setupTestProxy(t)
+	proxy.CacheMetadata = true
+	proxy.MetadataTTL = time.Hour
+	proxy.HTTPClient = upstream.Client()
+	h := NewRPMHandlerWithUpstream(proxy, "http://proxy.test", upstream.URL).Routes()
+
+	getBody(t, h, release)
+	getBody(t, h, index)
+	proxy.indexBLAKE2b.Clear()
+	for range 2 {
+		if got := getBody(t, h, index); got != indexBody(0) {
+			t.Fatalf("index = %q", got)
+		}
+	}
+	if n := hits[index].Load(); n != 1 {
+		t.Errorf("index fetched from upstream %d times, want 1", n)
+	}
+
+	getBody(t, h, contents)
+	getBody(t, h, contents)
+	if n := hits[contents].Load(); n != 2 {
+		t.Errorf("contents_index fetched from upstream %d times, want 2", n)
 	}
 }
