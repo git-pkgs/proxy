@@ -105,7 +105,7 @@ func TestCargoDownloadWithACachedIndex(t *testing.T) {
 		}
 
 		c = newCargoDigestTest(t, cargoIndexLine("1.0.0", sha256Hex("old")), window)
-		c.proxy.CacheMetadata, c.proxy.MetadataTTL = true, time.Nanosecond
+		c.proxy.CacheMetadata, c.proxy.MetadataTTL = true, 0
 		wantStatus(t, serveGet(t, c.Routes(), "/de/mo/demo"), http.StatusOK, "")
 		c.index = ""
 		c.wantDownload(t, "new", "new")
