@@ -57,6 +57,7 @@ func TestNPMTarballKeepsCachedPackumentFormat(t *testing.T) {
 	if w := serveNPM(t, h, http.MethodGet, "/demo", nil, nil); w.Code != http.StatusOK {
 		t.Fatalf("metadata: status %d: %s", w.Code, w.Body.String())
 	}
+	awaitClock()
 	if w := serveNPM(t, h, http.MethodGet, "/demo/-/demo-1.0.0.tgz", nil, nil); w.Code != http.StatusOK {
 		t.Fatalf("tarball: status %d: %s", w.Code, w.Body.String())
 	}
@@ -198,6 +199,7 @@ func TestNPMCooldownSkipsAbbreviatedStaleFallback(t *testing.T) {
 	upstream := abbreviatedThenFullRegistry(t, &fail, &fullRequests)
 	h := seedAbbreviatedPackument(t, upstream)
 	h.proxy.MetadataTTL = time.Nanosecond // force a refetch
+	awaitClock()
 	fail.Store(true)
 
 	w := serveNPM(t, h, http.MethodGet, "/demo", nil, nil)
@@ -235,6 +237,7 @@ func TestNPMCooldownProfilesShareFullPackument(t *testing.T) {
 			}
 
 			for _, h := range []*NPMHandler{filtered, unfiltered} {
+				awaitClock()
 				if w := serveNPM(t, h, http.MethodGet, "/demo", nil, nil); w.Code != http.StatusOK {
 					t.Fatalf("metadata: status %d: %s", w.Code, w.Body.String())
 				}
@@ -247,6 +250,7 @@ func TestNPMCooldownProfilesShareFullPackument(t *testing.T) {
 				t.Errorf("cached packument Content-Type = %q, want %q", entry.ContentType.String, contentTypeJSON)
 			}
 
+			awaitClock()
 			fail.Store(true)
 			w := serveNPM(t, filtered, http.MethodGet, "/demo", nil, nil)
 			if w.Code != http.StatusOK {

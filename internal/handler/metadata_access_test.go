@@ -74,6 +74,7 @@ func TestProxyCached_NotModifiedMarksAccess(t *testing.T) {
 	proxy.HTTPClient = upstream.Client()
 
 	for range 2 {
+		awaitClock()
 		response := httptest.NewRecorder()
 		proxy.ProxyCached(response, httptest.NewRequest(http.MethodGet, "/pkg", nil), upstream.URL+"/pkg", "test", "pkg")
 		if response.Code != http.StatusOK || response.Body.String() != body {

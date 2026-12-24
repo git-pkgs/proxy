@@ -110,6 +110,7 @@ func testGoVersionFilesAreNotRevalidated(t *testing.T, cacheMetadata, withCooldo
 		"/example.com/!mod/@latest",
 	}
 	for range 3 {
+		awaitClock()
 		for _, p := range append(append([]string{}, once...), every...) {
 			if w := goGet(h, p); w.Code != http.StatusOK {
 				t.Fatalf("GET %s = %d: %s", p, w.Code, w.Body.String())
@@ -214,6 +215,7 @@ func TestRPMContentAddressedRepodataIsNotRevalidated(t *testing.T) {
 		h := NewRPMHandlerWithUpstream(proxy, "http://localhost:8080", u.server.URL).Routes()
 
 		for range 3 {
+			awaitClock()
 			for _, p := range []string{primary, repomd, plain} {
 				if w := goGet(h, p); w.Code != http.StatusOK || w.Body.String() != "data" {
 					t.Fatalf("GET %s = %d %q", p, w.Code, w.Body.String())

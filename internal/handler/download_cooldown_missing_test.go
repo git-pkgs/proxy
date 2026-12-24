@@ -96,6 +96,7 @@ func checkRefetch(t *testing.T, c downloadCooldownCase, before, after map[string
 		}
 	}
 
+	awaitClock()
 	released.Store(true)
 	down.Store(upstreamFails)
 	if upstreamFails {

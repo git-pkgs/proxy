@@ -197,7 +197,7 @@ func TestOSV_RefreshedAfterTTL(t *testing.T) {
 	osv.mu.Lock()
 	osv.answers["query "+testOSVQuery] = updated
 	osv.mu.Unlock()
-	time.Sleep(time.Millisecond)
+	awaitClock()
 	if w := serveOSV(h, http.MethodPost, "/query", testOSVQuery); w.Body.String() != updated {
 		t.Errorf("body = %q, want the new answer %q", w.Body.String(), updated)
 	}
@@ -209,7 +209,7 @@ func TestOSV_StaleFallbackWhenUnreachable(t *testing.T) {
 
 	serveOSV(h, http.MethodPost, "/query", testOSVQuery)
 	serveOSV(h, http.MethodGet, "/vulns/GHSA-35jh-r3h4-6jhm", "")
-	time.Sleep(time.Millisecond)
+	awaitClock()
 
 	osv.down.Store(true)
 	for _, tc := range []struct{ method, path, body, want string }{

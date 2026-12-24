@@ -8,8 +8,6 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
-
-	"github.com/git-pkgs/proxy/internal/database"
 )
 
 const (
@@ -53,19 +51,13 @@ func testVulnDBFiles(t *testing.T) map[string]string {
 
 func newVulnDBTestHandler(t *testing.T, vulnDBURL string, cacheMetadata bool, ttl time.Duration) *GoHandler {
 	t.Helper()
-	h, _ := newVulnDBTestHandlerDB(t, vulnDBURL, cacheMetadata, ttl)
-	return h
-}
-
-func newVulnDBTestHandlerDB(t *testing.T, vulnDBURL string, cacheMetadata bool, ttl time.Duration) (*GoHandler, *database.DB) {
-	t.Helper()
-	proxy, sqlDB, _, _ := setupTestProxy(t)
+	proxy, _, _, _ := setupTestProxy(t)
 	proxy.HTTPClient = http.DefaultClient
 	proxy.CacheMetadata = cacheMetadata
 	proxy.MetadataTTL = ttl
 	h := NewGoHandler(proxy, "http://proxy.example")
 	h.SetVulnDB(vulnDBURL)
-	return h, sqlDB
+	return h
 }
 
 func TestGoVulnDB_DefaultsToVulnGoDev(t *testing.T) {
@@ -133,14 +125,10 @@ func TestGoVulnDB_CachedWithinTTL(t *testing.T) {
 
 func TestGoVulnDB_RefreshedAfterTTL(t *testing.T) {
 	db := newFakeSumDB(t, testVulnDBFiles(t))
-	h, sqlDB := newVulnDBTestHandlerDB(t, db.server.URL, true, time.Minute)
+	h := newVulnDBTestHandler(t, db.server.URL, true, time.Nanosecond)
 
 	serveGoRequest(h, "/vulndb/ID/GO-2021-0113.json")
-	// Dated back rather than given a tiny TTL: a coarse clock can read the
-	// same instant for the fetch and the next request.
-	if _, err := sqlDB.Exec(sqlDB.Rebind("UPDATE metadata_cache SET fetched_at = ?"), time.Now().Add(-time.Hour).UTC()); err != nil {
-		t.Fatal(err)
-	}
+	awaitClock()
 	updated := `{"id":"GO-2021-0113","modified":"2026-10-27T00:00:00Z"}`
 	db.setFile("/ID/GO-2021-0113.json", updated)
 	if w := serveGoRequest(h, "/vulndb/ID/GO-2021-0113.json"); w.Body.String() != updated {
@@ -159,6 +147,7 @@ func TestGoVulnDB_StaleFallbackWhenUnreachable(t *testing.T) {
 		}
 	}
 
+	awaitClock()
 	db.down.Store(true)
 	for path, want := range files {
 		w := serveGoRequest(h, "/vulndb"+path)
