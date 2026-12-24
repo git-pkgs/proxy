@@ -342,18 +342,18 @@ func TestMavenPomTimeBreaker(t *testing.T) {
 	hang.Store(true)
 
 	h := handler()
-	var first time.Duration
 	for i, p := range poms {
 		start := time.Now()
 		pomAt(h, http.MethodGet, p)
 		took := time.Since(start)
 		if i == 0 {
-			first = took
 			if took < pomTimeWait {
 				t.Errorf("GET %s took %v, want at least %v", p, took, pomTimeWait)
 			}
-		} else if took >= first/2 {
-			t.Errorf("GET %s took %v, want well under the first's %v", p, took, first)
+			// Long from here on so that a slow runner can't pass for a wait.
+			pomTimeWait = 5 * time.Second
+		} else if took >= pomTimeWait {
+			t.Errorf("GET %s took %v, want it not to wait %v", p, took, pomTimeWait)
 		}
 	}
 	// Let each lookup read the database before it is removed.
