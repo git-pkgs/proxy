@@ -71,20 +71,17 @@ func (s *RecordStore) FindArtifact(packagePURL, versionPURL, filename string) (*
 // RecordCachedArtifact writes the package, version and artifact rows of a
 // in one transaction.
 func (s *RecordStore) RecordCachedArtifact(a *records.FetchedArtifact) error {
-	now := time.Now()
 	return s.db.RecordCachedArtifact(
 		&Package{
 			PURL:        a.PackagePURL,
 			Ecosystem:   a.Ecosystem,
 			Name:        a.Name,
 			RegistryURL: sql.NullString{String: a.UpstreamURL, Valid: true},
-			EnrichedAt:  sql.NullTime{Time: now, Valid: true},
 		},
 		&Version{
 			PURL:        a.VersionPURL,
 			PackagePURL: a.PackagePURL,
 			Integrity:   nullString(a.Integrity),
-			EnrichedAt:  sql.NullTime{Time: now, Valid: true},
 		},
 		&Artifact{
 			VersionPURL: a.VersionPURL,

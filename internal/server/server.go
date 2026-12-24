@@ -146,6 +146,12 @@ type Server struct {
 	cooldown    *cooldownView
 	hexSigning  *handler.HexSigning
 
+	// enrichment is the service behind the enrichment API.
+	enrichment *enrichment.Service
+	// pageLookups fills in the metadata the package pages show. Nil leaves
+	// the pages to what is stored.
+	pageLookups *pageLookups
+
 	// proxy is the proxy serve configured, once it has, for Reload.
 	proxy         atomic.Pointer[handler.Proxy]
 	authTransport rotatingTransport
@@ -294,7 +300,8 @@ func (s *Server) Start(listeners ...net.Listener) error {
 // share its cache and reach upstream.osv as the /osv/v1 route does.
 func (s *Server) mountEnrichmentAPI(r chi.Router, proxy *handler.Proxy) {
 	osv := handler.NewOSVHandler(proxy, s.cfg.Upstream.OSV).Routes()
-	apiHandler := s.newAPIHandler(enrichment.New(s.logger, enrichment.WithOSV(osv)))
+	s.enrichment = enrichment.New(s.logger, enrichment.WithOSV(osv))
+	apiHandler := s.newAPIHandler(s.enrichment)
 	r.Get("/api/package/{ecosystem}/*", apiHandler.HandlePackagePath)
 	r.Get("/api/vulns/{ecosystem}/*", apiHandler.HandleVulnsPath)
 	r.Post("/api/outdated", apiHandler.HandleOutdated)
@@ -458,6 +465,7 @@ func (s *Server) serve(listener net.Listener) error {
 	// Start background context (used by mirror jobs and cleanup)
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	s.cancel = bgCancel
+	s.pageLookups = newPageLookups(bgCtx, s.enrichment)
 	s.startGradleBuildCacheEviction(bgCtx)
 
 	// Mirror API endpoints (opt-in via mirror_api config or PROXY_MIRROR_API env)
@@ -1245,6 +1253,7 @@ func (s *Server) showPackage(w http.ResponseWriter, r *http.Request, ecosystem, 
 		http.Error(w, "package not found", http.StatusNotFound)
 		return
 	}
+	s.lookUpPackage(pkg)
 
 	versions, err := s.db.GetVersionsByPackagePURL(pkg.PURL)
 	if err != nil {
@@ -1303,6 +1312,8 @@ func (s *Server) showVersion(w http.ResponseWriter, r *http.Request, ecosystem, 
 		http.Error(w, "version not found", http.StatusNotFound)
 		return
 	}
+	s.lookUpPackage(pkg)
+	s.lookUpVersion(pkg, ver, version)
 
 	artifacts, err := s.db.GetArtifactsByVersionPURL(versionPURL)
 	if err != nil {
