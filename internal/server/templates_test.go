@@ -743,3 +743,24 @@ func TestTemplatesLoadNoThirdPartyAssets(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestBrowseSourceLabelsSizesWithBinaryUnits(t *testing.T) {
+	templates := &Templates{}
+	w := httptest.NewRecorder()
+	data := BrowseSourceData{Ecosystem: "npm", PackageName: "lodash", Version: "4.17.21"}
+	if err := templates.Render(w, "browse_source", data); err != nil {
+		t.Fatalf("rendering browse_source: %v", err)
+	}
+
+	body := w.Body.String()
+	for _, unit := range []string{"' KiB'", "' MiB'"} {
+		if !strings.Contains(body, unit) {
+			t.Errorf("rendered page missing %s", unit)
+		}
+	}
+	for _, unit := range []string{"' KB'", "' MB'"} {
+		if strings.Contains(body, unit) {
+			t.Errorf("rendered page still labels 1024-based sizes %s", unit)
+		}
+	}
+}
