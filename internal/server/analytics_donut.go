@@ -190,9 +190,9 @@ func ringView(stats []database.EcosystemStats, measure donutMeasure, totalBytes 
 	return view
 }
 
-// assignDonutSlots gives every slice its own slot. "Other" always takes the
-// last one, an ecosystem that is also in like keeps the slot it has there, and
-// the rest fill the free slots in sequence.
+// assignDonutSlots gives every slice its own slot. An ecosystem that is also in
+// like keeps the slot it has there, "Other" takes the last one if it is still
+// free, and the rest fill the free slots in sequence.
 func assignDonutSlots(slices, like []DonutSlice) {
 	taken := make(map[int]bool, len(slices))
 	assigned := make([]bool, len(slices))
@@ -207,13 +207,13 @@ func assignDonutSlots(slices, like []DonutSlice) {
 			slots[s.Label] = s.Index
 		}
 	}
-	if last := len(slices) - 1; slices[last].IsOther {
-		take(last, donutSlices-1)
-	}
 	for i := range slices {
-		if slot, ok := slots[slices[i].Label]; ok && !assigned[i] && !taken[slot] {
+		if slot, ok := slots[slices[i].Label]; ok && !slices[i].IsOther && !taken[slot] {
 			take(i, slot)
 		}
+	}
+	if last := len(slices) - 1; slices[last].IsOther && !taken[donutSlices-1] {
+		take(last, donutSlices-1)
 	}
 	next := 0
 	for i := range slices {

@@ -170,9 +170,10 @@ func TestCacheDonutViewRanksByCacheSizeAndKeepsSlots(t *testing.T) {
 	}
 }
 
-// Every slice needs a slot of its own, also when the two rings fold different
-// ecosystems into "Other".
-func TestCacheDonutViewSlotsStayUnique(t *testing.T) {
+// The download ring has six ecosystems and no "Other", so one of them holds the
+// slot "Other" would take in the cache ring. It keeps that slot there too, and
+// every slice still has a slot of its own.
+func TestCacheDonutViewKeepsSlotsNextToOther(t *testing.T) {
 	names := []string{"npm", "pypi", "maven", "cargo", "gem", "golang", "nuget"}
 	stats := make([]database.EcosystemStats, len(names))
 	var downloaded, cached int64
@@ -197,12 +198,14 @@ func TestCacheDonutViewSlotsStayUnique(t *testing.T) {
 		}
 		seen[s.Index] = s.Label
 	}
-	if seen[donutSlices-1] != otherSliceLabel {
-		t.Errorf("last slot went to %q, want %q", seen[donutSlices-1], otherSliceLabel)
+	if last := view.Slices[len(view.Slices)-1]; !last.IsOther {
+		t.Fatalf("expected the cache ring to end in %q, got %+v", otherSliceLabel, last)
 	}
 	for _, s := range downloads.Slices {
-		if s.Label == "maven" && seen[s.Index] != "maven" {
-			t.Errorf("maven moved from slot %d", s.Index)
+		for _, c := range view.Slices {
+			if c.Label == s.Label && c.Index != s.Index {
+				t.Errorf("%s moved from slot %d to %d", s.Label, s.Index, c.Index)
+			}
 		}
 	}
 }
