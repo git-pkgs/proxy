@@ -160,6 +160,33 @@ func (db *DB) StoreVersionLookup(purl string, m *VersionMetadata, at time.Time) 
 	return nil
 }
 
+// LookupFile is a cached upstream file of a package or version that has no
+// lookup stored since some time.
+type LookupFile struct {
+	PackagePURL string `db:"package_purl"`
+	VersionPURL string `db:"version_purl"`
+	UpstreamURL string `db:"upstream_url"`
+}
+
+// FilesDueLookup returns the cached upstream files of an ecosystem whose
+// package or version has no lookup stored since before.
+func (db *DB) FilesDueLookup(ecosystem string, before time.Time) ([]LookupFile, error) {
+	var files []LookupFile
+	err := db.Select(&files, db.Rebind(`
+		SELECT v.package_purl, a.version_purl, a.upstream_url
+		FROM artifacts a
+		JOIN versions v ON v.purl = a.version_purl
+		JOIN packages p ON p.purl = v.package_purl
+		WHERE p.ecosystem = ? AND a.storage_path IS NOT NULL AND a.source = ?
+		  AND (p.enriched_at IS NULL OR p.enriched_at < ? OR v.enriched_at IS NULL OR v.enriched_at < ?)
+		ORDER BY a.upstream_url
+	`), ecosystem, SourceUpstream, before.UTC(), before.UTC())
+	if err != nil {
+		return nil, fmt.Errorf("listing files due a lookup: %w", err)
+	}
+	return files, nil
+}
+
 // Version queries
 
 func (db *DB) GetVersionByPURL(purl string) (*Version, error) {
