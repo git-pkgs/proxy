@@ -181,12 +181,12 @@ func (h *CargoHandler) filterOptions() cargo.Options {
 // the index cache with handleIndex. Entries published before crates.io
 // recorded pubtime have none. A cached index that doesn't list the version
 // is fetched again (readListed). seen is called with each index read, and
-// with nil for a stale one.
+// with nil for a copy past its TTL.
 func (h *CargoHandler) publishTime(r *http.Request, name, version string, seen func(index []byte)) (time.Time, bool, error) {
 	upstreamURL := fmt.Sprintf("%s/%s", h.indexURL, h.buildIndexPath(name))
 	listed, err := readListed(r.Context(), h.proxy, "cargo", h.indexKey(name), upstreamURL, "text/plain", "",
 		func(res metadataResult) (listedTime, bool, error) {
-			if res.stale {
+			if res.stale || res.refreshing {
 				seen(nil)
 			} else {
 				seen(res.body)
@@ -199,8 +199,8 @@ func (h *CargoHandler) publishTime(r *http.Request, name, version string, seen f
 
 // declaredDigest returns the SHA-256 the index lists for a crate, as a digest
 // for ArtifactRequest. An empty one leaves the crate unchecked: the index
-// doesn't list a usable one, or couldn't be read, or upstream failed and the
-// metadata cache served a stale copy, which another upstream may have sent.
+// doesn't list a usable one, or couldn't be read, or the metadata cache served
+// a copy past its TTL, which another upstream may have sent.
 // A cached crate is checked only against an index the metadata cache holds
 // within its TTL.
 func (h *CargoHandler) declaredDigest(r *http.Request, name, version, cacheFilename string) string {
@@ -213,8 +213,8 @@ func (h *CargoHandler) declaredDigest(r *http.Request, name, version, cacheFilen
 	}
 	upstreamURL := fmt.Sprintf("%s/%s", h.indexURL, h.buildIndexPath(name))
 	res := h.proxy.fetchMetadataDocument(r.Context(), "cargo", key, upstreamURL, "text/plain", nil)
-	if res.err != nil || res.stale {
-		if err := cmp.Or(res.err, res.upstreamErr); !errors.Is(err, ErrUpstreamNotFound) {
+	if res.err != nil || res.stale || res.refreshing {
+		if err := cmp.Or(res.err, res.upstreamErr); err != nil && !errors.Is(err, ErrUpstreamNotFound) {
 			h.proxy.Logger.Warn("cargo: could not read the index, serving the crate unchecked",
 				"crate", name, "version", version, "error", err)
 		}

@@ -1941,6 +1941,9 @@ type metadataResult struct {
 	// fromCache is set when the body is a stored copy within its TTL, read
 	// without asking upstream.
 	fromCache bool
+	// refreshing is set, with fromCache, when the body is a copy past its TTL
+	// that lookupWhileRefreshing served while upstream is asked again.
+	refreshing bool
 	// entry is the cache row of the stored document, for a lookup that
 	// leaves the document in storage (see storedMetadata). body is
 	// nil then.

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,21 +14,26 @@ import (
 )
 
 // cargoDigestTest is a CargoHandler whose upstream serves index for every
-// crate, or 404 when it is empty, and counts its requests.
+// crate, or 404 when it is empty, and counts its requests. While held is set,
+// requests wait until it is closed.
 type cargoDigestTest struct {
 	*CargoHandler
 	fetcher  *mockFetcher
 	index    string
 	requests int
+	held     chan struct{}
 }
 
 func newCargoDigestTest(t *testing.T, index, cooldownDefault string) *cargoDigestTest {
 	t.Helper()
 	proxy, _, _, fetcher := setupTestProxy(t)
-	c := &cargoDigestTest{NewCargoHandler(proxy, "http://proxy.test", "", ""), fetcher, index, 0}
+	c := &cargoDigestTest{CargoHandler: NewCargoHandler(proxy, "http://proxy.test", "", ""), fetcher: fetcher, index: index}
 	proxy.Cooldown = &cooldown.Config{Default: cooldownDefault}
 	proxy.HTTPClient = &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
 		c.requests++
+		if c.held != nil {
+			<-c.held
+		}
 		w := httptest.NewRecorder()
 		if c.index == "" {
 			w.WriteHeader(http.StatusNotFound)
@@ -91,8 +97,9 @@ func TestCargoDownloadWithoutADeclaredSHA256(t *testing.T) {
 }
 
 // TestCargoDownloadWithACachedIndex checks that an index cached within its
-// TTL decides whether a cached crate is fetched again, and that a stale one,
-// which a previous upstream may have sent, refuses nothing.
+// TTL decides whether a cached crate is fetched again, and that a stale one
+// or one served while it is refreshed, which a previous upstream may have
+// sent, refuses nothing.
 func TestCargoDownloadWithACachedIndex(t *testing.T) {
 	for _, window := range []string{"", "7d"} {
 		c := newCargoDigestTest(t, cargoIndexLine("1.0.0", sha256Hex("new")), window)
@@ -112,6 +119,17 @@ func TestCargoDownloadWithACachedIndex(t *testing.T) {
 		if c.requests != 2 {
 			t.Errorf("cooldown %q: index requests with a stale index = %d, want 2", window, c.requests)
 		}
+
+		c = newCargoDigestTest(t, cargoIndexLine("1.0.0", sha256Hex("old")), window)
+		c.proxy.CacheMetadata, c.proxy.MetadataTTL, c.proxy.MetadataStaleMaxAge = true, time.Hour, 24*time.Hour
+		wantStatus(t, serveGet(t, c.Routes(), "/de/mo/demo"), http.StatusOK, "")
+		expireCachedMetadata(t, c.proxy, "cargo", "demo")
+		c.held = make(chan struct{})
+		release := sync.OnceFunc(func() { close(c.held) })
+		time.AfterFunc(10*time.Second, release) // a download that waits for it fails
+		c.wantDownload(t, "new", "new")
+		release()
+		c.proxy.WaitForDetached()
 	}
 }
 

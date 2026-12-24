@@ -243,6 +243,32 @@ func TestPyPIDownloadIsNotCheckedAgainstAStaleDocument(t *testing.T) {
 	}
 }
 
+// TestPyPIDownloadIsNotCheckedAgainstADocumentBeingRefreshed checks the same
+// for a document past its TTL that metadata_refresh_wait serves while the
+// JSON API is asked again. Cooldown still reads the upload time from it.
+func TestPyPIDownloadIsNotCheckedAgainstADocumentBeingRefreshed(t *testing.T) {
+	for _, window := range []string{"", "7d"} {
+		upstream := newHeldUpstream(t, pypiDigestJSON("old upstream"))
+		proxy, _, _, fetcher := setupTestProxy(t)
+		t.Cleanup(func() {
+			upstream.release()
+			proxy.WaitForDetached()
+		})
+		proxy.HTTPClient = upstream.Client()
+		proxy.Cooldown = &cooldown.Config{Default: window}
+		proxy.CacheMetadata, proxy.MetadataTTL, proxy.MetadataStaleMaxAge = true, time.Hour, 24*time.Hour
+		handler := &PyPIHandler{proxy: proxy, upstreamURL: upstream.URL, downloadURL: upstream.URL, proxyURL: "http://localhost"}
+		if _, _, err := proxy.FetchOrCacheMetadata(t.Context(), "pypi", "demo/json", handler.jsonURL("demo")); err != nil {
+			t.Fatal(err)
+		}
+		expireCachedMetadata(t, proxy, "pypi", "demo/json")
+		upstream.hold()
+		time.AfterFunc(10*time.Second, upstream.release) // a download that waits for it fails
+
+		wantPyPIFile(t, pypiDigestGet(t, handler.Routes(), fetcher, "new upstream"), "new upstream")
+	}
+}
+
 func pypiStaleMetadataSetup(t *testing.T, uploadedAt time.Duration) (handler *PyPIHandler, setStatus func(int), jsonRequests *atomic.Int64, fetcher *mockFetcher) {
 	t.Helper()
 	var mu sync.Mutex
