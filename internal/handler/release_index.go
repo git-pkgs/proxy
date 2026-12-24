@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/md5"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/xml"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -17,7 +19,7 @@ import (
 
 // APT and RPM repositories have a release file (InRelease, Release,
 // repomd.xml, ALT's base/release) that lists the sha256 of each index file,
-// or for ALT its BLAKE2b. Clients fetch the
+// or for ALT its BLAKE2b or MD5. Clients fetch the
 // release file first and reject an index that doesn't match it. Each file
 // has its own metadata cache entry and TTL, so without care a client could
 // get a cached release file and a freshly fetched index, or the reverse.
@@ -56,19 +58,37 @@ func (p *Proxy) readCachedRelease(ctx context.Context, ecosystem, cacheKey strin
 	return &cachedRelease{ecosystem: ecosystem, cacheKey: cacheKey, body: body, fetchedAt: entry.FetchedAt}
 }
 
-// listedSum is the checksum a release file lists for an index: hex is its
-// sha256, or its BLAKE2b-512 when blake2b is set.
+// sumKind is the hash a release file lists an index by.
+type sumKind int
+
+const (
+	sumSHA256 sumKind = iota
+	sumBLAKE2b
+	sumMD5
+)
+
+// listedSum is the checksum a release file lists for an index.
 type listedSum struct {
-	hex     string
-	blake2b bool
+	hex  string
+	kind sumKind
+}
+
+// of returns body's checksum of s's kind.
+func (s listedSum) of(body []byte) string {
+	switch s.kind {
+	case sumBLAKE2b:
+		return blake2bHex(body)
+	case sumMD5:
+		sum := md5.Sum(body)
+		return hex.EncodeToString(sum[:])
+	default:
+		sum := sha256.Sum256(body)
+		return hex.EncodeToString(sum[:])
+	}
 }
 
 func (s listedSum) matches(body []byte) bool {
-	if s.blake2b {
-		return blake2bHex(body) == s.hex
-	}
-	sum := sha256.Sum256(body)
-	return hex.EncodeToString(sum[:]) == s.hex
+	return s.of(body) == s.hex
 }
 
 func blake2bHex(body []byte) string {
@@ -76,11 +96,11 @@ func blake2bHex(body []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// knownBLAKE2b is the BLAKE2b-512 of the document a cache row records under
+// knownSum is a checksum of the document a cache row records under
 // contentDigest.
-type knownBLAKE2b struct {
+type knownSum struct {
 	contentDigest string
-	hex           string
+	sum           listedSum
 }
 
 // proxyListedIndex serves an index file that release lists with the
@@ -98,13 +118,17 @@ func (p *Proxy) proxyListedIndex(w http.ResponseWriter, r *http.Request, upstrea
 	}
 	p.recordMetadataCacheMiss(ecosystem)
 	res := p.refreshMetadata(r.Context(), ecosystem, cacheKey, upstreamURL, "*/*", "identity", nil)
+	if errors.Is(res.err, ErrMetadataTooLarge) {
+		p.proxyMetadataStream(w, r, upstreamURL, "identity", "*/*")
+		return
+	}
 	if res.err != nil {
 		p.writeMetadataFetchError(w, res.err)
 		return
 	}
 	matches := want.matches(res.body)
-	if want.blake2b && matches && strings.HasPrefix(res.digest, "sha256:") {
-		p.sharedProxy().indexBLAKE2b.Store(ecosystem+"\x00"+cacheKey, knownBLAKE2b{contentDigest: res.digest, hex: want.hex})
+	if want.kind != sumSHA256 && matches && strings.HasPrefix(res.digest, "sha256:") {
+		p.sharedProxy().indexSums.Store(ecosystem+"\x00"+cacheKey, knownSum{contentDigest: res.digest, sum: want})
 	}
 	if !res.stale && !matches {
 		p.Logger.Info("index does not match the cached release file, expiring it",
@@ -117,27 +141,27 @@ func (p *Proxy) proxyListedIndex(w http.ResponseWriter, r *http.Request, upstrea
 }
 
 // entryMatchesListing reports whether the document entry records is the one
-// want lists. Rows record a sha256, so a BLAKE2b listing is checked against
-// the stored bytes, once per document: the result is remembered by the row's
-// digest.
+// want lists. Rows record a sha256, so another kind of listing is checked
+// against the stored bytes, once per document: the result is remembered by
+// the row's digest.
 func (p *Proxy) entryMatchesListing(ctx context.Context, ecosystem, cacheKey string, entry *records.MetadataEntry, want listedSum) bool {
-	if !want.blake2b {
+	if want.kind == sumSHA256 {
 		return entry.ContentDigest == "sha256:"+want.hex
 	}
 	key := ecosystem + "\x00" + cacheKey
-	known := &p.sharedProxy().indexBLAKE2b
+	known := &p.sharedProxy().indexSums
 	if v, ok := known.Load(key); ok {
-		if k := v.(knownBLAKE2b); k.contentDigest == entry.ContentDigest {
-			return k.hex == want.hex
+		if k := v.(knownSum); k.contentDigest == entry.ContentDigest && k.sum.kind == want.kind {
+			return k.sum.hex == want.hex
 		}
 	}
 	body, _, err := p.readCachedMetadata(ctx, entry, nil)
 	if err != nil || !matchesEntryDigest(entry, body) {
 		return false
 	}
-	sum := blake2bHex(body)
-	known.Store(key, knownBLAKE2b{contentDigest: entry.ContentDigest, hex: sum})
-	return sum == want.hex
+	got := listedSum{hex: want.of(body), kind: want.kind}
+	known.Store(key, knownSum{contentDigest: entry.ContentDigest, sum: got})
+	return got.hex == want.hex
 }
 
 // releaseLineMax bounds a line of a Release file.
@@ -149,18 +173,17 @@ func DebianReleaseSHA256(release []byte, rel string) string {
 	return releaseSum(release, "SHA256:", rel)
 }
 
-// blake2bHexLen is the length of a BLAKE2b-512 checksum in hex.
-const blake2bHexLen = 128
-
-// ALTReleaseBLAKE2b returns the BLAKE2b-512 an ALT Linux base/release file
-// lists for rel, a path relative to the directory that holds base/, or "".
-// These files list MD5 and BLAKE2b only.
-func ALTReleaseBLAKE2b(release []byte, rel string) string {
-	sum := releaseSum(release, "BLAKE2b:", rel)
-	if len(sum) != blake2bHexLen {
-		return ""
+// altReleaseSum returns the checksum an ALT Linux base/release file lists
+// for rel, a path relative to the directory that holds base/: its
+// BLAKE2b-512, or its MD5 where the file lists MD5 only, as older branches do.
+func altReleaseSum(release []byte, rel string) listedSum {
+	if sum := releaseSum(release, "BLAKE2b:", rel); len(sum) == hex.EncodedLen(blake2b.Size) {
+		return listedSum{hex: sum, kind: sumBLAKE2b}
 	}
-	return sum
+	if sum := releaseSum(release, "MD5Sum:", rel); len(sum) == hex.EncodedLen(md5.Size) {
+		return listedSum{hex: sum, kind: sumMD5}
+	}
+	return listedSum{}
 }
 
 // releaseSum returns the checksum a Release file lists for rel in the

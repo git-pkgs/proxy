@@ -2,9 +2,11 @@ package handler
 
 import (
 	"context"
+	"crypto/md5"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -96,6 +98,55 @@ func releaseIndexCases() []releaseIndexCase {
 				return h.Routes(), h.metadataCacheKey
 			},
 		},
+		{
+			name:      "alt base/release with md5 only",
+			ecosystem: "rpm",
+			archive: &releaseArchive{
+				releasePath: "p9/branch/x86_64/base/release",
+				indexPath:   "p9/branch/x86_64/base/pkglist.classic.xz",
+				release: func(index string) string {
+					return "Origin: ALT Linux Team\nSuite: p9\nMD5Sum:\n" +
+						fmt.Sprintf(" %x %d base/pkglist.classic.xz\n", md5.Sum([]byte(index)), len(index)) +
+						"\n-----BEGIN PGP SIGNATURE-----\n\nxx\n-----END PGP SIGNATURE-----\n"
+				},
+			},
+			handler: func(p *Proxy, upstreamURL string) (http.Handler, func(string) string) {
+				h := NewRPMHandlerWithUpstream(p, "http://proxy.test", upstreamURL)
+				return h.Routes(), h.metadataCacheKey
+			},
+		},
+	}
+}
+
+// TestListedIndexOverSizeLimit checks that an index the cached release file
+// lists is still served when it is larger than the metadata size limit.
+func TestListedIndexOverSizeLimit(t *testing.T) {
+	const (
+		release = "p10/branch/x86_64/base/release"
+		index   = "p10/branch/x86_64/base/pkglist.classic.xz"
+	)
+	body := strings.Repeat("x", 4096)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path[1:] {
+		case release:
+			_, _ = fmt.Fprintf(w, "Suite: p10\nBLAKE2b:\n %s %d base/pkglist.classic.xz\n", blake2bHex([]byte(body)), len(body))
+		case index:
+			_, _ = w.Write([]byte(body))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	proxy, _, _, _ := setupTestProxy(t)
+	proxy.CacheMetadata = true
+	proxy.MetadataTTL = time.Hour
+	proxy.MetadataMaxSize = 1024
+	proxy.HTTPClient = upstream.Client()
+	h := NewRPMHandlerWithUpstream(proxy, "http://proxy.test", upstream.URL).Routes()
+
+	getBody(t, h, release)
+	if got := getBody(t, h, index); got != body {
+		t.Errorf("index is %d bytes, want %d", len(got), len(body))
 	}
 }
 
@@ -315,7 +366,7 @@ func TestALTIndexCheckedAgainstStoredBytes(t *testing.T) {
 
 	getBody(t, h, release)
 	getBody(t, h, index)
-	proxy.indexBLAKE2b.Clear()
+	proxy.indexSums.Clear()
 	for range 2 {
 		if got := getBody(t, h, index); got != indexBody(0) {
 			t.Fatalf("index = %q", got)

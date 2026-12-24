@@ -180,7 +180,7 @@ func altIndex(path string) bool {
 
 // handleALTIndex proxies the indexes of an ALT Linux apt-rpm repository.
 // base/release follows the metadata TTL, and pkglist.*, srclist.* and
-// release.* follow the BLAKE2b the cached base/release lists for them (see
+// release.* follow the checksum the cached base/release lists for them (see
 // proxyListedIndex). base/release carries its signature inline.
 func (h *RPMHandler) handleALTIndex(w http.ResponseWriter, r *http.Request, path string) {
 	upstreamURL := fmt.Sprintf("%s/%s", h.upstreamURL, path)
@@ -192,7 +192,7 @@ func (h *RPMHandler) handleALTIndex(w http.ResponseWriter, r *http.Request, path
 	release := h.proxy.readCachedRelease(r.Context(), "rpm", h.metadataCacheKey(releasePath))
 	var want listedSum
 	if release != nil {
-		want = listedSum{hex: ALTReleaseBLAKE2b(release.body, "base/"+pathpkg.Base(path)), blake2b: true}
+		want = altReleaseSum(release.body, "base/"+pathpkg.Base(path))
 	}
 	h.proxy.proxyListedIndex(w, r, upstreamURL, "rpm", h.metadataCacheKey(path), release, want)
 }
