@@ -1702,7 +1702,7 @@ Response:
 The proxy serves a web UI under `/ui`. No separate frontend build is needed -- templates and assets are embedded in the binary. `GET /` redirects to `/ui/`. The UI is mounted under its own prefix so a reverse proxy can apply different access rules to it than to the package endpoints (for example, requiring auth for `PathPrefix(/ui)` while leaving `/npm`, `/pypi` etc. open to build machines).
 
 - **Dashboard** (`/ui/`) -- cache stats, popular packages, recently cached artifacts, and vulnerability overview. With `upstream.git` set, a Git Cache tile shows the size and count of cached repositories, which Total Size leaves out. A Cache limits card shows when cached files are evicted: `storage.max_size` and how much of it is used, the `storage.retention` default and ecosystem overrides, how many package overrides there are (their names aren't shown), `keep_latest`, `metadata` and the sweep interval, and `git.max_size` and `git.max_repo_size`, which retention doesn't cover.
-- **Analytics** (`/ui/analytics`) -- accumulated download size as a ring broken down by ecosystem with the total in the middle, the cache size, artifact, package and version counts, a per-ecosystem table, the vulnerability overview, and a Runtime card mirroring every counter `/metrics` exposes. See [Analytics](#analytics).
+- **Analytics** (`/ui/analytics`) -- accumulated download size and cache size as rings broken down by ecosystem with the total in the middle, the artifact, package and version counts, a per-ecosystem table, the vulnerability overview, and a Runtime card mirroring every counter `/metrics` exposes. See [Analytics](#analytics).
 - **Install guide** (`/ui/install`) -- per-ecosystem configuration instructions, so you don't have to look them up here.
 - **Upstreams** (`/ui/upstreams`) -- the upstreams each ecosystem's requests go to, as configured: the config key, the entry name for a map, and the proxy path clients use. Upstream URLs and whether credentials apply aren't shown, since `/ui` has no auth of its own. Each upstream has a status light, and each ecosystem shows its worst:
   - red: its circuit breaker is open, it rate limited the proxy and its requests are held, or at least half of its requests in the last 15 minutes failed (all of them, with fewer than three);
@@ -1786,9 +1786,9 @@ The `ecosystem` label on these six is taken from the package record and normaliz
 
 ### Analytics
 
-`/ui/analytics` reports the accumulated download size as a ring broken down by ecosystem, the cache figures from the dashboard, a per-ecosystem table, the vulnerability overview, and a **Runtime** card covering every remaining metric `/metrics` exposes.
+`/ui/analytics` reports the accumulated download size and the cache size as two rings broken down by ecosystem, the cache figures from the dashboard, a per-ecosystem table, the vulnerability overview, and a **Runtime** card covering every remaining metric `/metrics` exposes.
 
-The ring shows at most six slices, because part-to-whole stops being readable past that. When more ecosystems are active the smallest are folded into a single "Other" slice; the table below lists every one of them, so nothing is hidden, only summarised.
+Each ring shows at most six slices, because part-to-whole stops being readable past that. When more ecosystems are active the smallest are folded into a single "Other" slice; the table below lists every one of them, so nothing is hidden, only summarised.
 
 #### No history is kept
 

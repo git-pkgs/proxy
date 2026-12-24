@@ -19,11 +19,11 @@ var metricSurface = map[string]string{
 	// Database-derived, shown in the donut, the KPI row and the breakdown table.
 	"proxy_ecosystem_downloaded_bytes":   "donut + breakdown table",
 	"proxy_ecosystem_artifact_downloads": "Downloads tile + breakdown table",
-	"proxy_ecosystem_cache_size_bytes":   "breakdown table",
+	"proxy_ecosystem_cache_size_bytes":   "cache donut + breakdown table",
 	"proxy_ecosystem_cached_artifacts":   "breakdown table",
 	"proxy_ecosystem_packages":           "breakdown table",
 	"proxy_ecosystem_versions":           "breakdown table",
-	"proxy_cache_size_bytes":             "Cache size tile",
+	"proxy_cache_size_bytes":             "Cache size tile + cache donut",
 	"proxy_cached_artifacts_total":       "Cached artifacts tile",
 	"proxy_metadata_cache_size_bytes":    "Metadata cache card",
 	"proxy_metadata_cache_entries":       "Metadata cache card",

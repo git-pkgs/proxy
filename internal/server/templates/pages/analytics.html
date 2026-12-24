@@ -47,6 +47,57 @@
 </style>
 {{end}}
 
+{{define "analytics_ring"}}
+<div class="donut-chart p-6 flex flex-col sm:flex-row lg:flex-col xl:flex-row items-center gap-6">
+    <div class="relative shrink-0 w-full max-w-[240px]">
+        <svg class="donut w-full h-auto -rotate-90" viewBox="0 0 {{.Size}} {{.Size}}" role="img"
+             aria-label="{{.Title}}, {{.CenterValue}} in total">
+            {{range .Slices}}
+            <circle class="donut-slice donut-slot-{{.Index}}"
+                    data-slice="{{.Index}}"
+                    data-label="{{.Label}}"
+                    data-value="{{.Value}}"
+                    data-share="{{.SharePct}}"
+                    data-detail="{{.Detail}}"
+                    data-members="{{.Members}}"
+                    cx="{{$.Center}}" cy="{{$.Center}}" r="{{$.Radius}}"
+                    fill="none"
+                    stroke-width="{{$.Stroke}}"
+                    stroke-dasharray="{{.Dash}} {{.Gap}}"
+                    stroke-dashoffset="{{.Offset}}">
+                <title>{{.Label}}: {{.Value}} ({{.SharePct}}%)</title>
+            </circle>
+            {{end}}
+        </svg>
+        <div class="absolute inset-0 flex flex-col items-center justify-center pointer-events-none text-center px-10">
+            <div class="text-3xl font-semibold tracking-tight whitespace-nowrap">{{.CenterValue}}</div>
+            <div class="mt-1 text-xs text-gray-500 dark:text-gray-400 leading-tight">{{.CenterLabel}}</div>
+        </div>
+    </div>
+
+    <!-- Legend: identity never rests on colour alone -->
+    <ul class="w-full min-w-0 flex-1 space-y-1">
+        {{range .Slices}}
+        <li class="legend-row flex items-center gap-3 rounded-lg px-3 py-2 transition-colors"
+            data-slice="{{.Index}}"
+            data-label="{{.Label}}"
+            data-value="{{.Value}}"
+            data-share="{{.SharePct}}"
+            data-detail="{{.Detail}}"
+            data-members="{{.Members}}">
+            <span class="swatch-{{.Index}} h-3 w-3 shrink-0 rounded-sm"></span>
+            <span class="min-w-0 flex-1 truncate text-sm font-medium">
+                {{.Label}}
+                {{- if .IsOther}}<span class="ml-1 font-normal text-gray-500 dark:text-gray-400">({{.Members}})</span>{{end}}
+            </span>
+            <span class="shrink-0 text-sm tabular-nums">{{.Value}}</span>
+            <span class="w-14 shrink-0 text-right text-sm tabular-nums text-gray-500 dark:text-gray-400">{{.SharePct}}%</span>
+        </li>
+        {{end}}
+    </ul>
+</div>
+{{end}}
+
 {{define "content"}}
 <div class="mb-8">
     <h1 class="text-2xl font-semibold">Analytics</h1>
@@ -66,69 +117,37 @@
 </div>
 {{end}}
 
-<div class="bg-white dark:bg-gray-900 rounded-xl shadow-sm border border-gray-200 dark:border-gray-800 mb-4">
-    <div class="px-6 py-4 border-b border-gray-200 dark:border-gray-800">
-        <h2 class="text-lg font-semibold">Download size by ecosystem</h2>
-        <p class="text-sm text-gray-500 dark:text-gray-400 mt-0.5">Bytes served from cache</p>
-    </div>
-    {{if .Donut.HasSlices}}
-    <div class="p-6 flex flex-col lg:flex-row items-center gap-8">
-        <div class="relative shrink-0 w-full max-w-[320px]">
-            <svg class="donut w-full h-auto -rotate-90" viewBox="0 0 {{.Donut.Size}} {{.Donut.Size}}" role="img"
-                 aria-label="Accumulated download size by ecosystem, {{.Donut.CenterValue}} in total">
-                {{range .Donut.Slices}}
-                <circle class="donut-slice donut-slot-{{.Index}}"
-                        data-slice="{{.Index}}"
-                        data-label="{{.Label}}"
-                        data-value="{{.Value}}"
-                        data-share="{{.SharePct}}"
-                        data-downloads="{{.Downloads}}"
-                        data-cache="{{.CacheSize}}"
-                        data-members="{{.Members}}"
-                        cx="{{$.Donut.Center}}" cy="{{$.Donut.Center}}" r="{{$.Donut.Radius}}"
-                        fill="none"
-                        stroke-width="{{$.Donut.Stroke}}"
-                        stroke-dasharray="{{.Dash}} {{.Gap}}"
-                        stroke-dashoffset="{{.Offset}}">
-                    <title>{{.Label}}: {{.Value}} ({{.SharePct}}%)</title>
-                </circle>
-                {{end}}
-            </svg>
-            <div class="absolute inset-0 flex flex-col items-center justify-center pointer-events-none text-center px-10">
-                <div class="text-4xl sm:text-5xl font-semibold tracking-tight">{{.Donut.CenterValue}}</div>
-                <div class="mt-1 text-xs text-gray-500 dark:text-gray-400 leading-tight">{{.Donut.CenterLabel}}</div>
-            </div>
+<div class="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-4">
+    <div class="bg-white dark:bg-gray-900 rounded-xl shadow-sm border border-gray-200 dark:border-gray-800">
+        <div class="px-6 py-4 border-b border-gray-200 dark:border-gray-800">
+            <h2 class="text-lg font-semibold">Download size by ecosystem</h2>
+            <p class="text-sm text-gray-500 dark:text-gray-400 mt-0.5">Bytes served from cache</p>
         </div>
-
-        <!-- Legend: identity never rests on colour alone -->
-        <ul class="w-full flex-1 space-y-1">
-            {{range .Donut.Slices}}
-            <li class="legend-row flex items-center gap-3 rounded-lg px-3 py-2 transition-colors"
-                data-slice="{{.Index}}"
-                data-label="{{.Label}}"
-                data-value="{{.Value}}"
-                data-share="{{.SharePct}}"
-                data-downloads="{{.Downloads}}"
-                data-cache="{{.CacheSize}}"
-                data-members="{{.Members}}">
-                <span class="swatch-{{.Index}} h-3 w-3 shrink-0 rounded-sm"></span>
-                <span class="min-w-0 flex-1 truncate text-sm font-medium">
-                    {{.Label}}
-                    {{- if .IsOther}}<span class="ml-1 font-normal text-gray-500 dark:text-gray-400">({{.Members}})</span>{{end}}
-                </span>
-                <span class="shrink-0 text-sm tabular-nums">{{.Value}}</span>
-                <span class="w-14 shrink-0 text-right text-sm tabular-nums text-gray-500 dark:text-gray-400">{{.SharePct}}%</span>
-            </li>
-            {{end}}
-        </ul>
+        {{if .Donut.HasSlices}}
+        {{template "analytics_ring" .Donut}}
+        {{else if .StatsFailed}}
+        <div class="px-6 py-12 text-center text-gray-500 dark:text-gray-400">
+            Download figures are unavailable — the database query failed. Check the proxy logs.
+        </div>
+        {{else}}
+        <div class="px-6 py-12 text-center text-gray-500 dark:text-gray-400">Nothing has been served from cache yet</div>
+        {{end}}
     </div>
-    {{else if .StatsFailed}}
-    <div class="px-6 py-12 text-center text-gray-500 dark:text-gray-400">
-        Download figures are unavailable — the database query failed. Check the proxy logs.
+    <div class="bg-white dark:bg-gray-900 rounded-xl shadow-sm border border-gray-200 dark:border-gray-800">
+        <div class="px-6 py-4 border-b border-gray-200 dark:border-gray-800">
+            <h2 class="text-lg font-semibold">Cache size by ecosystem</h2>
+            <p class="text-sm text-gray-500 dark:text-gray-400 mt-0.5">Bytes stored now, metadata not included</p>
+        </div>
+        {{if .CacheDonut.HasSlices}}
+        {{template "analytics_ring" .CacheDonut}}
+        {{else if .StatsFailed}}
+        <div class="px-6 py-12 text-center text-gray-500 dark:text-gray-400">
+            Cache figures are unavailable — the database query failed. Check the proxy logs.
+        </div>
+        {{else}}
+        <div class="px-6 py-12 text-center text-gray-500 dark:text-gray-400">No artifacts cached yet</div>
+        {{end}}
     </div>
-    {{else}}
-    <div class="px-6 py-12 text-center text-gray-500 dark:text-gray-400">Nothing has been served from cache yet</div>
-    {{end}}
 </div>
 
 <!-- Cache figures, carried over from the dashboard -->
@@ -169,7 +188,7 @@
 <div class="bg-white dark:bg-gray-900 rounded-xl shadow-sm border border-gray-200 dark:border-gray-800 mb-8 overflow-hidden">
     <div class="px-6 py-4 border-b border-gray-200 dark:border-gray-800">
         <h2 class="text-lg font-semibold">Per-ecosystem breakdown</h2>
-        <p class="text-sm text-gray-500 dark:text-gray-400 mt-0.5">Every ecosystem, including any folded into the ring's "Other" slice</p>
+        <p class="text-sm text-gray-500 dark:text-gray-400 mt-0.5">Every ecosystem, including any folded into a ring's "Other" slice</p>
     </div>
     {{if .Ecosystems}}
     <div class="overflow-x-auto">
@@ -287,27 +306,13 @@
 {{define "scripts"}}
 <script>
   (function () {
-    const donut = document.querySelector('.donut');
-    if (!donut) return;
-
-    const slices = Array.from(donut.querySelectorAll('.donut-slice'));
-    const rows = Array.from(document.querySelectorAll('.legend-row'));
+    const charts = document.querySelectorAll('.donut-chart');
+    if (!charts.length) return;
 
     const tip = document.createElement('div');
     tip.className = 'pointer-events-none fixed z-50 hidden rounded-lg bg-gray-900 dark:bg-gray-100 ' +
                     'px-3 py-2 text-xs text-gray-100 dark:text-gray-900 shadow-lg';
     document.body.appendChild(tip);
-
-    function activate(index) {
-      slices.forEach(s => s.classList.toggle('is-active', s.dataset.slice === index));
-      rows.forEach(r => r.classList.toggle('is-active', r.dataset.slice === index));
-    }
-
-    function clear() {
-      slices.forEach(s => s.classList.remove('is-active'));
-      rows.forEach(r => r.classList.remove('is-active'));
-      tip.classList.add('hidden');
-    }
 
     function line(cls, text) {
       const el = document.createElement('div');
@@ -321,7 +326,7 @@
       tip.replaceChildren(
         line('font-semibold', d.label),
         line('mt-1 tabular-nums whitespace-nowrap', d.value + ' · ' + d.share + '% of total'),
-        line('tabular-nums whitespace-nowrap', d.downloads + ' downloads · ' + d.cache + ' cached')
+        line('tabular-nums whitespace-nowrap', d.detail)
       );
       if (d.members) {
         tip.appendChild(line('mt-1 max-w-[16rem] text-gray-300 dark:text-gray-600', d.members));
@@ -343,12 +348,25 @@
 
     // The arc stroke is a thin ring, so the row is given the same hover
     // behaviour: it is a much larger hit target for the same slice.
-    slices.concat(rows).forEach(el => {
-      el.addEventListener('mouseenter', e => { activate(el.dataset.slice); show(el, e); });
-      el.addEventListener('mousemove', move);
-      el.addEventListener('mouseleave', clear);
+    charts.forEach(chart => {
+      const parts = Array.from(chart.querySelectorAll('.donut-slice, .legend-row'));
+
+      function activate(index) {
+        parts.forEach(p => p.classList.toggle('is-active', p.dataset.slice === index));
+      }
+
+      function clear() {
+        parts.forEach(p => p.classList.remove('is-active'));
+        tip.classList.add('hidden');
+      }
+
+      parts.forEach(el => {
+        el.addEventListener('mouseenter', e => { activate(el.dataset.slice); show(el, e); });
+        el.addEventListener('mousemove', move);
+        el.addEventListener('mouseleave', clear);
+      });
+      chart.querySelector('.donut').addEventListener('mouseleave', clear);
     });
-    donut.addEventListener('mouseleave', clear);
   })();
 </script>
 {{end}}

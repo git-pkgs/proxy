@@ -138,6 +138,78 @@ func TestDonutTinySliceStaysVisible(t *testing.T) {
 	}
 }
 
+// The cache ring ranks by stored bytes, and an ecosystem keeps the slot, and so
+// the hue, that it has in the download ring.
+func TestCacheDonutViewRanksByCacheSizeAndKeepsSlots(t *testing.T) {
+	stats := []database.EcosystemStats{
+		{Ecosystem: "npm", DownloadedBytes: 900, Downloads: 9, CacheSize: 100, Artifacts: 2},
+		{Ecosystem: "pypi", DownloadedBytes: 500, Downloads: 5, CacheSize: 300, Artifacts: 3},
+		{Ecosystem: "maven", CacheSize: 600, Artifacts: 4}, // cached, never served again
+	}
+	view := cacheDonutView(stats, 1000, "1000 B", donutView(stats, 1400, "1.4 KB"))
+
+	want := []struct {
+		label, value, share, detail string
+		index                       int
+	}{
+		{"maven", "600 B", "60.0", "4 artifacts · 0 B downloaded", 2},
+		{"pypi", "300 B", "30.0", "3 artifacts · 500 B downloaded", 1},
+		{"npm", "100 B", "10.0", "2 artifacts · 900 B downloaded", 0},
+	}
+	if len(view.Slices) != len(want) {
+		t.Fatalf("expected %d slices, got %+v", len(want), view.Slices)
+	}
+	for i, w := range want {
+		s := view.Slices[i]
+		if s.Label != w.label || s.Value != w.value || s.SharePct != w.share || s.Detail != w.detail || s.Index != w.index {
+			t.Errorf("slice %d = %+v, want %+v", i, s, w)
+		}
+	}
+	if stats[0].Ecosystem != "npm" {
+		t.Error("the download order of the shared rows was changed")
+	}
+}
+
+// The download ring has six ecosystems and no "Other", so one of them holds the
+// slot "Other" would take in the cache ring. It keeps that slot there too, and
+// every slice still has a slot of its own.
+func TestCacheDonutViewKeepsSlotsNextToOther(t *testing.T) {
+	names := []string{"npm", "pypi", "maven", "cargo", "gem", "golang", "nuget"}
+	stats := make([]database.EcosystemStats, len(names))
+	var downloaded, cached int64
+	for i, name := range names {
+		stats[i] = database.EcosystemStats{Ecosystem: name, CacheSize: int64(100 * (i + 1))}
+		if i < donutSlices { // six slices and no "Other" in the download ring
+			stats[i].DownloadedBytes = int64(100 * (len(names) - i))
+		}
+		downloaded += stats[i].DownloadedBytes
+		cached += stats[i].CacheSize
+	}
+	downloads := donutView(stats, downloaded, "")
+	view := cacheDonutView(stats, cached, "", downloads)
+
+	seen := map[int]string{}
+	for _, s := range view.Slices {
+		if s.Index < 0 || s.Index >= donutSlices {
+			t.Errorf("%s took slot %d, outside the palette", s.Label, s.Index)
+		}
+		if other, ok := seen[s.Index]; ok {
+			t.Errorf("%s and %s share slot %d", other, s.Label, s.Index)
+		}
+		seen[s.Index] = s.Label
+	}
+	if last := view.Slices[len(view.Slices)-1]; !last.IsOther {
+		t.Fatalf("expected the cache ring to end in %q, got %+v", otherSliceLabel, last)
+	}
+	for _, s := range downloads.Slices {
+		for _, c := range view.Slices {
+			if c.Label == s.Label && c.Index != s.Index {
+				t.Errorf("%s moved from slot %d to %d", s.Label, s.Index, c.Index)
+			}
+		}
+	}
+}
+
 func TestDonutViewEmpty(t *testing.T) {
 	if view := donutView(nil, 0, "0 B"); view.HasSlices || len(view.Slices) != 0 {
 		t.Errorf("expected an empty ring, got %+v", view)

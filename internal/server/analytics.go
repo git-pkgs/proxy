@@ -19,6 +19,7 @@ type AnalyticsData struct {
 	Layout
 	Totals          AnalyticsTotals
 	Donut           DonutView
+	CacheDonut      DonutView
 	EnrichmentStats EnrichmentStatsView
 	Ecosystems      []EcosystemRow
 	Metadata        MetadataCacheView
@@ -40,6 +41,7 @@ type AnalyticsTotals struct {
 	DownloadedBytes  int64
 	Downloaded       string
 	Downloads        string
+	CachedBytes      int64
 	CacheSize        string
 	CachedArtifacts  string
 	Packages         string
@@ -213,6 +215,7 @@ func (s *Server) handleAnalytics(w http.ResponseWriter, r *http.Request) {
 	}
 	data.Totals, data.Ecosystems = analyticsView(ecosystems)
 	data.Donut = donutView(ecosystems, data.Totals.DownloadedBytes, data.Totals.Downloaded)
+	data.CacheDonut = cacheDonutView(ecosystems, data.Totals.CachedBytes, data.Totals.CacheSize, data.Donut)
 
 	// The same 60-second snapshot the metadata cache gauges are published
 	// from, so a page load costs no query of its own. A failed read keeps the
@@ -249,12 +252,12 @@ func (s *Server) handleAnalytics(w http.ResponseWriter, r *http.Request) {
 // table rows, preserving the order they arrive in.
 func analyticsView(stats []database.EcosystemStats) (AnalyticsTotals, []EcosystemRow) {
 	var totals AnalyticsTotals
-	var downloads, cacheSize, artifacts, packages, versions int64
+	var downloads, artifacts, packages, versions int64
 
 	for _, e := range stats {
 		totals.DownloadedBytes += e.DownloadedBytes
 		downloads += e.Downloads
-		cacheSize += e.CacheSize
+		totals.CachedBytes += e.CacheSize
 		artifacts += e.Artifacts
 		packages += e.Packages
 		versions += e.Versions
@@ -265,12 +268,12 @@ func analyticsView(stats []database.EcosystemStats) (AnalyticsTotals, []Ecosyste
 
 	totals.Downloaded = formatSize(totals.DownloadedBytes)
 	totals.Downloads = formatCount(downloads)
-	totals.CacheSize = formatSize(cacheSize)
+	totals.CacheSize = formatSize(totals.CachedBytes)
 	totals.CachedArtifacts = formatCount(artifacts)
 	totals.Packages = formatCount(packages)
 	totals.Versions = formatCount(versions)
 	totals.Ecosystems = len(stats)
-	totals.Amplification = formatRatio(totals.DownloadedBytes, cacheSize)
+	totals.Amplification = formatRatio(totals.DownloadedBytes, totals.CachedBytes)
 
 	rows := make([]EcosystemRow, 0, len(stats))
 	for _, e := range stats {
