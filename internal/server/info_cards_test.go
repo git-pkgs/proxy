@@ -17,7 +17,12 @@ func getPage(t *testing.T, ts *testServer, path string) string {
 	if w.Code != http.StatusOK {
 		t.Fatalf("GET %s: status %d", path, w.Code)
 	}
-	return w.Body.String()
+	body := w.Body.String()
+	// A render error is only logged, leaving a 200 with a short body.
+	if !strings.Contains(body, "</html>") {
+		t.Fatalf("GET %s: page did not render fully", path)
+	}
+	return body
 }
 
 func TestInfoCardsHiddenWithoutMetadata(t *testing.T) {
