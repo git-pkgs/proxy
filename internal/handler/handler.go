@@ -310,6 +310,10 @@ type Proxy struct {
 	inFlightMeta    map[string]*inflightMetadata
 	simpleRootFills sync.Map
 
+	// indexSums holds, per ecosystem and metadata cache key, the knownSum
+	// of the index last checked against a BLAKE2b or MD5 listing.
+	indexSums sync.Map
+
 	// metaDetachSlots caps the metadata fetches that keep running after
 	// their caller went away (see coalesceMetadata). Guarded by metaMu
 	// while it is created.

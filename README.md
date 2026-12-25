@@ -778,6 +778,13 @@ sudo dnf clean all
 sudo dnf update
 ```
 
+ALT Linux's apt-rpm repositories are served from the same endpoint. With `upstream.rpm` set to a mirror root such as `https://mirror.yandex.ru`, replace the entries in `/etc/apt/sources.list` with:
+
+```
+rpm [p10] http://localhost:8080/rpm/altlinux p10/branch/x86_64 classic
+rpm [p10] http://localhost:8080/rpm/altlinux p10/branch/noarch classic
+```
+
 ### Alpine / apk
 
 Point `/etc/apk/repositories` at the proxy. The default repository name
