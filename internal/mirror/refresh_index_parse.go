@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 	"github.com/ulikunitz/xz"
@@ -20,6 +21,12 @@ import (
 type indexFile struct {
 	Path   string
 	Digest string
+	// What the index says about the package, where it does: Debian gives no
+	// license or time, Alpine none of these.
+	Summary   string
+	Homepage  string
+	License   string
+	Published time.Time
 }
 
 // maxIndexLine bounds one line of a Debian or Alpine index.
@@ -143,6 +150,10 @@ func parseDebPackages(r io.Reader) ([]indexFile, error) {
 			current.Path = value
 		case "SHA256":
 			current.Digest = "sha256:" + value
+		case "Description":
+			current.Summary = value
+		case "Homepage":
+			current.Homepage = value
 		}
 	}
 	flush()
@@ -197,6 +208,14 @@ func parseRPMPrimary(r io.Reader) ([]indexFile, error) {
 			Location struct {
 				Href string `xml:"href,attr"`
 			} `xml:"location"`
+			Summary string `xml:"summary"`
+			URL     string `xml:"url"`
+			Time    struct {
+				File int64 `xml:"file,attr"`
+			} `xml:"time"`
+			Format struct {
+				License string `xml:"license"`
+			} `xml:"format"`
 		}
 		if err := dec.DecodeElement(&pkg, &start); err != nil {
 			return nil, err
@@ -204,7 +223,15 @@ func parseRPMPrimary(r io.Reader) ([]indexFile, error) {
 		if pkg.Arch == "src" || pkg.Location.Href == "" {
 			continue
 		}
-		file := indexFile{Path: pkg.Location.Href}
+		file := indexFile{
+			Path:     pkg.Location.Href,
+			Summary:  strings.TrimSpace(pkg.Summary),
+			Homepage: strings.TrimSpace(pkg.URL),
+			License:  strings.TrimSpace(pkg.Format.License),
+		}
+		if pkg.Time.File > 0 {
+			file.Published = time.Unix(pkg.Time.File, 0).UTC()
+		}
 		if pkg.Checksum.Type == "sha256" {
 			file.Digest = "sha256:" + strings.TrimSpace(pkg.Checksum.Value)
 		}

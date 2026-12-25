@@ -8,6 +8,7 @@ import (
 
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/enrichment"
+	"github.com/git-pkgs/proxy/internal/mirror"
 )
 
 const (
@@ -25,6 +26,10 @@ const (
 	// pageLookupHeldPrune is the number of held PURLs past which expired
 	// ones are dropped.
 	pageLookupHeldPrune = 1024
+	// pageIndexTimeout bounds one read of an ecosystem's cached repository
+	// indexes, and pageIndexInterval is the least time between two.
+	pageIndexTimeout  = 5 * time.Minute
+	pageIndexInterval = time.Minute
 )
 
 // pageEnricher is the part of enrichment.Service the package pages use.
@@ -62,8 +67,8 @@ func lookupDue(at sql.NullTime) bool {
 }
 
 // begin reports whether a lookup of purl may start now, and holds purl and a
-// slot for it if so.
-func (l *pageLookups) begin(purl string) bool {
+// slot for it if so, for the time the lookup is given.
+func (l *pageLookups) begin(purl string, timeout time.Duration) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := time.Now()
@@ -82,32 +87,66 @@ func (l *pageLookups) begin(purl string) bool {
 			}
 		}
 	}
-	l.held[purl] = now.Add(pageLookupTimeout)
+	l.held[purl] = now.Add(timeout)
 	return true
 }
 
-func (l *pageLookups) end(purl string, ok bool) {
+// end frees the slot of a lookup of purl and holds purl for wait longer.
+func (l *pageLookups) end(purl string, wait time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	<-l.slots
-	if ok {
-		delete(l.held, purl)
+	if wait > 0 {
+		l.held[purl] = time.Now().Add(wait)
 	} else {
-		l.held[purl] = time.Now().Add(pageLookupRetry)
+		delete(l.held, purl)
 	}
 }
 
-// start runs lookup for purl in the background, unless one is running, one
-// failed recently or pageLookupConcurrency are running already.
-func (s *Server) startPageLookup(purl string, lookup func(ctx context.Context) bool) {
+// pageLookup is one kind of background lookup: how long a run may take and
+// how long its key is held after a run that worked.
+type pageLookup struct {
+	timeout time.Duration
+	again   time.Duration
+}
+
+var (
+	registryLookup = pageLookup{timeout: pageLookupTimeout}
+	indexLookup    = pageLookup{timeout: pageIndexTimeout, again: pageIndexInterval}
+)
+
+// startPageLookup runs lookup for key in the background, unless one is
+// running, one failed recently or pageLookupConcurrency are running already.
+func (s *Server) startPageLookup(key string, kind pageLookup, lookup func(ctx context.Context) bool) {
 	l := s.pageLookups
-	if !l.begin(purl) {
+	if !l.begin(key, kind.timeout) {
 		return
 	}
 	s.background.Go(func() {
-		ctx, cancel := context.WithTimeout(l.ctx, pageLookupTimeout)
+		ctx, cancel := context.WithTimeout(l.ctx, kind.timeout)
 		defer cancel()
-		l.end(purl, lookup(ctx))
+		wait := pageLookupRetry
+		if lookup(ctx) {
+			wait = kind.again
+		}
+		l.end(key, wait)
+	})
+}
+
+// lookUpIndexes starts a read of the cached repository indexes of a deb or
+// rpm package's ecosystem, which stores what they say about every cached
+// package of it that has no recent lookup.
+func (s *Server) lookUpIndexes(ecosystem string) {
+	proxy := s.proxy.Load()
+	if proxy == nil {
+		return
+	}
+	s.startPageLookup("index:"+ecosystem, indexLookup, func(ctx context.Context) bool {
+		err := s.newMirror(proxy, 1).StoreIndexMetadata(ctx, ecosystem, time.Now().Add(-pageLookupMaxAge))
+		if err != nil {
+			s.logger.Debug("failed to read package metadata from indexes", "ecosystem", ecosystem, "error", err)
+		}
+		return err == nil
 	})
 }
 
@@ -116,8 +155,12 @@ func (s *Server) lookUpPackage(pkg *database.Package) {
 	if s.pageLookups == nil || !lookupDue(pkg.EnrichedAt) {
 		return
 	}
+	if mirror.ReadsIndexMetadata(pkg.Ecosystem) {
+		s.lookUpIndexes(pkg.Ecosystem)
+		return
+	}
 	purl, ecosystem, name := pkg.PURL, pkg.Ecosystem, pkg.Name
-	s.startPageLookup(purl, func(ctx context.Context) bool {
+	s.startPageLookup(purl, registryLookup, func(ctx context.Context) bool {
 		info, err := s.pageLookups.enricher.EnrichPackage(ctx, ecosystem, name)
 		if err == nil {
 			// A lookup cut short can come back empty without an error.
@@ -150,8 +193,12 @@ func (s *Server) lookUpVersion(pkg *database.Package, ver *database.Version, ver
 	if s.pageLookups == nil || !lookupDue(ver.EnrichedAt) {
 		return
 	}
+	if mirror.ReadsIndexMetadata(pkg.Ecosystem) {
+		s.lookUpIndexes(pkg.Ecosystem)
+		return
+	}
 	purl, ecosystem, name := ver.PURL, pkg.Ecosystem, pkg.Name
-	s.startPageLookup(purl, func(ctx context.Context) bool {
+	s.startPageLookup(purl, registryLookup, func(ctx context.Context) bool {
 		info, err := s.pageLookups.enricher.EnrichVersion(ctx, ecosystem, name, version)
 		if err == nil {
 			err = ctx.Err()

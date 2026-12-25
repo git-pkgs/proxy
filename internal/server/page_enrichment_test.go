@@ -249,6 +249,27 @@ func TestPackagePageRepeatsAnOldLookup(t *testing.T) {
 	}
 }
 
+// deb and rpm packages are described by repository indexes, so their pages
+// ask no registry about them.
+func TestOSPackagePagesStartNoRegistryLookup(t *testing.T) {
+	stub := &stubEnricher{}
+	ts := lookupServer(t, stub)
+	for _, ecosystem := range []string{"deb", "rpm"} {
+		purl := "pkg:" + ecosystem + "/bash"
+		if err := ts.db.UpsertPackage(&database.Package{PURL: purl, Ecosystem: ecosystem, Name: "bash"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := ts.db.UpsertVersion(&database.Version{PURL: purl + "@5.3", PackagePURL: purl}); err != nil {
+			t.Fatal(err)
+		}
+		view(t, ts, "/ui/package/"+ecosystem+"/bash")
+		view(t, ts, "/ui/package/"+ecosystem+"/bash/5.3")
+	}
+	if packages, versions := stub.counts(); packages != 0 || versions != 0 {
+		t.Errorf("registry asked for %d packages and %d versions, want none", packages, versions)
+	}
+}
+
 func TestPageLookupsPastTheLimitStartNone(t *testing.T) {
 	stub := &stubEnricher{wait: make(chan struct{})}
 	ts := lookupServer(t, stub)

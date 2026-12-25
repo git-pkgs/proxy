@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -281,6 +282,16 @@ func debIndexFiles(ctx context.Context, reader refreshIndexes, indexURL string, 
 		if !ok {
 			continue
 		}
+		if reader.storedOnly {
+			// A client fetches the index of its own architecture, which
+			// need not be the one named after the file's.
+			for dir := range indexes {
+				if strings.HasPrefix(dir, component+"/binary-") {
+					wanted[dir] = true
+				}
+			}
+			continue
+		}
 		if dir := component + "/binary-" + c.arch; indexes[dir] != "" {
 			wanted[dir] = true
 			continue
@@ -299,6 +310,9 @@ func debIndexFiles(ctx context.Context, reader refreshIndexes, indexURL string, 
 		rel := indexes[dir]
 		sum := handler.DebianReleaseSHA256(body, rel)
 		listed, err := reader.readIndex(ctx, suite+"/"+rel, sum, parseDebPackages)
+		if reader.storedOnly && errors.Is(err, errIndexNotStored) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -342,6 +356,20 @@ type refreshIndexes struct {
 	m         *Mirror
 	ecosystem string
 	keys      map[string]string
+	// storedOnly reads indexes from the metadata cache alone, and fails for
+	// one that isn't there rather than fetching it.
+	storedOnly bool
+}
+
+var errIndexNotStored = errors.New("index is not in the metadata cache")
+
+// storedBody returns the document cached from url, if it is stored whole.
+func (ix refreshIndexes) storedBody(ctx context.Context, url string) ([]byte, bool) {
+	entry := ix.entry(url)
+	if entry == nil {
+		return nil, false
+	}
+	return ix.storedDocument(ctx, entry)
 }
 
 func (ix refreshIndexes) entry(url string) *database.MetadataCacheEntry {
@@ -432,6 +460,9 @@ func (ix refreshIndexes) readIndex(ctx context.Context, indexURL, sum string, pa
 				}
 			}
 		}
+	}
+	if ix.storedOnly {
+		return nil, fmt.Errorf("%s: %w", indexURL, errIndexNotStored)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, indexURL, nil)
 	if err != nil {
