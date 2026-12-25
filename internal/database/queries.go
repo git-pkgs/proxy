@@ -853,6 +853,41 @@ func (db *DB) GetRecentlyCachedPackages(limit int) ([]RecentPackage, error) {
 	return packages, nil
 }
 
+// AggregateTime scans a timestamp out of an aggregate such as MAX. SQLite
+// loses the column type there and returns the stored text, where lib/pq
+// returns a time.Time.
+type AggregateTime struct {
+	sql.NullTime
+}
+
+var aggregateTimeLayouts = []string{
+	"2006-01-02 15:04:05.999999999 -0700 MST",
+	"2006-01-02 15:04:05.999999999-07:00",
+	time.RFC3339Nano,
+}
+
+// Scan leaves t invalid for text in no known layout, so one odd row does
+// not fail the whole query.
+func (t *AggregateTime) Scan(src any) error {
+	var text string
+	switch v := src.(type) {
+	case string:
+		text = v
+	case []byte:
+		text = string(v)
+	default:
+		return t.NullTime.Scan(src)
+	}
+	t.NullTime = sql.NullTime{}
+	for _, layout := range aggregateTimeLayouts {
+		if parsed, err := time.Parse(layout, text); err == nil {
+			t.NullTime = sql.NullTime{Time: parsed, Valid: true}
+			break
+		}
+	}
+	return nil
+}
+
 type SearchResult struct {
 	Ecosystem     string         `db:"ecosystem"`
 	Name          string         `db:"name"`
@@ -860,7 +895,7 @@ type SearchResult struct {
 	License       sql.NullString `db:"license"`
 	Hits          int64          `db:"hits"`
 	Size          int64          `db:"size"`
-	CachedAt      sql.NullString `db:"cached_at"`
+	CachedAt      AggregateTime  `db:"cached_at"`
 }
 
 func (db *DB) SearchPackages(query string, ecosystem string, limit int, offset int) ([]SearchResult, error) {
@@ -1150,7 +1185,7 @@ type PackageListItem struct {
 	License       sql.NullString `db:"license"`
 	Hits          int64          `db:"hits"`
 	Size          int64          `db:"size"`
-	CachedAt      sql.NullString `db:"cached_at"`
+	CachedAt      AggregateTime  `db:"cached_at"`
 	VulnCount     int64          `db:"vuln_count"`
 }
 
