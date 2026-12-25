@@ -1122,10 +1122,8 @@ func (s *Server) handlePackagesList(w http.ResponseWriter, r *http.Request) {
 			license = pkg.License.String
 		}
 		cachedAt := ""
-		if pkg.CachedAt.Valid && pkg.CachedAt.String != "" {
-			if t, err := time.Parse("2006-01-02 15:04:05.999999999-07:00", pkg.CachedAt.String); err == nil {
-				cachedAt = formatTimeAgo(t)
-			}
+		if pkg.CachedAt.Valid {
+			cachedAt = formatTimeAgo(pkg.CachedAt.Time)
 		}
 		items[i] = SearchResultItem{
 			Ecosystem:       pkg.Ecosystem,
