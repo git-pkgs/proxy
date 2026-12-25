@@ -133,7 +133,7 @@ func (p *Proxy) lookupWhileRefreshing(ctx context.Context, ecosystem, cacheKey, 
 	}
 	metrics.RecordMetadataCacheHit(ecosystem, len(data))
 	metrics.RecordMetadataServedWhileRefreshing(ecosystem)
-	return metadataResult{body: data, contentType: ct, contentEncoding: entry.ContentEncoding, fromCache: true}.describedBy(entry), true
+	return metadataResult{body: data, contentType: ct, contentEncoding: entry.ContentEncoding, fromCache: true, refreshing: true}.describedBy(entry), true
 }
 
 // storedWhileRefreshing is lookupWhileRefreshing for a document left in
