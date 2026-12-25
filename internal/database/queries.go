@@ -160,16 +160,16 @@ func (db *DB) StoreVersionLookup(purl string, m *VersionMetadata, at time.Time) 
 	return nil
 }
 
-// LookupFile is a cached upstream file of a package or version that has no
-// lookup stored since some time.
+// LookupFile is a cached upstream file of a package due a lookup.
 type LookupFile struct {
 	PackagePURL string `db:"package_purl"`
 	VersionPURL string `db:"version_purl"`
 	UpstreamURL string `db:"upstream_url"`
 }
 
-// FilesDueLookup returns the cached upstream files of an ecosystem whose
-// package or version has no lookup stored since before.
+// FilesDueLookup returns every cached upstream file of the packages of an
+// ecosystem that have no lookup stored since before, for themselves or for
+// one of their cached versions. A package is described by all its files.
 func (db *DB) FilesDueLookup(ecosystem string, before time.Time) ([]LookupFile, error) {
 	var files []LookupFile
 	err := db.Select(&files, db.Rebind(`
@@ -178,9 +178,13 @@ func (db *DB) FilesDueLookup(ecosystem string, before time.Time) ([]LookupFile, 
 		JOIN versions v ON v.purl = a.version_purl
 		JOIN packages p ON p.purl = v.package_purl
 		WHERE p.ecosystem = ? AND a.storage_path IS NOT NULL AND a.source = ?
-		  AND (p.enriched_at IS NULL OR p.enriched_at < ? OR v.enriched_at IS NULL OR v.enriched_at < ?)
+		  AND (p.enriched_at IS NULL OR p.enriched_at < ? OR EXISTS (
+		    SELECT 1 FROM versions dv
+		    JOIN artifacts da ON da.version_purl = dv.purl
+		    WHERE dv.package_purl = p.purl AND da.storage_path IS NOT NULL AND da.source = ?
+		      AND (dv.enriched_at IS NULL OR dv.enriched_at < ?)))
 		ORDER BY a.upstream_url
-	`), ecosystem, SourceUpstream, before.UTC(), before.UTC())
+	`), ecosystem, SourceUpstream, before.UTC(), SourceUpstream, before.UTC())
 	if err != nil {
 		return nil, fmt.Errorf("listing files due a lookup: %w", err)
 	}

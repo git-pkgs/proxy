@@ -282,6 +282,16 @@ func debIndexFiles(ctx context.Context, reader refreshIndexes, indexURL string, 
 		if !ok {
 			continue
 		}
+		if reader.storedOnly {
+			// A client fetches the index of its own architecture, which
+			// need not be the one named after the file's.
+			for dir := range indexes {
+				if strings.HasPrefix(dir, component+"/binary-") {
+					wanted[dir] = true
+				}
+			}
+			continue
+		}
 		if dir := component + "/binary-" + c.arch; indexes[dir] != "" {
 			wanted[dir] = true
 			continue
@@ -300,6 +310,9 @@ func debIndexFiles(ctx context.Context, reader refreshIndexes, indexURL string, 
 		rel := indexes[dir]
 		sum := handler.DebianReleaseSHA256(body, rel)
 		listed, err := reader.readIndex(ctx, suite+"/"+rel, sum, parseDebPackages)
+		if reader.storedOnly && errors.Is(err, errIndexNotStored) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}

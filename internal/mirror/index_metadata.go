@@ -28,13 +28,9 @@ type indexMetadata struct {
 	packages map[string]indexedPackage
 }
 
-// StoreIndexMetadata stores what the repository indexes in the metadata
-// cache say about the cached deb or rpm files whose package or version has
-// no lookup stored since before: the summary, homepage and license of each
-// package's newest listed version, and each cached version's own license
-// and time. A file no cached index lists is recorded as looked up with
-// nothing found. Indexes are read from the cache alone, so a repository
-// whose index no client fetched through the proxy is left out.
+// StoreIndexMetadata stores what the cached repository indexes say about
+// the deb or rpm packages due a lookup since before. Indexes are never
+// fetched, and a file none of them lists is still recorded as looked up.
 func (m *Mirror) StoreIndexMetadata(ctx context.Context, ecosystem string, before time.Time) error {
 	if !ReadsIndexMetadata(ecosystem) {
 		return fmt.Errorf("%s packages are not described by a repository index", ecosystem)
@@ -79,6 +75,10 @@ func (m *Mirror) StoreIndexMetadata(ctx context.Context, ecosystem string, befor
 			continue
 		}
 		found.add(files, cached, byRel)
+	}
+	// A read cut short would be stored as nothing found.
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	return m.storeIndexMetadata(due, found)
 }
