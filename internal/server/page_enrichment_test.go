@@ -11,12 +11,15 @@ import (
 
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/enrichment"
+	"github.com/git-pkgs/registries"
 )
 
 type stubEnricher struct {
 	pkg *enrichment.PackageInfo
 	ver *enrichment.VersionInfo
 	err error
+	// verErr, when set, is what version lookups alone fail with.
+	verErr error
 	// wait, when set, holds every lookup until it is closed or the lookup's
 	// context is done.
 	wait chan struct{}
@@ -49,6 +52,9 @@ func (e *stubEnricher) EnrichVersion(ctx context.Context, _, _, _ string) (*enri
 	e.versions++
 	e.mu.Unlock()
 	e.hold(ctx)
+	if e.verErr != nil {
+		return nil, e.verErr
+	}
 	return e.ver, e.err
 }
 
@@ -133,13 +139,13 @@ func TestPackagePageDoesNotWaitForTheLookup(t *testing.T) {
 func TestVersionPageStoresALookupForTheNextView(t *testing.T) {
 	stub := &stubEnricher{
 		pkg: &enrichment.PackageInfo{LatestVersion: "1.4.0"},
-		ver: &enrichment.VersionInfo{License: "WTFPL", PublishedAt: time.Date(2018, 4, 9, 0, 0, 0, 0, time.UTC), Yanked: true},
+		ver: &enrichment.VersionInfo{License: "WTFPL", Yanked: true},
 	}
 	ts := lookupServer(t, stub)
 
 	view(t, ts, "/ui/package/npm/left-pad/1.3.0")
 	body := view(t, ts, "/ui/package/npm/left-pad/1.3.0")
-	for _, want := range []string{"WTFPL", "2018-04-09", "yanked"} {
+	for _, want := range []string{"WTFPL", "yanked"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("second view is missing %q", want)
 		}
@@ -149,17 +155,31 @@ func TestVersionPageStoresALookupForTheNextView(t *testing.T) {
 	}
 }
 
-func TestVersionLookupKeepsStoredPublishTime(t *testing.T) {
-	recorded := time.Date(2018, 4, 9, 12, 0, 0, 0, time.UTC)
-	ts := lookupServer(t, &stubEnricher{ver: &enrichment.VersionInfo{PublishedAt: recorded.AddDate(1, 0, 0)}})
-	if err := ts.db.SetVersionPublishedAt("pkg:npm/left-pad@1.3.0", "pkg:npm/left-pad", recorded); err != nil {
-		t.Fatal(err)
-	}
+// Cooldown reads the stored publish time, so the public registry's is not
+// stored for a version that may have come from another upstream.
+func TestVersionLookupStoresNoPublishTime(t *testing.T) {
+	published := time.Date(2018, 4, 9, 12, 0, 0, 0, time.UTC)
+	ts := lookupServer(t, &stubEnricher{ver: &enrichment.VersionInfo{License: "WTFPL", PublishedAt: published}})
 
 	view(t, ts, "/ui/package/npm/left-pad/1.3.0")
 	stored, err := ts.db.GetVersionByPURL("pkg:npm/left-pad@1.3.0")
-	if err != nil || !stored.PublishedAt.Time.Equal(recorded) || !stored.EnrichedAt.Valid {
-		t.Errorf("stored version = %+v, %v; want published_at %v kept and enriched_at set", stored, err, recorded)
+	if err != nil || stored.PublishedAt.Valid || stored.License.String != "WTFPL" {
+		t.Errorf("stored version = %+v, %v; want the license and no published_at", stored, err)
+	}
+}
+
+func TestVersionTheRegistryLacksIsLookedUpOnce(t *testing.T) {
+	stub := &stubEnricher{verErr: &registries.NotFoundError{Ecosystem: "npm", Name: "left-pad", Version: "1.3.0"}}
+	ts := lookupServer(t, stub)
+
+	view(t, ts, "/ui/package/npm/left-pad/1.3.0")
+	view(t, ts, "/ui/package/npm/left-pad/1.3.0")
+	stored, err := ts.db.GetVersionByPURL("pkg:npm/left-pad@1.3.0")
+	if err != nil || !stored.EnrichedAt.Valid {
+		t.Errorf("stored version = %+v, %v; want enriched_at set", stored, err)
+	}
+	if _, versions := stub.counts(); versions != 1 {
+		t.Errorf("version looked up %d times over two views, want 1", versions)
 	}
 }
 

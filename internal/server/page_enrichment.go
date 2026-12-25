@@ -3,11 +3,13 @@ package server
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"sync"
 	"time"
 
 	"github.com/git-pkgs/proxy/internal/database"
 	"github.com/git-pkgs/proxy/internal/enrichment"
+	"github.com/git-pkgs/registries"
 )
 
 const (
@@ -153,6 +155,9 @@ func (s *Server) lookUpVersion(pkg *database.Package, ver *database.Version, ver
 	purl, ecosystem, name := ver.PURL, pkg.Ecosystem, pkg.Name
 	s.startPageLookup(purl, func(ctx context.Context) bool {
 		info, err := s.pageLookups.enricher.EnrichVersion(ctx, ecosystem, name, version)
+		if errors.Is(err, registries.ErrNotFound) {
+			info, err = nil, nil
+		}
 		if err == nil {
 			err = ctx.Err()
 		}
@@ -162,7 +167,9 @@ func (s *Server) lookUpVersion(pkg *database.Package, ver *database.Version, ver
 		}
 		var found *database.VersionMetadata
 		if info != nil {
-			found = &database.VersionMetadata{License: info.License, Yanked: info.Yanked, PublishedAt: info.PublishedAt}
+			// Cooldown trusts a stored publish time, and this one is the
+			// public registry's, which may not be where the version came from.
+			found = &database.VersionMetadata{License: info.License, Yanked: info.Yanked}
 		}
 		if err := s.db.StoreVersionLookup(purl, found, time.Now()); err != nil {
 			s.logger.Error("failed to store version lookup", "error", err, "purl", purl)
