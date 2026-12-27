@@ -188,6 +188,11 @@ jobs:
               return 1
             fi
           }
+          # YAML can interpret a release name like yes as a boolean.
+          helm template yes deploy/charts/proxy --set networkPolicy.enabled=true \
+            --set 'networkPolicy.from[0].podSelector.matchLabels.role=client' |
+            awk '/app.kubernetes.io\/instance:/ { seen++; if ($2 != "\"yes\"") bad=1 }
+                 END { exit (!seen || bad) }'
           # The container port follows the listen address.
           helm template proxy deploy/charts/proxy --set-string config.data.listen=:9090 |
             grep -F 'containerPort: 9090' >/dev/null
