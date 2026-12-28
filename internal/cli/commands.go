@@ -746,7 +746,15 @@ func outputText(stats *database.CacheStats, popular []database.PopularPackage, r
 	if len(recent) > 0 {
 		fmt.Printf("\nRecently cached:\n")
 		for _, r := range recent {
-			fmt.Printf("  %s/%s@%s (%s, %s)\n", r.Ecosystem, r.Name, r.Version, r.CachedAt.Format("2006-01-02 15:04"), formatSize(r.Size))
+			version := ""
+			switch {
+			case r.Version == "":
+			case r.Ecosystem == "oci":
+				version = ":" + r.Version
+			default:
+				version = "@" + r.Version
+			}
+			fmt.Printf("  %s/%s%s (%s, %s)\n", r.Ecosystem, r.Name, version, r.CachedAt.Format("2006-01-02 15:04"), formatSize(r.Size))
 		}
 	}
 }

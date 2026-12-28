@@ -1,6 +1,7 @@
 package database
 
 import (
+	"database/sql"
 	"fmt"
 	"slices"
 	"testing"
@@ -326,5 +327,67 @@ func TestNoteImageTag(t *testing.T) {
 		// Another image moves the tag.
 		note("sha256:other", now)
 		want("sha256:other", now)
+	})
+}
+
+// The recently cached list has one row per image, carrying its latest tag
+// and the size of all its blobs, among the per-artifact rows of other
+// ecosystems.
+func TestGetRecentlyCachedPackagesGroupsImageBlobs(t *testing.T) {
+	runWithBothDatabases(t, func(t *testing.T, db *DB) {
+		now := time.Now()
+		cache := func(pkgPURL, ecosystem, name, version string, at time.Time) {
+			t.Helper()
+			if err := db.UpsertPackage(&Package{PURL: pkgPURL, Ecosystem: ecosystem, Name: name}); err != nil {
+				t.Fatalf("UpsertPackage: %v", err)
+			}
+			versionPURL := pkgPURL + "@" + version
+			if err := db.UpsertVersion(&Version{PURL: versionPURL, PackagePURL: pkgPURL}); err != nil {
+				t.Fatalf("UpsertVersion: %v", err)
+			}
+			if err := db.UpsertArtifact(&Artifact{
+				VersionPURL: versionPURL, Filename: version, UpstreamURL: "https://example.com/" + version,
+				StoragePath: sql.NullString{String: "/cache/" + name + "/" + version, Valid: true},
+				Size:        sql.NullInt64{Int64: 100, Valid: true},
+				FetchedAt:   sql.NullTime{Time: at, Valid: true},
+			}); err != nil {
+				t.Fatalf("UpsertArtifact: %v", err)
+			}
+		}
+
+		cache("pkg:oci/old/image", "oci", "old/image", "sha256:aa", now.Add(-3*time.Hour))
+		cache("pkg:npm/lodash", "npm", "lodash", "4.17.21", now.Add(-2*time.Hour))
+		for i := range 5 {
+			cache("pkg:oci/kafbat/kafka-ui", "oci", "kafbat/kafka-ui", fmt.Sprintf("sha256:%02d", i), now.Add(-time.Duration(i)*time.Minute))
+		}
+		for tag, seen := range map[string]time.Time{"v1.2.0": now.Add(-time.Hour), "v1.3.0": now} {
+			if err := db.RecordImageTag("pkg:oci/kafbat/kafka-ui", tag, "sha256:00", seen); err != nil {
+				t.Fatalf("RecordImageTag: %v", err)
+			}
+		}
+
+		recent, err := db.GetRecentlyCachedPackages(10)
+		if err != nil {
+			t.Fatalf("GetRecentlyCachedPackages: %v", err)
+		}
+		type row struct {
+			name, version string
+			size          int64
+		}
+		var got []row
+		for _, r := range recent {
+			got = append(got, row{r.Name, r.Version, r.Size})
+		}
+		want := []row{{"kafbat/kafka-ui", "v1.3.0", 500}, {"lodash", "4.17.21", 100}, {"old/image", "", 100}}
+		if !slices.Equal(got, want) {
+			t.Errorf("recent = %+v, want %+v", got, want)
+		}
+		if len(recent) > 0 && now.Sub(recent[0].CachedAt).Abs() > time.Second {
+			t.Errorf("image cached at %v, want its newest blob's %v", recent[0].CachedAt, now)
+		}
+
+		if recent, err = db.GetRecentlyCachedPackages(2); err != nil || len(recent) != 2 || recent[1].Name != "lodash" {
+			t.Errorf("limit 2 gave %+v, %v", recent, err)
+		}
 	})
 }
