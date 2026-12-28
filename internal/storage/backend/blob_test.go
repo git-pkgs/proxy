@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -220,6 +221,20 @@ func TestBlobStoreSurvivesConcurrentDelete(t *testing.T) {
 	dir := t.TempDir()
 	b := openFileBlob(t, dir)
 	storeDuringDeletes(t, b, b)
+}
+
+// MkdirAll reports "file exists" when another process removes the empty
+// directory between its mkdir and its stat, which is how a second instance on
+// a shared mount shows up. Retrying it is as safe as retrying a vanished
+// directory.
+func TestDirVanishedCountsMkdirFileExists(t *testing.T) {
+	mkdirErr := fmt.Errorf("blob (code=Unknown): %w", &fs.PathError{Op: "mkdir", Path: "/data/.healthcheck", Err: syscall.EEXIST})
+	if !dirVanished(mkdirErr) {
+		t.Errorf("dirVanished(%v) = false, want true", mkdirErr)
+	}
+	if dirVanished(&fs.PathError{Op: "open", Path: "/data/x", Err: syscall.EIO}) {
+		t.Error("dirVanished(EIO) = true, want false")
+	}
 }
 
 // The same holds for a Delete by another process sharing the directory, which

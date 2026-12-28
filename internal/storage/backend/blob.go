@@ -402,12 +402,15 @@ func (b *Blob) newWriter(ctx context.Context, path string, opts *blob.WriterOpti
 
 // dirVanished reports whether an error is how the OS reports a directory on
 // the path removed meanwhile: ENOENT on Linux, EINVAL on Darwin and
-// ERROR_ACCESS_DENIED on Windows.
+// ERROR_ACCESS_DENIED on Windows. A mkdir that reports the directory exists
+// is the same event seen from the other side: os.MkdirAll returns that error
+// when the directory is removed between its mkdir and its stat, which a
+// second instance sharing the mount, over NFS for one, can cause.
 func dirVanished(err error) bool {
 	if runtime.GOOS == osWindows && errors.Is(err, fs.ErrPermission) {
 		return true
 	}
-	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.EINVAL)
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrExist) || errors.Is(err, syscall.EINVAL)
 }
 
 func (b *Blob) Open(ctx context.Context, path string) (io.ReadCloser, error) {
