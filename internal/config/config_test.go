@@ -2525,11 +2525,13 @@ func TestCooldownPyPIPatternsFoldSeparators(t *testing.T) {
 	if _, err := conflict.Policy(); err == nil {
 		t.Error("two spellings of one pattern with different durations should be an error")
 	}
-	same := &CooldownConfig{PackagePatterns: map[string]string{
-		"pkg:pypi/zope.*": "7d",
-		"pkg:pypi/zope_*": "7d",
-	}}
-	if _, err := same.Policy(); err != nil {
-		t.Errorf("equal durations should be accepted: %v", err)
+	for _, pair := range [][2]string{{"7d", "7d"}, {"1d", "24h"}} {
+		same := &CooldownConfig{PackagePatterns: map[string]string{
+			"pkg:pypi/zope.*": pair[0],
+			"pkg:pypi/zope_*": pair[1],
+		}}
+		if _, err := same.Policy(); err != nil {
+			t.Errorf("equal durations %v should be accepted: %v", pair, err)
+		}
 	}
 }

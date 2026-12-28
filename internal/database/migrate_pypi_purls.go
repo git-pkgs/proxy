@@ -32,13 +32,17 @@ func migrateFoldPyPIPURLs(db *DB) error {
 	if err != nil {
 		return fmt.Errorf("checking project_components table: %w", err)
 	}
+	hasVulns, err := db.HasTable("vulnerabilities")
+	if err != nil {
+		return fmt.Errorf("checking vulnerabilities table: %w", err)
+	}
 	tx, err := db.Beginx()
 	if err != nil {
 		return fmt.Errorf("starting PyPI PURL migration: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if err := foldPyPIPackages(db, tx); err != nil {
+	if err := foldPyPIPackages(db, tx, hasVulns); err != nil {
 		return err
 	}
 	if err := foldPyPIVersions(db, tx); err != nil {
@@ -60,7 +64,7 @@ type pypiKey struct {
 	PURL string `db:"purl"`
 }
 
-func foldPyPIPackages(db *DB, tx *sqlx.Tx) error {
+func foldPyPIPackages(db *DB, tx *sqlx.Tx, hasVulns bool) error {
 	var rows []pypiKey
 	if err := tx.Select(&rows, `SELECT id, purl FROM packages WHERE purl LIKE 'pkg:pypi/%' ORDER BY id`); err != nil {
 		return fmt.Errorf("listing PyPI packages: %w", err)
@@ -97,11 +101,47 @@ func foldPyPIPackages(db *DB, tx *sqlx.Tx) error {
 			row.ID, row.ID, row.ID, row.ID, row.ID, row.ID, row.ID, row.ID, row.ID, row.ID, row.ID, survivor); err != nil {
 			return fmt.Errorf("merging package %s into %s: %w", row.PURL, folded, err)
 		}
+		if err := moveVulnerabilities(db, tx, hasVulns, row.ID, survivor); err != nil {
+			return fmt.Errorf("moving vulnerabilities of %s: %w", row.PURL, err)
+		}
 		if _, err := tx.Exec(db.Rebind(`DELETE FROM packages WHERE id = ?`), row.ID); err != nil {
 			return fmt.Errorf("removing merged package %s: %w", row.PURL, err)
 		}
 	}
 	return nil
+}
+
+// moveVulnerabilities gives the vulnerability records of the package that is
+// being merged away to the package that survives, which are looked up by name.
+// A vulnerability the survivor already has is not copied again.
+func moveVulnerabilities(db *DB, tx *sqlx.Tx, hasVulns bool, fromID, toID int64) error {
+	if !hasVulns {
+		return nil
+	}
+	var from, to struct {
+		Ecosystem string `db:"ecosystem"`
+		Name      string `db:"name"`
+	}
+	if err := tx.Get(&from, db.Rebind(`SELECT ecosystem, name FROM packages WHERE id = ?`), fromID); err != nil {
+		return err
+	}
+	if err := tx.Get(&to, db.Rebind(`SELECT ecosystem, name FROM packages WHERE id = ?`), toID); err != nil {
+		return err
+	}
+	if from.Name == to.Name {
+		return nil
+	}
+	if _, err := tx.Exec(db.Rebind(`INSERT INTO vulnerabilities
+		(vuln_id, ecosystem, package_name, severity, summary, fixed_version, cvss_score, "references", fetched_at, created_at, updated_at)
+		SELECT v.vuln_id, v.ecosystem, ?, v.severity, v.summary, v.fixed_version, v.cvss_score, v."references", v.fetched_at, v.created_at, v.updated_at
+		FROM vulnerabilities v
+		WHERE v.ecosystem = ? AND v.package_name = ?
+		AND NOT EXISTS (SELECT 1 FROM vulnerabilities x WHERE x.vuln_id = v.vuln_id AND x.ecosystem = v.ecosystem AND x.package_name = ?)`),
+		to.Name, from.Ecosystem, from.Name, to.Name); err != nil {
+		return err
+	}
+	_, err := tx.Exec(db.Rebind(`DELETE FROM vulnerabilities WHERE ecosystem = ? AND package_name = ?`), from.Ecosystem, from.Name)
+	return err
 }
 
 type pypiVersion struct {
@@ -199,7 +239,7 @@ func foldPyPIArtifacts(db *DB, tx *sqlx.Tx) error {
 				size = (SELECT size FROM artifacts WHERE id = ?),
 				content_type = (SELECT content_type FROM artifacts WHERE id = ?),
 				fetched_at = (SELECT fetched_at FROM artifacts WHERE id = ?),
-				hit_count = (SELECT hit_count FROM artifacts WHERE id = ?),
+				hit_count = COALESCE(hit_count, 0) + COALESCE((SELECT hit_count FROM artifacts WHERE id = ?), 0),
 				last_accessed_at = (SELECT last_accessed_at FROM artifacts WHERE id = ?),
 				source = (SELECT source FROM artifacts WHERE id = ?),
 				manifest = (SELECT manifest FROM artifacts WHERE id = ?),
@@ -213,7 +253,7 @@ func foldPyPIArtifacts(db *DB, tx *sqlx.Tx) error {
 			}
 			continue
 		}
-		if _, err := tx.Exec(db.Rebind(`DELETE FROM artifacts WHERE id = ?`), row.ID); err != nil {
+		if err := mergeArtifactInto(db, tx, row.ID, existing.ID); err != nil {
 			return fmt.Errorf("removing duplicate artifact %s %s: %w", row.VersionPURL, row.Filename, err)
 		}
 		if row.StoragePath != nil && *row.StoragePath != "" {
@@ -223,6 +263,16 @@ func foldPyPIArtifacts(db *DB, tx *sqlx.Tx) error {
 		}
 	}
 	return nil
+}
+
+// mergeArtifactInto adds the hits of a duplicate artifact record to the one
+// that is kept and deletes the duplicate.
+func mergeArtifactInto(db *DB, tx *sqlx.Tx, fromID, toID int64) error {
+	if _, err := tx.Exec(db.Rebind(`UPDATE artifacts SET hit_count = COALESCE(hit_count, 0) + COALESCE((SELECT hit_count FROM artifacts WHERE id = ?), 0) WHERE id = ?`), fromID, toID); err != nil {
+		return err
+	}
+	_, err := tx.Exec(db.Rebind(`DELETE FROM artifacts WHERE id = ?`), fromID)
+	return err
 }
 
 type pypiComponent struct {

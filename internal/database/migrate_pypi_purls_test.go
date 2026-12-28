@@ -102,6 +102,23 @@ func seedUnfoldedPyPIRecords(t *testing.T, db *DB) {
 	}
 
 	mustExec(t, db, `UPDATE versions SET yanked = ? WHERE purl = 'pkg:pypi/zope_interface@1.0'`, true)
+
+	// a.whl is cached under both spellings and b.tar.gz only under one.
+	mustExec(t, db, `UPDATE artifacts SET hit_count = 3 WHERE storage_path = 'pypi/zope.interface/1.0/a.whl'`)
+	mustExec(t, db, `UPDATE artifacts SET hit_count = 7 WHERE storage_path = 'pypi/zope_interface/1.0/a.whl'`)
+	mustExec(t, db, `UPDATE artifacts SET hit_count = 5 WHERE storage_path = 'pypi/zope_interface/1.0/b.tar.gz'`)
+
+	// Vulnerabilities are looked up by package name. CVE-1 is known under
+	// both spellings, CVE-2 only under the one that is merged away.
+	for _, v := range []struct{ id, name string }{
+		{"CVE-1", "zope.interface"},
+		{"CVE-1", "zope_interface"},
+		{"CVE-2", "zope_interface"},
+		{"CVE-3", "requests"},
+	} {
+		mustExec(t, db, `INSERT INTO vulnerabilities (vuln_id, ecosystem, package_name, severity, created_at, updated_at)
+			VALUES (?, 'pypi', ?, 'HIGH', ?, ?)`, v.id, v.name, now, now)
+	}
 }
 
 func checkFoldedPyPIRecords(t *testing.T, db *DB) {
@@ -161,6 +178,18 @@ func checkFoldedPyPIRecords(t *testing.T, db *DB) {
 		cached[0].FetchedAt == nil || cached[0].ContentHash == nil || *cached[0].ContentHash != "sha256-b.tar.gz" ||
 		cached[0].Size == nil || *cached[0].Size != int64(len("b.tar.gz")) {
 		t.Errorf("b.tar.gz = %+v, want the cached copy kept with its path, fetch time, hash and size", cached)
+	}
+	// Hits from both copies are kept, whichever copy lost the merge.
+	if got := column[int64](t, db, `SELECT hit_count FROM artifacts WHERE filename = 'a.whl' AND version_purl = 'pkg:pypi/zope-interface@1.0'`); !slices.Equal(got, []int64{10}) {
+		t.Errorf("a.whl hit_count = %v, want 10", got)
+	}
+	if got := column[int64](t, db, `SELECT hit_count FROM artifacts WHERE filename = 'b.tar.gz'`); !slices.Equal(got, []int64{5}) {
+		t.Errorf("b.tar.gz hit_count = %v, want 5", got)
+	}
+	// The merged-away name's vulnerabilities follow the surviving package.
+	if got := column[string](t, db, `SELECT vuln_id || ' ' || package_name FROM vulnerabilities ORDER BY vuln_id, package_name`); !slices.Equal(got, []string{
+		"CVE-1 zope.interface", "CVE-2 zope.interface", "CVE-3 requests"}) {
+		t.Errorf("vulnerabilities = %v", got)
 	}
 	if got := column[string](t, db, `SELECT storage_path FROM artifacts WHERE filename = 'a.whl'`); !slices.Equal(got, []string{"pypi/zope.interface/1.0/a.whl"}) {
 		t.Errorf("kept a.whl at %v, want the first copy's path unchanged", got)

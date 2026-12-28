@@ -349,13 +349,24 @@ func (c *CooldownConfig) NormalizedPackagePatterns() (map[string]string, error) 
 		if name, ok := strings.CutPrefix(glob, pypiPrefix); ok {
 			key = pypiPrefix + pypiSeparatorRun.ReplaceAllString(name, "-")
 		}
-		if prev, dup := source[key]; dup && c.PackagePatterns[prev] != c.PackagePatterns[glob] {
+		if prev, dup := source[key]; dup && !sameCooldownDuration(c.PackagePatterns[prev], c.PackagePatterns[glob]) {
 			return nil, fmt.Errorf("package_patterns %q and %q are the same pattern with different durations", prev, glob)
 		}
 		source[key] = glob
 		folded[key] = c.PackagePatterns[glob]
 	}
 	return folded, nil
+}
+
+// sameCooldownDuration reports whether two duration strings mean the same
+// duration, so "1d" and "24h" are equal. Strings that don't parse compare as text.
+func sameCooldownDuration(a, b string) bool {
+	da, errA := cooldown.ParseDuration(a)
+	db, errB := cooldown.ParseDuration(b)
+	if errA != nil || errB != nil {
+		return a == b
+	}
+	return da == db
 }
 
 // Shortest returns the shortest cooldown configured anywhere, by default,
