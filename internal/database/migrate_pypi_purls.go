@@ -24,18 +24,9 @@ func foldedPyPIPURL(old string) string {
 	return old
 }
 
-// migrateFoldPyPIPURLs re-keys the PyPI records written before purl folded
-// runs of "-", "_" and "." in a name to one dash. Files named zope.interface-*
-// and zope_interface-* were stored under two packages; the handler now looks
-// both up as pkg:pypi/zope-interface, so cached artifacts, publish times and
-// project components stored under the old spellings would not be found.
-//
-// Rows that end up under the same key are merged: the surviving row keeps its
-// own values and takes the other's where it has none, its versions and
-// artifacts are repointed, and the storage path of an artifact it already has
-// is queued for deletion. Storage paths are not rewritten, so cached files
-// stay where they are. Rows already in the folded form are left alone, so
-// running it again changes nothing.
+// migrateFoldPyPIPURLs re-keys PyPI records stored under the old spellings of a
+// name (zope.interface, zope_interface) to the folded purl, merging rows that
+// end up under the same key. Rerunning it changes nothing.
 func migrateFoldPyPIPURLs(db *DB) error {
 	hasComponents, err := db.HasTable("project_components")
 	if err != nil {

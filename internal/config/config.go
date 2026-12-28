@@ -331,6 +331,33 @@ func (c *CooldownConfig) NormalizedPackages() map[string]string {
 	return normalized
 }
 
+var pypiSeparatorRun = regexp.MustCompile(`[-_.]+`)
+
+// NormalizedPackagePatterns returns the package patterns with the name of each
+// pkg:pypi/ pattern folded the way the PyPI PURL keys are: a run of "-", "_"
+// and "." becomes one "-". Two patterns that fold to the same text but have
+// different durations are an error.
+func (c *CooldownConfig) NormalizedPackagePatterns() (map[string]string, error) {
+	if c == nil || c.PackagePatterns == nil {
+		return nil, nil
+	}
+	const pypiPrefix = "pkg:pypi/"
+	folded := make(map[string]string, len(c.PackagePatterns))
+	source := make(map[string]string, len(c.PackagePatterns))
+	for _, glob := range slices.Sorted(maps.Keys(c.PackagePatterns)) {
+		key := glob
+		if name, ok := strings.CutPrefix(glob, pypiPrefix); ok {
+			key = pypiPrefix + pypiSeparatorRun.ReplaceAllString(name, "-")
+		}
+		if prev, dup := source[key]; dup && c.PackagePatterns[prev] != c.PackagePatterns[glob] {
+			return nil, fmt.Errorf("package_patterns %q and %q are the same pattern with different durations", prev, glob)
+		}
+		source[key] = glob
+		folded[key] = c.PackagePatterns[glob]
+	}
+	return folded, nil
+}
+
 // Shortest returns the shortest cooldown configured anywhere, by default,
 // ecosystem, package or package pattern, or 0 when none is. Unparsable
 // durations are left out; Validate reports them.
@@ -372,7 +399,8 @@ func (c *CooldownConfig) Longest(ecosystem string) time.Duration {
 			longest = max(longest, parse(s))
 		}
 	}
-	for glob, s := range c.PackagePatterns {
+	patterns, _ := c.NormalizedPackagePatterns()
+	for glob, s := range patterns {
 		if globMatchesPrefix(glob, prefix) {
 			longest = max(longest, parse(s))
 		}
