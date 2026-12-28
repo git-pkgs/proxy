@@ -396,7 +396,11 @@ func (b *Blob) newWriter(ctx context.Context, path string, opts *blob.WriterOpti
 		if err == nil || attempt == newWriterAttempts || !dirVanished(err) {
 			return w, err
 		}
-		time.Sleep(time.Duration(attempt) * newWriterBackoff)
+		select {
+		case <-ctx.Done():
+			return nil, err
+		case <-time.After(time.Duration(attempt) * newWriterBackoff):
+		}
 	}
 }
 
