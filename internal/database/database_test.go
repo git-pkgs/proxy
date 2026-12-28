@@ -558,6 +558,14 @@ func TestGetRecentlyCachedPackages(t *testing.T) {
 		if recent[0].Name != "recent1" {
 			t.Errorf("expected first recent package to be recent1, got %s", recent[0].Name)
 		}
+
+		// SQLite reads a negative limit as no limit; Postgres rejects it.
+		if db.Dialect() != DialectPostgres {
+			recent, err = db.GetRecentlyCachedPackages(-1)
+			if err != nil || len(recent) != 3 {
+				t.Errorf("limit -1 gave %d packages, %v; want all 3", len(recent), err)
+			}
+		}
 	})
 }
 

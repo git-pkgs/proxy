@@ -819,6 +819,10 @@ type RecentPackage struct {
 	Version string `db:"-"`
 }
 
+// GetRecentlyCachedPackages returns the latest cached artifacts, newest
+// first. A container image is one row whatever number of blobs it has: its
+// version is the most recently seen tag, empty when it has none, and its size
+// is that of all its cached blobs.
 func (db *DB) GetRecentlyCachedPackages(limit int) ([]RecentPackage, error) {
 	// Check if artifacts table exists
 	hasArtifacts, err := db.HasTable("artifacts")
@@ -839,6 +843,7 @@ func (db *DB) GetRecentlyCachedPackages(limit int) ([]RecentPackage, error) {
 		JOIN versions v ON v.purl = a.version_purl
 		JOIN packages p ON p.purl = v.package_purl
 		WHERE a.storage_path IS NOT NULL AND a.fetched_at IS NOT NULL
+		  AND p.ecosystem != 'oci'
 		ORDER BY a.fetched_at DESC
 		LIMIT ?
 	`)
@@ -850,7 +855,62 @@ func (db *DB) GetRecentlyCachedPackages(limit int) ([]RecentPackage, error) {
 	for i := range packages {
 		packages[i].Version = VersionFromPURL(packages[i].VersionPURL)
 	}
+
+	images, err := db.recentlyCachedImages(limit)
+	if err != nil {
+		return nil, err
+	}
+	packages = append(packages, images...)
+	sort.SliceStable(packages, func(i, j int) bool {
+		return packages[i].CachedAt.After(packages[j].CachedAt)
+	})
+	// SQLite reads a negative limit as no limit.
+	if limit >= 0 && len(packages) > limit {
+		packages = packages[:limit]
+	}
 	return packages, nil
+}
+
+func (db *DB) recentlyCachedImages(limit int) ([]RecentPackage, error) {
+	hasTags, err := db.HasTable("image_tags")
+	if err != nil {
+		return nil, err
+	}
+	tag := "NULL"
+	if hasTags {
+		tag = `(SELECT t.tag FROM image_tags t WHERE t.package_purl = p.purl
+		        ORDER BY t.seen_at DESC, t.tag LIMIT 1)`
+	}
+
+	var rows []struct {
+		Ecosystem string         `db:"ecosystem"`
+		Name      string         `db:"name"`
+		Tag       sql.NullString `db:"tag"`
+		CachedAt  AggregateTime  `db:"cached_at"`
+		Size      int64          `db:"size"`
+	}
+	err = db.Select(&rows, db.Rebind(`
+		SELECT p.ecosystem, p.name, `+tag+` as tag,
+		       MAX(a.fetched_at) as cached_at, COALESCE(SUM(a.size), 0) as size
+		FROM packages p
+		JOIN versions v ON v.package_purl = p.purl
+		JOIN artifacts a ON a.version_purl = v.purl
+		WHERE p.ecosystem = 'oci' AND a.storage_path IS NOT NULL AND a.fetched_at IS NOT NULL
+		GROUP BY p.purl, p.ecosystem, p.name
+		ORDER BY cached_at DESC
+		LIMIT ?
+	`), limit)
+	if err != nil {
+		return nil, err
+	}
+	images := make([]RecentPackage, len(rows))
+	for i, row := range rows {
+		images[i] = RecentPackage{
+			Ecosystem: row.Ecosystem, Name: row.Name, Version: row.Tag.String,
+			CachedAt: row.CachedAt.Time, Size: row.Size,
+		}
+	}
+	return images, nil
 }
 
 // AggregateTime scans a timestamp out of an aggregate such as MAX. SQLite
