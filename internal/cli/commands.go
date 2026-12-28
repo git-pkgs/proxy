@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -790,20 +791,25 @@ func loadConfig(path string) (*config.Config, error) {
 }
 
 func setupLogger(level, format string) *slog.Logger {
-	var handler slog.Handler
+	return newLogger(os.Stderr, level, format, isJournalStream(os.Stderr, os.Getenv("JOURNAL_STREAM")))
+}
 
+func newLogger(w io.Writer, level, format string, journal bool) *slog.Logger {
 	opts := &slog.HandlerOptions{
 		Level: parseLogLevel(level),
 	}
 
-	switch strings.ToLower(format) {
-	case "json":
-		handler = slog.NewJSONHandler(os.Stderr, opts)
-	default:
-		handler = slog.NewTextHandler(os.Stderr, opts)
+	newHandler := func(w io.Writer) slog.Handler {
+		if strings.EqualFold(format, "json") {
+			return slog.NewJSONHandler(w, opts)
+		}
+		return slog.NewTextHandler(w, opts)
 	}
 
-	return slog.New(handler)
+	if journal {
+		return slog.New(newJournalHandler(w, newHandler))
+	}
+	return slog.New(newHandler(w))
 }
 
 func parseLogLevel(level string) slog.Level {
