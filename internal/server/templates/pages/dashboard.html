@@ -120,7 +120,7 @@
                     <div class="flex items-center gap-2 min-w-0 overflow-hidden">
                         {{template "ecosystem_badge" .Ecosystem}}
                         <a href="/ui/package/{{.Ecosystem}}/{{.Name}}" class="font-medium truncate min-w-0 hover:text-blue-600 dark:hover:text-blue-400">{{.Name}}</a>
-                        <span class="min-w-0 truncate shrink-[3] text-gray-500 dark:text-gray-400 whitespace-nowrap">@{{.Version}}</span>
+                        {{if .Version}}<span class="min-w-0 truncate shrink-[3] text-gray-500 dark:text-gray-400 whitespace-nowrap">{{if eq .Ecosystem "oci"}}:{{else}}@{{end}}{{.Version}}</span>{{end}}
                     </div>
                     <div class="flex items-center gap-2 mt-1">
                         {{if .License}}<span class="inline-block min-w-0 max-w-full truncate px-2 py-0.5 rounded text-xs font-medium bg-{{if eq .LicenseCategory "permissive"}}green{{else if eq .LicenseCategory "copyleft"}}pink{{else}}gray{{end}}-100 text-{{if eq .LicenseCategory "permissive"}}green{{else if eq .LicenseCategory "copyleft"}}pink{{else}}gray{{end}}-700 dark:bg-{{if eq .LicenseCategory "permissive"}}green{{else if eq .LicenseCategory "copyleft"}}pink{{else}}gray{{end}}-900 dark:text-{{if eq .LicenseCategory "permissive"}}green{{else if eq .LicenseCategory "copyleft"}}pink{{else}}gray{{end}}-300">{{.License}}</span>{{end}}
