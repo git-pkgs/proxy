@@ -1627,8 +1627,12 @@ var ErrVersionNotFound = errors.New("version not found")
 // through the proxy or upstream registry.
 var ErrPackageNotFound = errors.New("package not found")
 
-func (p *Proxy) logArtifactError(w http.ResponseWriter, message string, err error) {
-	p.Logger.Error(message, "request_id", w.Header().Get("X-Request-ID"), "error", redact.URLsIn(err.Error()))
+func (p *Proxy) logArtifactError(w http.ResponseWriter, message string, err error, attrs ...any) {
+	p.Logger.Error(message, artifactErrorAttrs(w, err, attrs)...)
+}
+
+func artifactErrorAttrs(w http.ResponseWriter, err error, attrs []any) []any {
+	return append([]any{"request_id", w.Header().Get("X-Request-ID"), "error", redact.URLsIn(err.Error())}, attrs...)
 }
 
 // serveArtifactError writes response for a failed fetch:

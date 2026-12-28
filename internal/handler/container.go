@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -382,6 +383,14 @@ func (h *ContainerHandler) handleVersionCheck(w http.ResponseWriter, _ *http.Req
 // handleBlobDownload fetches and caches container layer blobs.
 // Path format: {name}/blobs/{digest}
 // Example: library/nginx/blobs/sha256:abc123...
+func (h *ContainerHandler) logBlobFetchError(w http.ResponseWriter, r *http.Request, name, digest string, err error) {
+	if r.Context().Err() != nil && errors.Is(err, context.Canceled) {
+		h.proxy.Logger.Info("client left before blob was fetched", artifactErrorAttrs(w, err, []any{"name", name, "digest", digest})...)
+		return
+	}
+	h.proxy.logArtifactError(w, "failed to fetch blob", err, "name", name, "digest", digest)
+}
+
 func (h *ContainerHandler) handleBlobDownload(w http.ResponseWriter, r *http.Request, path string) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -461,7 +470,7 @@ func (h *ContainerHandler) handleBlobDownload(w http.ResponseWriter, r *http.Req
 			h.containerError(w, http.StatusForbidden, "DENIED", message)
 			return
 		}
-		h.proxy.logArtifactError(w, "failed to fetch blob", err)
+		h.logBlobFetchError(w, r, name, digest, err)
 		h.containerError(w, http.StatusBadGateway, "INTERNAL_ERROR", "failed to fetch blob")
 		return
 	}
