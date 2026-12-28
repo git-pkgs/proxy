@@ -29,10 +29,12 @@ func TestMigrateFoldsPyPIPURLs(t *testing.T) {
 	runWithBothDatabases(t, func(t *testing.T, db *DB) {
 		seedUnfoldedPyPIRecords(t, db)
 		mustExec(t, db, `DELETE FROM migrations WHERE name = '027_fold_pypi_purls'`)
-		for range 2 { // the second run finds nothing left to move
-			if err := db.MigrateSchema(); err != nil {
-				t.Fatalf("MigrateSchema: %v", err)
-			}
+		if err := db.MigrateSchema(); err != nil {
+			t.Fatalf("MigrateSchema: %v", err)
+		}
+		// Running the body again finds nothing left to move.
+		if err := migrateFoldPyPIPURLs(db); err != nil {
+			t.Fatalf("second run: %v", err)
 		}
 		checkFoldedPyPIRecords(t, db)
 	})
@@ -42,6 +44,7 @@ func seedUnfoldedPyPIRecords(t *testing.T, db *DB) {
 	t.Helper()
 	now := time.Now().UTC()
 	published := now.Add(-48 * time.Hour)
+	newer := now.Add(-time.Hour)
 
 	for _, p := range []struct{ purl, name, license, description string }{
 		{"pkg:pypi/zope.interface", "zope.interface", "MIT", ""},
@@ -64,7 +67,7 @@ func seedUnfoldedPyPIRecords(t *testing.T, db *DB) {
 		integrity any
 	}{
 		{"pkg:pypi/zope.interface@1.0", "pkg:pypi/zope.interface", published, nil},
-		{"pkg:pypi/zope_interface@1.0", "pkg:pypi/zope_interface", nil, "sha256-abc"},
+		{"pkg:pypi/zope_interface@1.0", "pkg:pypi/zope_interface", newer, "sha256-abc"},
 		{"pkg:pypi/zope.interface@2.0", "pkg:pypi/zope.interface", nil, nil},
 		{"pkg:pypi/requests@2.0", "pkg:pypi/requests", nil, nil},
 	} {
@@ -73,13 +76,18 @@ func seedUnfoldedPyPIRecords(t *testing.T, db *DB) {
 	}
 	for _, a := range []struct{ version, file, path string }{
 		{"pkg:pypi/zope.interface@1.0", "a.whl", "pypi/zope.interface/1.0/a.whl"},
+		{"pkg:pypi/zope.interface@1.0", "b.tar.gz", ""}, // evicted: a record without a file
 		{"pkg:pypi/zope_interface@1.0", "a.whl", "pypi/zope_interface/1.0/a.whl"},
 		{"pkg:pypi/zope_interface@1.0", "b.tar.gz", "pypi/zope_interface/1.0/b.tar.gz"},
 		{"pkg:pypi/zope.interface@2.0", "c.whl", "pypi/zope.interface/2.0/c.whl"},
 		{"pkg:pypi/requests@2.0", "r.whl", "pypi/requests/2.0/r.whl"},
 	} {
+		var path any
+		if a.path != "" {
+			path = a.path
+		}
 		mustExec(t, db, `INSERT INTO artifacts (version_purl, filename, upstream_url, storage_path, created_at, updated_at)
-			VALUES (?, ?, 'https://files.example/x', ?, ?, ?)`, a.version, a.file, a.path, now, now)
+			VALUES (?, ?, 'https://files.example/x', ?, ?, ?)`, a.version, a.file, path, now, now)
 	}
 	for _, c := range []struct {
 		project       int
@@ -120,8 +128,9 @@ func checkFoldedPyPIRecords(t *testing.T, db *DB) {
 		Integrity *string    `db:"integrity"`
 		Yanked    bool       `db:"yanked"`
 	}](t, db, `SELECT published_at, integrity, yanked FROM versions WHERE purl = 'pkg:pypi/zope-interface@1.0'`)
-	if len(merged) != 1 || merged[0].Published == nil || merged[0].Integrity == nil || *merged[0].Integrity != "sha256-abc" || !merged[0].Yanked {
-		t.Errorf("merged version = %+v, want the publish time, the integrity and the yank of both", merged)
+	if len(merged) != 1 || merged[0].Published == nil || merged[0].Published.Sub(time.Now().Add(-time.Hour)).Abs() > time.Minute ||
+		merged[0].Integrity == nil || *merged[0].Integrity != "sha256-abc" || !merged[0].Yanked {
+		t.Errorf("merged version = %+v, want the later publish time, the integrity and the yank of both", merged)
 	}
 	if got := column[string](t, db, `SELECT DISTINCT package_purl FROM versions ORDER BY package_purl`); !slices.Equal(got,
 		[]string{"pkg:pypi/requests", "pkg:pypi/zope-interface"}) {
@@ -139,6 +148,11 @@ func checkFoldedPyPIRecords(t *testing.T, db *DB) {
 	// The copy of a.whl that lost the merge is queued, the one kept is not.
 	if got := column[string](t, db, `SELECT path FROM pending_deletes`); !slices.Equal(got, []string{"pypi/zope_interface/1.0/a.whl"}) {
 		t.Errorf("pending deletes = %v", got)
+	}
+	// b.tar.gz was evicted under one spelling and cached under the other:
+	// the cached file stays recorded and is not queued.
+	if got := column[string](t, db, `SELECT storage_path FROM artifacts WHERE filename = 'b.tar.gz'`); !slices.Equal(got, []string{"pypi/zope_interface/1.0/b.tar.gz"}) {
+		t.Errorf("b.tar.gz stored at %v, want the cached copy kept", got)
 	}
 	if got := column[string](t, db, `SELECT storage_path FROM artifacts WHERE filename = 'a.whl'`); !slices.Equal(got, []string{"pypi/zope.interface/1.0/a.whl"}) {
 		t.Errorf("kept a.whl at %v, want the first copy's path unchanged", got)

@@ -37,6 +37,10 @@ func foldedPyPIPURL(old string) string {
 // stay where they are. Rows already in the folded form are left alone, so
 // running it again changes nothing.
 func migrateFoldPyPIPURLs(db *DB) error {
+	hasComponents, err := db.HasTable("project_components")
+	if err != nil {
+		return fmt.Errorf("checking project_components table: %w", err)
+	}
 	tx, err := db.Beginx()
 	if err != nil {
 		return fmt.Errorf("starting PyPI PURL migration: %w", err)
@@ -52,8 +56,10 @@ func migrateFoldPyPIPURLs(db *DB) error {
 	if err := foldPyPIArtifacts(db, tx); err != nil {
 		return err
 	}
-	if err := foldPyPIComponents(db, tx); err != nil {
-		return err
+	if hasComponents {
+		if err := foldPyPIComponents(db, tx); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -138,13 +144,15 @@ func foldPyPIVersions(db *DB, tx *sqlx.Tx) error {
 		if _, err := tx.Exec(db.Rebind(`UPDATE versions SET
 			package_purl = ?,
 			license = COALESCE(license, (SELECT license FROM versions WHERE id = ?)),
-			published_at = COALESCE(published_at, (SELECT published_at FROM versions WHERE id = ?)),
+			published_at = CASE
+				WHEN published_at IS NULL OR (SELECT published_at FROM versions WHERE id = ?) > published_at
+				THEN (SELECT published_at FROM versions WHERE id = ?) ELSE published_at END,
 			integrity = COALESCE(integrity, (SELECT integrity FROM versions WHERE id = ?)),
 			source = COALESCE(source, (SELECT source FROM versions WHERE id = ?)),
 			enriched_at = COALESCE(enriched_at, (SELECT enriched_at FROM versions WHERE id = ?)),
 			yanked = CASE WHEN yanked THEN yanked ELSE (SELECT yanked FROM versions WHERE id = ?) END
 			WHERE id = ?`),
-			foldedPackage, row.ID, row.ID, row.ID, row.ID, row.ID, row.ID, survivor); err != nil {
+			foldedPackage, row.ID, row.ID, row.ID, row.ID, row.ID, row.ID, row.ID, survivor); err != nil {
 			return fmt.Errorf("merging version %s into %s: %w", row.PURL, folded, err)
 		}
 		if _, err := tx.Exec(db.Rebind(`DELETE FROM versions WHERE id = ?`), row.ID); err != nil {
@@ -173,8 +181,11 @@ func foldPyPIArtifacts(db *DB, tx *sqlx.Tx) error {
 		if folded == row.VersionPURL {
 			continue
 		}
-		var existing int64
-		err := tx.Get(&existing, db.Rebind(`SELECT id FROM artifacts WHERE version_purl = ? AND filename = ?`), folded, row.Filename)
+		var existing struct {
+			ID          int64   `db:"id"`
+			StoragePath *string `db:"storage_path"`
+		}
+		err := tx.Get(&existing, db.Rebind(`SELECT id, storage_path FROM artifacts WHERE version_purl = ? AND filename = ?`), folded, row.Filename)
 		if err != nil {
 			if !isNoRows(err) {
 				return fmt.Errorf("looking up artifact %s %s: %w", folded, row.Filename, err)
@@ -184,9 +195,33 @@ func foldPyPIArtifacts(db *DB, tx *sqlx.Tx) error {
 			}
 			continue
 		}
-		// The same file is already cached under the folded key, so this
-		// copy is dropped and its object queued unless another record
-		// still points at it.
+		// The same file already has a record under the folded key. If that
+		// record holds no cached file and this one does, this one's cache
+		// fields move onto it; otherwise this copy is dropped and its object
+		// queued, which reclaim skips while another record points at it.
+		hasPath := func(p *string) bool { return p != nil && *p != "" }
+		if !hasPath(existing.StoragePath) && hasPath(row.StoragePath) {
+			if _, err := tx.Exec(db.Rebind(`UPDATE artifacts SET
+				upstream_url = (SELECT upstream_url FROM artifacts WHERE id = ?),
+				storage_path = (SELECT storage_path FROM artifacts WHERE id = ?),
+				content_hash = (SELECT content_hash FROM artifacts WHERE id = ?),
+				size = (SELECT size FROM artifacts WHERE id = ?),
+				content_type = (SELECT content_type FROM artifacts WHERE id = ?),
+				fetched_at = (SELECT fetched_at FROM artifacts WHERE id = ?),
+				hit_count = (SELECT hit_count FROM artifacts WHERE id = ?),
+				last_accessed_at = (SELECT last_accessed_at FROM artifacts WHERE id = ?),
+				source = (SELECT source FROM artifacts WHERE id = ?),
+				manifest = (SELECT manifest FROM artifacts WHERE id = ?),
+				mirrored_at = (SELECT mirrored_at FROM artifacts WHERE id = ?)
+				WHERE id = ?`),
+				row.ID, row.ID, row.ID, row.ID, row.ID, row.ID, row.ID, row.ID, row.ID, row.ID, row.ID, existing.ID); err != nil {
+				return fmt.Errorf("keeping cached copy of %s %s: %w", row.VersionPURL, row.Filename, err)
+			}
+			if _, err := tx.Exec(db.Rebind(`DELETE FROM artifacts WHERE id = ?`), row.ID); err != nil {
+				return fmt.Errorf("removing moved artifact %s %s: %w", row.VersionPURL, row.Filename, err)
+			}
+			continue
+		}
 		if _, err := tx.Exec(db.Rebind(`DELETE FROM artifacts WHERE id = ?`), row.ID); err != nil {
 			return fmt.Errorf("removing duplicate artifact %s %s: %w", row.VersionPURL, row.Filename, err)
 		}
@@ -204,13 +239,6 @@ type pypiComponent struct {
 }
 
 func foldPyPIComponents(db *DB, tx *sqlx.Tx) error {
-	hasTable, err := db.HasTable("project_components")
-	if err != nil {
-		return fmt.Errorf("checking project_components table: %w", err)
-	}
-	if !hasTable {
-		return nil
-	}
 	var rows []pypiComponent
 	if err := tx.Select(&rows, `SELECT DISTINCT package_purl FROM project_components WHERE package_purl LIKE 'pkg:pypi/%'`); err != nil {
 		return fmt.Errorf("listing PyPI components: %w", err)
