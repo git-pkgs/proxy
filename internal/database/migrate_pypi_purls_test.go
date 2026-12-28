@@ -82,12 +82,12 @@ func seedUnfoldedPyPIRecords(t *testing.T, db *DB) {
 		{"pkg:pypi/zope.interface@2.0", "c.whl", "pypi/zope.interface/2.0/c.whl"},
 		{"pkg:pypi/requests@2.0", "r.whl", "pypi/requests/2.0/r.whl"},
 	} {
-		var path any
+		var path, fetched, hash, size any
 		if a.path != "" {
-			path = a.path
+			path, fetched, hash, size = a.path, now, "sha256-"+a.file, int64(len(a.file))
 		}
-		mustExec(t, db, `INSERT INTO artifacts (version_purl, filename, upstream_url, storage_path, created_at, updated_at)
-			VALUES (?, ?, 'https://files.example/x', ?, ?, ?)`, a.version, a.file, path, now, now)
+		mustExec(t, db, `INSERT INTO artifacts (version_purl, filename, upstream_url, storage_path, fetched_at, content_hash, size, created_at, updated_at)
+			VALUES (?, ?, 'https://files.example/x', ?, ?, ?, ?, ?, ?)`, a.version, a.file, path, fetched, hash, size, now, now)
 	}
 	for _, c := range []struct {
 		project       int
@@ -151,8 +151,16 @@ func checkFoldedPyPIRecords(t *testing.T, db *DB) {
 	}
 	// b.tar.gz was evicted under one spelling and cached under the other:
 	// the cached file stays recorded and is not queued.
-	if got := column[string](t, db, `SELECT storage_path FROM artifacts WHERE filename = 'b.tar.gz'`); !slices.Equal(got, []string{"pypi/zope_interface/1.0/b.tar.gz"}) {
-		t.Errorf("b.tar.gz stored at %v, want the cached copy kept", got)
+	cached := column[struct {
+		StoragePath *string    `db:"storage_path"`
+		FetchedAt   *time.Time `db:"fetched_at"`
+		ContentHash *string    `db:"content_hash"`
+		Size        *int64     `db:"size"`
+	}](t, db, `SELECT storage_path, fetched_at, content_hash, size FROM artifacts WHERE filename = 'b.tar.gz'`)
+	if len(cached) != 1 || cached[0].StoragePath == nil || *cached[0].StoragePath != "pypi/zope_interface/1.0/b.tar.gz" ||
+		cached[0].FetchedAt == nil || cached[0].ContentHash == nil || *cached[0].ContentHash != "sha256-b.tar.gz" ||
+		cached[0].Size == nil || *cached[0].Size != int64(len("b.tar.gz")) {
+		t.Errorf("b.tar.gz = %+v, want the cached copy kept with its path, fetch time, hash and size", cached)
 	}
 	if got := column[string](t, db, `SELECT storage_path FROM artifacts WHERE filename = 'a.whl'`); !slices.Equal(got, []string{"pypi/zope.interface/1.0/a.whl"}) {
 		t.Errorf("kept a.whl at %v, want the first copy's path unchanged", got)
