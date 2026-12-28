@@ -48,10 +48,12 @@ type PyPIHandler struct {
 }
 
 // PyPI files are stored under pkg:pypi/{name}, the name taken from the
-// filename and normalized the way purl does it: lowercased, "_" turned into
-// "-". Package rules use the default key mapping, so pkg:pypi/Typing_Extensions
-// matches typing-extensions. Dots and runs of separators are kept, so files
-// named zope.interface-* and zope_interface-* end up under two packages.
+// filename and normalized the way purl does it: lowercased, with runs of
+// "-", "_" and "." turned into one "-". Package rules use the default key
+// mapping, so pkg:pypi/Typing_Extensions matches typing-extensions, and files
+// named zope.interface-* and zope_interface-* share pkg:pypi/zope-interface.
+// Records written before purl folded the name were re-keyed by migration
+// 027_fold_pypi_purls.
 func init() {
 	retention.Default.Register(retention.Spec{
 		Key:              "pypi",
