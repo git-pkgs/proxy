@@ -1930,6 +1930,8 @@ sudo systemctl enable proxy
 sudo systemctl start proxy
 ```
 
+journald stores each log line at the priority matching its level, so `journalctl -u proxy -p err` lists the errors. Startup failures and other lines written straight to stderr are stored at info.
+
 ### Docker
 
 Images for linux/amd64 and linux/arm64 are published to `ghcr.io/git-pkgs/proxy` for each release, tagged with the version and `latest`:

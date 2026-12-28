@@ -399,6 +399,8 @@ log:
 | `log.level` | `PROXY_LOG_LEVEL` | `-log-level` | `debug`, `info`, `warn`, `error` |
 | `log.format` | `PROXY_LOG_FORMAT` | `-log-format` | `text`, `json` |
 
+When systemd runs the proxy with stderr connected to the journal, each log line starts with an `sd-daemon` priority prefix: `<3>` for error, `<4>` for warn, `<6>` for info and `<7>` for debug. journald strips the prefix and stores the line at that priority, so `journalctl -u proxy -p warning` lists the warnings and errors. Lines written straight to stderr are stored at info: startup failures (an invalid configuration, for example), configuration warnings, panic traces from request handlers and messages from Go's `net/http` server. The proxy writes the prefix, in both formats, when the device and inode in systemd's `JOURNAL_STREAM` variable match stderr. Output to a terminal, file or pipe has no prefix.
+
 ## Access Log
 
 The optional access log records client requests and each HTTP exchange with an upstream registry. It is always written as JSONL, with one JSON object per line. Records for the same client request share a `request_id`.
