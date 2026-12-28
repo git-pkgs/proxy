@@ -153,6 +153,7 @@ type mockFetcher struct {
 	artifact      *fetch.Artifact
 	fetchErr      error
 	fetchErrByURL map[string]error
+	onFetch       func()
 
 	mu            sync.Mutex
 	fetchCalled   bool
@@ -170,6 +171,9 @@ func (f *mockFetcher) FetchWithHeaders(_ context.Context, url string, headers ht
 	f.fetchedURL = url
 	f.fetchedHeader = headers.Clone()
 	f.mu.Unlock()
+	if f.onFetch != nil {
+		f.onFetch()
+	}
 	if f.fetchErrByURL != nil {
 		if err, ok := f.fetchErrByURL[url]; ok {
 			return nil, err
