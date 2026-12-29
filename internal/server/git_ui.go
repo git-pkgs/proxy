@@ -1,12 +1,15 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,6 +31,30 @@ type GitRepositoriesData struct {
 	Pending string
 	// Limits are git.max_size and git.max_repo_size.
 	Limits *GitLimits
+	// Query and SortBy are the q and sort parameters, and Matches counts
+	// the repositories Query matches.
+	Query, SortBy, Matches string
+	Page, TotalPages       int
+	// PrevURL and NextURL are empty on the first and last page.
+	PrevURL, NextURL string
+}
+
+// gitPageSize is how many repositories one page of the git page lists.
+const gitPageSize = 50
+
+const (
+	gitSortName     = "name"
+	gitSortSize     = "size"
+	gitSortRequests = "requests"
+	gitSortUsed     = "used"
+	gitSortChecked  = "checked"
+)
+
+// gitListedRepository is a cached repository the git page lists, with the
+// name of its upstream and its path below it.
+type gitListedRepository struct {
+	gitcache.RepositoryStats
+	Upstream, Path string
 }
 
 // GitRepositoryRow is one cached repository on the git page.
@@ -61,7 +88,17 @@ type GitRepositoryRow struct {
 const gitStateBudget = 2 * time.Second
 
 func (s *Server) handleGitRepositories(w http.ResponseWriter, r *http.Request) {
-	repos := s.git.Repositories()
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	sortBy := r.URL.Query().Get("sort")
+	all, size := listedGitRepositories(s.cfg.Upstream.Git, s.git.Repositories())
+	repos := filterGitRepositories(all, query)
+	sortBy = sortGitRepositories(repos, sortBy)
+	totalPages := max((len(repos)+gitPageSize-1)/gitPageSize, 1)
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	page = min(max(page, 1), totalPages)
+	matches := len(repos)
+	repos = repos[(page-1)*gitPageSize : min(page*gitPageSize, len(repos))]
+
 	ctx, cancel := context.WithTimeout(r.Context(), gitStateBudget)
 	defer cancel()
 	pending := 0
@@ -76,12 +113,24 @@ func (s *Server) handleGitRepositories(w http.ResponseWriter, r *http.Request) {
 		}
 		return st, err == nil
 	}
-	rows, size := gitRepositoryRows(s.cfg.BaseURL, s.cfg.Upstream.Git, repos, state, s.gitBuilds)
 	data := GitRepositoriesData{
-		Layout:  s.layoutFor(r),
-		Rows:    rows,
-		Summary: plural(len(rows), "repository", "repositories") + " in the git cache, " + formatSize(size),
-		Limits:  gitLimits(&s.cfg.Git),
+		Layout:     s.layoutFor(r),
+		Rows:       gitRepositoryRows(s.cfg.BaseURL, s.cfg.Upstream.Git, repos, state, s.gitBuilds),
+		Summary:    plural(len(all), "repository", "repositories") + " in the git cache, " + formatSize(size),
+		Limits:     gitLimits(&s.cfg.Git),
+		Query:      query,
+		SortBy:     sortBy,
+		Page:       page,
+		TotalPages: totalPages,
+	}
+	if query != "" {
+		data.Matches = plural(matches, "repository matches", "repositories match")
+	}
+	if page > 1 {
+		data.PrevURL = gitPageURL(query, sortBy, page-1)
+	}
+	if page < totalPages {
+		data.NextURL = gitPageURL(query, sortBy, page+1)
 	}
 	if pending > 0 {
 		data.Pending = plural(pending, "repository", "repositories")
@@ -91,21 +140,28 @@ func (s *Server) handleGitRepositories(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// gitRepositoryRows names each cached repository by its upstream and path,
-// and gives the URL it is cloned from through the proxy. Repositories of an
-// upstream no longer configured, or that its repos allowlist no longer
-// allows, are left out, and a repository the upstream refused shows no
-// cached state, as /git serves none of them. state reads what a repository
-// holds, reporting false when it can't. builds, which may be nil, counts the
-// builds of the repository named name and gives the newest one's commit. It
-// also returns the rows' total size.
-func gitRepositoryRows(baseURL string, upstreams map[string]config.GitUpstream, repos []gitcache.RepositoryStats,
-	state func(key string) (gitcache.RepositoryState, bool), builds func(name string) (int, string)) ([]GitRepositoryRow, int64) {
+// gitPageURL is the git page at page with a query and a sort order.
+func gitPageURL(query, sortBy string, page int) string {
+	v := url.Values{"page": {strconv.Itoa(page)}}
+	if query != "" {
+		v.Set("q", query)
+	}
+	if sortBy != gitSortName {
+		v.Set("sort", sortBy)
+	}
+	return "/ui/git?" + v.Encode()
+}
+
+// listedGitRepositories names each cached repository by its upstream and
+// path, and returns their total size. Repositories of an upstream no longer
+// configured, or that its repos allowlist no longer allows, are left out, as
+// /git serves neither.
+func listedGitRepositories(upstreams map[string]config.GitUpstream, repos []gitcache.RepositoryStats) ([]gitListedRepository, int64) {
 	names := make(map[string]string, len(upstreams))
 	for name, u := range upstreams {
 		names[gitcache.UpstreamDir(name, u.URL)] = name
 	}
-	rows := make([]GitRepositoryRow, 0, len(repos))
+	listed := make([]gitListedRepository, 0, len(repos))
 	var size int64
 	for _, repo := range repos {
 		dir, path, _ := strings.Cut(repo.Key, "/")
@@ -113,6 +169,59 @@ func gitRepositoryRows(baseURL string, upstreams map[string]config.GitUpstream, 
 		if !ok || !upstreams[name].AllowsRepo(strings.TrimSuffix(path, ".git")) {
 			continue
 		}
+		listed = append(listed, gitListedRepository{RepositoryStats: repo, Upstream: name, Path: path})
+		size += repo.Size
+	}
+	return listed, size
+}
+
+// filterGitRepositories keeps the repositories whose upstream and path,
+// written as the page shows them, contain query in any case.
+func filterGitRepositories(repos []gitListedRepository, query string) []gitListedRepository {
+	if query == "" {
+		return repos
+	}
+	query = strings.ToLower(query)
+	var out []gitListedRepository
+	for _, repo := range repos {
+		if strings.Contains(strings.ToLower(repo.Upstream+"/"+strings.TrimSuffix(repo.Path, ".git")), query) {
+			out = append(out, repo)
+		}
+	}
+	return out
+}
+
+// sortGitRepositories orders repos, which come sorted by name, by sortBy,
+// largest or most recent first, and returns the order it used: by name for
+// one it doesn't have.
+func sortGitRepositories(repos []gitListedRepository, sortBy string) string {
+	var descending func(a, b gitListedRepository) int
+	switch sortBy {
+	case gitSortSize:
+		descending = func(a, b gitListedRepository) int { return cmp.Compare(b.Size, a.Size) }
+	case gitSortRequests:
+		descending = func(a, b gitListedRepository) int { return cmp.Compare(b.Requests, a.Requests) }
+	case gitSortUsed:
+		descending = func(a, b gitListedRepository) int { return b.LastUsed.Compare(a.LastUsed) }
+	case gitSortChecked:
+		descending = func(a, b gitListedRepository) int { return b.LastChecked.Compare(a.LastChecked) }
+	default:
+		return gitSortName
+	}
+	slices.SortStableFunc(repos, descending)
+	return sortBy
+}
+
+// gitRepositoryRows gives each repository's clone URL through the proxy and
+// what it holds. A repository the upstream refused shows no cached state, as
+// /git serves none. state reads what a repository holds, reporting false
+// when it can't. builds, which may be nil, counts the builds of the
+// repository named name and gives the newest one's commit.
+func gitRepositoryRows(baseURL string, upstreams map[string]config.GitUpstream, repos []gitListedRepository,
+	state func(key string) (gitcache.RepositoryState, bool), builds func(name string) (int, string)) []GitRepositoryRow {
+	rows := make([]GitRepositoryRow, 0, len(repos))
+	for _, repo := range repos {
+		name, path := repo.Upstream, repo.Path
 		row := GitRepositoryRow{
 			Upstream:    name,
 			Repo:        strings.TrimSuffix(path, ".git"),
@@ -126,7 +235,7 @@ func gitRepositoryRows(baseURL string, upstreams map[string]config.GitUpstream, 
 			LastErrorAt: formatTimeAgo(repo.LastErrorAt),
 			Offline:     upstreams[name].Offline,
 		}
-		if st, ok := rowState(repo, state); ok {
+		if st, ok := rowState(repo.RepositoryStats, state); ok {
 			row.Branch, row.Subject, row.CommitAge = st.Branch, st.Subject, formatTimeAgo(st.CommitTime)
 			row.Commit = st.Commit[:min(len(st.Commit), shortCommitLength)]
 			row.Refs = plural(st.Branches, "branch", "branches") + ", " + plural(st.Tags, "tag", "tags")
@@ -139,9 +248,8 @@ func gitRepositoryRows(baseURL string, upstreams map[string]config.GitUpstream, 
 			}
 		}
 		rows = append(rows, row)
-		size += repo.Size
 	}
-	return rows, size
+	return rows
 }
 
 // commitIDPattern matches a full commit ID, SHA-1 or SHA-256.
