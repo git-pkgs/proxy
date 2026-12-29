@@ -1307,7 +1307,10 @@ directory and are treated as one repository. Use a case-sensitive file system
 for an upstream whose repositories differ only in case.
 
 The web UI lists the cached repositories at `/ui/git`, linked as "Git" in the
-navigation: each one's upstream, clone URL, size, the newest commit of the
+navigation, 50 to a page. The search box keeps the repositories whose
+upstream name or path contains the text, and the list sorts by name, size,
+requests, or when a repository was last used or checked. Each row shows the
+repository's upstream, clone URL, size, the newest commit of the
 branch HEAD names (ID, subject and age), how many branches and tags it has,
 when the upstream was last checked and a client last read it, how many
 times clients read its refs (each clone, fetch and `git ls-remote` does),
