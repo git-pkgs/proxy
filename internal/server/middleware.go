@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 
 	"strings"
@@ -73,7 +74,11 @@ func (s *Server) LoggerMiddleware(next http.Handler) http.Handler {
 			addr := clientAddr(r, s.trustsForwardedFor())
 			ecosystem := protocol.Ecosystem(r.URL.Path)
 
-			s.logger.Info("request",
+			level := slog.LevelInfo
+			if rw.status >= http.StatusBadRequest {
+				level = slog.LevelWarn
+			}
+			s.logger.Log(r.Context(), level, "request",
 				"request_id", requestID,
 				"method", r.Method,
 				"path", r.URL.Path,
