@@ -229,6 +229,7 @@ func (c *Cache) startRefreshLocked(rp *repo, repoURL string, background bool) *r
 		defer c.refreshes.Done()
 		ctx, cancel := context.WithTimeout(c.ctx, fetchTimeout)
 		start := time.Now()
+		cached := rp.exists()
 		var result string
 		result, call.err = c.refresh(ctx, rp, repoURL, call.markChecked)
 		call.markChecked(false)
@@ -246,7 +247,11 @@ func (c *Cache) startRefreshLocked(rp *repo, repoURL string, background bool) *r
 		case c.ctx.Err() == nil:
 			metrics.RecordGitRefresh(trigger, resultFailed, took)
 			metrics.RecordUpstreamError(ecosystem, errorType(call.err), metrics.FailureDetail{URL: repoURL, Err: call.err})
-			c.logger.Warn("git cache: refresh failed", "repository", rp.key, "error", call.err, "duration", took)
+			msg := "git cache: refresh failed"
+			if !cached {
+				msg = "git cache: clone failed, repository not cached"
+			}
+			c.logger.Warn(msg, "repository", rp.key, "error", call.err, "duration", took)
 			rp.lastError.Store(&refreshError{kind: errorType(call.err), at: time.Now()})
 		}
 		c.endRefresh(rp, call, result, took)

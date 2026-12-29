@@ -90,6 +90,9 @@ func TestFailedRefreshIsRecordedAndServedCached(t *testing.T) {
 	if strings.Join(servedCached, ",") != servedCachedFailed {
 		t.Errorf("served cached = %q, want [failed]", servedCached)
 	}
+	if logs := tc.logs.String(); !strings.Contains(logs, `msg="git cache: refresh failed"`) || strings.Contains(logs, "clone failed") {
+		t.Errorf("a failed refresh of a cached repository was not logged as one:\n%s", logs)
+	}
 }
 
 func TestSlowCheckIsRecordedAndItsEndLogged(t *testing.T) {
