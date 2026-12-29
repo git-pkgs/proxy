@@ -583,6 +583,7 @@ var migrations = []migration{
 	{"024_add_image_manifests", migrateAddImageManifests},
 	{"025_partial_artifacts_last_used_index", migratePartialArtifactsLastUsedIndex},
 	{"026_add_image_tags", migrateAddImageTags},
+	{"027_fold_pypi_purls", migrateFoldPyPIPURLs},
 }
 
 // isTableNotFound returns true if the error indicates a missing table.

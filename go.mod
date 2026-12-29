@@ -18,7 +18,7 @@ require (
 	github.com/git-pkgs/gcs v0.1.0
 	github.com/git-pkgs/integrity v0.2.1
 	github.com/git-pkgs/magic v0.6.0
-	github.com/git-pkgs/purl v0.3.1
+	github.com/git-pkgs/purl v0.3.2
 	github.com/git-pkgs/registries v0.16.0
 	github.com/git-pkgs/sbom v0.2.0
 	github.com/git-pkgs/spdx v0.3.8

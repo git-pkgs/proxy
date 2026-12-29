@@ -67,8 +67,12 @@ type cooldownView struct {
 }
 
 func newCooldownView(cfg config.CooldownConfig, policy *cooldown.Policy) (*cooldownView, error) {
-	probe := make(map[string]string, len(cfg.PackagePatterns))
-	for glob := range cfg.PackagePatterns {
+	folded, err := cfg.NormalizedPackagePatterns()
+	if err != nil {
+		return nil, fmt.Errorf("configuring cooldown package patterns: %w", err)
+	}
+	probe := make(map[string]string, len(folded))
+	for glob := range folded {
 		probe[glob] = "1h"
 	}
 	patterns, err := cooldown.NewPolicy(nil, probe)

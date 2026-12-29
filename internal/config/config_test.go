@@ -2491,3 +2491,47 @@ func TestMavenRoutesRefuseNestedUpstreams(t *testing.T) {
 		}
 	}
 }
+
+func TestCooldownPyPIPatternsFoldSeparators(t *testing.T) {
+	c := &CooldownConfig{
+		Default: "0",
+		PackagePatterns: map[string]string{
+			"pkg:pypi/zope.*":      "7d",
+			"pkg:pypi/my__pkg-*":   "3d",
+			"pkg:npm/left.pad*":    "1d",
+			"pkg:pypi/plain-name*": "2d",
+		},
+	}
+	policy, err := c.Policy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for purlKey, want := range map[string]time.Duration{
+		"pkg:pypi/zope-interface": 7 * 24 * time.Hour,
+		"pkg:pypi/my-pkg-extra":   3 * 24 * time.Hour,
+		"pkg:pypi/plain-name2":    2 * 24 * time.Hour,
+		"pkg:npm/left.pad":        24 * time.Hour,
+		"pkg:pypi/other":          0,
+	} {
+		if got := policy.For("pypi", purlKey); got != want {
+			t.Errorf("For(%q) = %v, want %v", purlKey, got, want)
+		}
+	}
+
+	conflict := &CooldownConfig{PackagePatterns: map[string]string{
+		"pkg:pypi/zope.*": "7d",
+		"pkg:pypi/zope_*": "1d",
+	}}
+	if _, err := conflict.Policy(); err == nil {
+		t.Error("two spellings of one pattern with different durations should be an error")
+	}
+	for _, pair := range [][2]string{{"7d", "7d"}, {"1d", "24h"}} {
+		same := &CooldownConfig{PackagePatterns: map[string]string{
+			"pkg:pypi/zope.*": pair[0],
+			"pkg:pypi/zope_*": pair[1],
+		}}
+		if _, err := same.Policy(); err != nil {
+			t.Errorf("equal durations %v should be accepted: %v", pair, err)
+		}
+	}
+}
