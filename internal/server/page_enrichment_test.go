@@ -306,3 +306,39 @@ func TestPageLookupsPastTheLimitStartNone(t *testing.T) {
 		t.Errorf("%d lookups started for five packages viewed at once, want %d", packages, pageLookupConcurrency)
 	}
 }
+
+func TestOutdatedBadgeOnlyOnVersionsBelowTheLatest(t *testing.T) {
+	for _, tt := range []struct {
+		name, latest string
+		want         bool
+	}{
+		{"below", "1.4.0", true},
+		{"equal", "1.3.0", false},
+		{"above", "1.2.0", false},
+		{"latest is a prerelease of it", "1.3.0-beta.1", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ts := lookupServer(t, &stubEnricher{pkg: &enrichment.PackageInfo{LatestVersion: tt.latest}})
+			if err := ts.db.UpsertArtifact(&database.Artifact{
+				VersionPURL: "pkg:npm/left-pad@1.3.0",
+				Filename:    "left-pad-1.3.0.tgz",
+				UpstreamURL: "https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz",
+				StoragePath: sql.NullString{String: "npm/left-pad-1.3.0.tgz", Valid: true},
+				FetchedAt:   sql.NullTime{Time: time.Now(), Valid: true},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			view(t, ts, "/ui/package/npm/left-pad")
+
+			for _, path := range []string{"/ui/package/npm/left-pad/1.3.0", "/ui/"} {
+				body := view(t, ts, path)
+				if !strings.Contains(body, "left-pad") {
+					t.Fatalf("%s doesn't show left-pad", path)
+				}
+				if got := strings.Contains(body, ">outdated<"); got != tt.want {
+					t.Errorf("%s with latest %s: outdated badge = %v, want %v", path, tt.latest, got, tt.want)
+				}
+			}
+		})
+	}
+}
