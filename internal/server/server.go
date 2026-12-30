@@ -92,6 +92,7 @@ import (
 	"github.com/git-pkgs/proxy/internal/gitcache"
 	"github.com/git-pkgs/proxy/internal/handler"
 	upstreamhttp "github.com/git-pkgs/proxy/internal/httpclient"
+	"github.com/git-pkgs/proxy/internal/inventory"
 	"github.com/git-pkgs/proxy/internal/metrics/prom"
 	"github.com/git-pkgs/proxy/internal/mirror"
 	"github.com/git-pkgs/proxy/internal/packageurl"
@@ -975,7 +976,7 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 			}
 			if pkg.LatestVersion.Valid {
 				pkgInfo.LatestVersion = pkg.LatestVersion.String
-				pkgInfo.IsOutdated = p.Version != "" && pkg.LatestVersion.String != "" && p.Version != pkg.LatestVersion.String
+				pkgInfo.IsOutdated = inventory.Outdated(p.Ecosystem, p.Version, pkg.LatestVersion.String)
 			}
 		}
 
@@ -1325,8 +1326,6 @@ func (s *Server) showVersion(w http.ResponseWriter, r *http.Request, ecosystem, 
 		vulns = []database.Vulnerability{}
 	}
 
-	isOutdated := pkg.LatestVersion.Valid && pkg.LatestVersion.String != version
-
 	var imageTags []string
 	if pkg.Ecosystem == "oci" {
 		if imageTags, err = s.db.ImageTagsContaining(pkg.PURL, version, maxImageTagsShown); err != nil {
@@ -1340,7 +1339,7 @@ func (s *Server) showVersion(w http.ResponseWriter, r *http.Request, ecosystem, 
 		Version:         ver,
 		Artifacts:       artifactGroups(artifacts),
 		Vulnerabilities: vulns,
-		IsOutdated:      isOutdated,
+		IsOutdated:      inventory.Outdated(pkg.Ecosystem, version, pkg.LatestVersion.String),
 		LicenseCategory: categorizeLicense(ver.License),
 		ImageTags:       imageTags,
 	}
