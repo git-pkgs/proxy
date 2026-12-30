@@ -101,6 +101,52 @@ func TestRecordStoreCachedArtifact(t *testing.T) {
 	})
 }
 
+// Caching an artifact records no lookup, and caching another one of the same
+// version keeps the metadata a lookup stored in between.
+func TestRecordStoreCachedArtifactKeepsEnrichment(t *testing.T) {
+	runWithBothDatabases(t, func(t *testing.T, db *DB) {
+		s := NewRecordStore(db)
+		record := func(filename string) {
+			t.Helper()
+			if err := s.RecordCachedArtifact(&records.FetchedArtifact{
+				Ecosystem: "pypi", Name: "requests", PackagePURL: "pkg:pypi/requests", VersionPURL: "pkg:pypi/requests@2.32.3",
+				Filename: filename, UpstreamURL: "https://files.example/" + filename,
+				StoragePath: "pypi/requests/2.32.3/" + filename, ContentHash: "ab12", Size: 7, FetchedAt: time.Now(),
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		record("requests-2.32.3.tar.gz")
+
+		pkg, err := db.GetPackageByPURL("pkg:pypi/requests")
+		if err != nil || pkg == nil || pkg.EnrichedAt.Valid {
+			t.Fatalf("package after caching = %+v, %v; want no enriched_at", pkg, err)
+		}
+		ver, err := db.GetVersionByPURL("pkg:pypi/requests@2.32.3")
+		if err != nil || ver == nil || ver.EnrichedAt.Valid {
+			t.Fatalf("version after caching = %+v, %v; want no enriched_at", ver, err)
+		}
+
+		if err := db.StorePackageLookup(pkg.PURL, &PackageMetadata{License: "Apache-2.0"}, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.StoreVersionLookup(ver.PURL, &VersionMetadata{License: "Apache-2.0", Yanked: true}, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+
+		record("requests-2.32.3-py3-none-any.whl")
+
+		pkg, err = db.GetPackageByPURL("pkg:pypi/requests")
+		if err != nil || pkg.License.String != "Apache-2.0" || !pkg.EnrichedAt.Valid {
+			t.Errorf("package after second artifact = %+v, %v; want its license and enriched_at kept", pkg, err)
+		}
+		ver, err = db.GetVersionByPURL("pkg:pypi/requests@2.32.3")
+		if err != nil || ver.License.String != "Apache-2.0" || !ver.Yanked || !ver.EnrichedAt.Valid {
+			t.Errorf("version after second artifact = %+v, %v; want its license, yanked and enriched_at kept", ver, err)
+		}
+	})
+}
+
 // A lease held elsewhere comes back as a nil Lease, not a nil pointer in
 // one, so callers can compare it with nil.
 func TestRecordStoreTryFetchLeaseHeldElsewhere(t *testing.T) {

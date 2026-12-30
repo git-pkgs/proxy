@@ -396,7 +396,7 @@ Version age filtering for supply chain attack mitigation, provided by [github.co
 
 ### `internal/enrichment`
 
-Package metadata enrichment, built on [github.com/git-pkgs/enrichment](https://github.com/git-pkgs/enrichment). Fetches license, description, homepage, repository URL, and vulnerability data from upstream registries. Powers the `/api/` endpoints. The web UI's package pages read from the database only.
+Package metadata enrichment, built on [github.com/git-pkgs/enrichment](https://github.com/git-pkgs/enrichment). Fetches license, description, homepage, repository URL, and vulnerability data from upstream registries. Powers the `/api/` endpoints. The web UI's package and version pages render from the database; viewing one starts the same lookup in the background when the stored result is missing or more than 24 hours old, and the next view shows what it stored.
 
 ### `internal/mirror`
 
