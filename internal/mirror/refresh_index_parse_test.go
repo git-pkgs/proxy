@@ -100,7 +100,7 @@ SHA256: 2222
 		t.Fatal(err)
 	}
 	want := []indexFile{
-		{Path: "pool/main/c/curl/curl_7.88.1-10+deb12u8_amd64.deb", Digest: "sha256:1111"},
+		{Path: "pool/main/c/curl/curl_7.88.1-10+deb12u8_amd64.deb", Digest: "sha256:1111", Summary: "a tool"},
 		{Path: "pool/main/z/zlib/zlib1g_1.2.13.dfsg-1_amd64.deb", Digest: "sha256:2222"},
 	}
 	if !reflect.DeepEqual(got, want) {
