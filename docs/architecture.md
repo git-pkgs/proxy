@@ -323,7 +323,7 @@ HTTP protocol handlers for each registry type.
 **CargoHandler:**
 - `handleConfig()` - Return registry config
 - `handleIndex()` - Proxy sparse index
-- `handleDownload()` - Serve cached crate
+- `handleDownload()` - Serve cached crate, checking a fetched one against the `cksum` in the index
 
 **DebianHandler:**
 - Serves `/debian` and `/debian/{name}` mirrors of APT archives (`upstream.debian_repositories`)

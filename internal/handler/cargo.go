@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -114,7 +115,7 @@ func (h *CargoHandler) handleIndex(w http.ResponseWriter, r *http.Request) {
 	indexPath := h.buildIndexPath(name)
 	upstreamURL := fmt.Sprintf("%s/%s", h.indexURL, indexPath)
 
-	body, contentType, err := h.proxy.FetchOrCacheMetadata(r.Context(), "cargo", h.scope.key(name), upstreamURL, "text/plain")
+	body, contentType, err := h.proxy.FetchOrCacheMetadata(r.Context(), "cargo", h.indexKey(name), upstreamURL, "text/plain")
 	if err != nil {
 		if errors.Is(err, ErrUpstreamNotFound) {
 			http.Error(w, "not found", http.StatusNotFound)
@@ -179,15 +180,62 @@ func (h *CargoHandler) filterOptions() cargo.Options {
 // publishTime reads a crate version's pubtime from the sparse index, sharing
 // the index cache with handleIndex. Entries published before crates.io
 // recorded pubtime have none. A cached index that doesn't list the version
-// is fetched again (readListed).
-func (h *CargoHandler) publishTime(r *http.Request, name, version string) (time.Time, bool, error) {
+// is fetched again (readListed). seen is called with each index read, and
+// with nil for a copy past its TTL.
+func (h *CargoHandler) publishTime(r *http.Request, name, version string, seen func(index []byte)) (time.Time, bool, error) {
 	upstreamURL := fmt.Sprintf("%s/%s", h.indexURL, h.buildIndexPath(name))
-	listed, err := readListed(r.Context(), h.proxy, "cargo", h.scope.key(name), upstreamURL, "text/plain", "",
+	listed, err := readListed(r.Context(), h.proxy, "cargo", h.indexKey(name), upstreamURL, "text/plain", "",
 		func(res metadataResult) (listedTime, bool, error) {
+			if res.stale || res.refreshing {
+				seen(nil)
+			} else {
+				seen(res.body)
+			}
 			published, ok, listed, err := cargo.PublishTime(res.body, version)
 			return listedTime{published, ok}, listed, err
 		})
 	return listed.published, listed.ok, err
+}
+
+// declaredDigest returns the SHA-256 the index lists for a crate, as a digest
+// for ArtifactRequest. An empty one leaves the crate unchecked: the index
+// doesn't list a usable one, or couldn't be read, or the metadata cache served
+// a copy past its TTL, which another upstream may have sent.
+// A cached crate is checked only against an index the metadata cache holds
+// within its TTL.
+func (h *CargoHandler) declaredDigest(r *http.Request, name, version, cacheFilename string) string {
+	key := h.indexKey(name)
+	if _, hit := h.proxy.cachedMetadataState(r.Context(), "cargo", key, nil); hit != nil {
+		return cargoDigest(hit.body, version)
+	}
+	if cached, err := h.proxy.HasCachedArtifact(r.Context(), "cargo", name, version, cacheFilename); err != nil || cached {
+		return ""
+	}
+	upstreamURL := fmt.Sprintf("%s/%s", h.indexURL, h.buildIndexPath(name))
+	res := h.proxy.fetchMetadataDocument(r.Context(), "cargo", key, upstreamURL, "text/plain", nil)
+	if res.err != nil || res.stale || res.refreshing {
+		if err := cmp.Or(res.err, res.upstreamErr); err != nil && !errors.Is(err, ErrUpstreamNotFound) {
+			h.proxy.Logger.Warn("cargo: could not read the index, serving the crate unchecked",
+				"crate", name, "version", version, "error", err)
+		}
+		return ""
+	}
+	return cargoDigest(res.body, version)
+}
+
+// cargoDigest returns the SHA-256 an index lists for a version as a digest,
+// or "" without one.
+func cargoDigest(index []byte, version string) string {
+	if sum := cargo.SHA256(index, version); sum != "" {
+		return "sha256:" + sum
+	}
+	return ""
+}
+
+// indexKey is the metadata cache key of a crate's index. cargo asks for the
+// index by the lowercased name, and for the crate by the name as published.
+func (h *CargoHandler) indexKey(name string) string {
+	return h.scope.key(strings.ToLower(name))
 }
 
 // buildIndexPath builds the sparse index path for a crate name.
@@ -215,14 +263,21 @@ func (h *CargoHandler) handleDownload(w http.ResponseWriter, r *http.Request) {
 	h.proxy.Logger.Debug("cargo download request",
 		"crate", name, "version", version, "filename", filename)
 
+	var declared string
+	var read bool
 	if h.proxy.withholdInCooldown(w, r, downloadVersion{
 		ecosystem: "cargo", policyName: name, storedName: storedName, version: version, cacheName: name, filename: cacheFilename,
 		lookup: func() (time.Time, bool, bool, error) {
-			published, ok, err := h.publishTime(r, name, version)
+			published, ok, err := h.publishTime(r, name, version, func(index []byte) {
+				declared, read = cargoDigest(index, version), true
+			})
 			return published, ok, false, err
 		},
 	}) {
 		return
+	}
+	if !read {
+		declared = h.declaredDigest(r, name, version, cacheFilename)
 	}
 
 	downloadURL := fmt.Sprintf(
@@ -233,6 +288,7 @@ func (h *CargoHandler) handleDownload(w http.ResponseWriter, r *http.Request) {
 	)
 	result, err := h.proxy.StreamAcquire(r.Context(), ArtifactRequest{
 		Ecosystem: "cargo", Name: name, Version: version, Filename: cacheFilename, DownloadURL: downloadURL,
+		Digest: declared,
 	})
 	if err != nil {
 		h.proxy.serveArtifactError(w, err, "failed to fetch crate")

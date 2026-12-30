@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/git-pkgs/proxy/internal/protocol"
@@ -98,6 +100,30 @@ func TestLoggerMiddleware(t *testing.T) {
 
 	if rec.Code != http.StatusCreated {
 		t.Errorf("expected status 201, got %d", rec.Code)
+	}
+}
+
+func TestLoggerMiddlewareRequestLevel(t *testing.T) {
+	for status, want := range map[int]string{
+		http.StatusOK:                 "level=INFO",
+		http.StatusFound:              "level=INFO",
+		http.StatusUnauthorized:       "level=WARN",
+		http.StatusNotFound:           "level=WARN",
+		http.StatusBadGateway:         "level=WARN",
+		http.StatusServiceUnavailable: "level=WARN",
+	} {
+		var buf bytes.Buffer
+		s := &Server{logger: slog.New(slog.NewTextHandler(&buf, nil))}
+		handler := s.LoggerMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+		}))
+
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/npm/lodash", nil))
+
+		line := buf.String()
+		if !strings.Contains(line, want+" msg=request") {
+			t.Errorf("status %d: want %s request line, got %q", status, want, line)
+		}
 	}
 }
 

@@ -310,6 +310,10 @@ type Proxy struct {
 	inFlightMeta    map[string]*inflightMetadata
 	simpleRootFills sync.Map
 
+	// indexSums holds, per ecosystem and metadata cache key, the knownSum
+	// of the index last checked against a BLAKE2b or MD5 listing.
+	indexSums sync.Map
+
 	// metaDetachSlots caps the metadata fetches that keep running after
 	// their caller went away (see coalesceMetadata). Guarded by metaMu
 	// while it is created.
@@ -1623,8 +1627,12 @@ var ErrVersionNotFound = errors.New("version not found")
 // through the proxy or upstream registry.
 var ErrPackageNotFound = errors.New("package not found")
 
-func (p *Proxy) logArtifactError(w http.ResponseWriter, message string, err error) {
-	p.Logger.Error(message, "request_id", w.Header().Get("X-Request-ID"), "error", redact.URLsIn(err.Error()))
+func (p *Proxy) logArtifactError(w http.ResponseWriter, message string, err error, attrs ...any) {
+	p.Logger.Error(message, artifactErrorAttrs(w, err, attrs)...)
+}
+
+func artifactErrorAttrs(w http.ResponseWriter, err error, attrs []any) []any {
+	return append([]any{"request_id", w.Header().Get("X-Request-ID"), "error", redact.URLsIn(err.Error())}, attrs...)
 }
 
 // serveArtifactError writes response for a failed fetch:
@@ -1941,6 +1949,9 @@ type metadataResult struct {
 	// fromCache is set when the body is a stored copy within its TTL, read
 	// without asking upstream.
 	fromCache bool
+	// refreshing is set, with fromCache, when the body is a copy past its TTL
+	// that lookupWhileRefreshing served while upstream is asked again.
+	refreshing bool
 	// entry is the cache row of the stored document, for a lookup that
 	// leaves the document in storage (see storedMetadata). body is
 	// nil then.

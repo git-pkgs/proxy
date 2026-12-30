@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/git-pkgs/proxy/internal/database"
 )
@@ -129,6 +130,29 @@ func TestPackagesListFiltersAcrossPages(t *testing.T) {
 	}
 	if strings.Contains(body, `href="/ui/package/npm/package-00"`) {
 		t.Error("page 2 includes package from page 1")
+	}
+}
+
+func TestPackagesListShowsCachedDate(t *testing.T) {
+	ts := newTestServer(t)
+	defer ts.close()
+	seedFilterPackage(t, ts.db, "npm", "express")
+	if err := ts.db.UpsertArtifact(&database.Artifact{
+		VersionPURL: "pkg:npm/express@1.0.0",
+		Filename:    "express.tgz",
+		UpstreamURL: "https://example.test/express.tgz",
+		StoragePath: sql.NullString{String: "express.tgz", Valid: true},
+		FetchedAt:   sql.NullTime{Time: time.Now().Add(-3 * time.Hour), Valid: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	ts.handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ui/packages?sort=cached_at", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "3 hours ago") {
+		t.Error("missing cached date")
 	}
 }
 

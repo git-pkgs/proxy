@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -169,13 +171,129 @@ func TestGitRepositoryRowsKeepCase(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = cache.Close() })
 
-	rows, _ := gitRepositoryRows("http://proxy.example", upstreams, cache.Repositories(), func(key string) (gitcache.RepositoryState, bool) {
+	rows, _ := gitRows("http://proxy.example", upstreams, cache.Repositories(), func(key string) (gitcache.RepositoryState, bool) {
 		st, err := cache.RepositoryState(context.Background(), key)
 		return st, err == nil
-	}, nil)
+	})
 	if len(rows) != 1 || rows[0].Upstream != "Up" || rows[0].Repo != "Team/Repo" ||
 		rows[0].CloneURL != "http://proxy.example/git/Up/Team/Repo.git" || rows[0].Refs == "" {
 		t.Errorf("rows %+v, want Up / Team/Repo with its clone URL and state", rows)
+	}
+}
+
+// gitRows lists repos as the git page does and returns the rows of all of
+// them with their total size.
+func gitRows(baseURL string, upstreams map[string]config.GitUpstream, repos []gitcache.RepositoryStats,
+	state func(key string) (gitcache.RepositoryState, bool)) ([]GitRepositoryRow, int64) {
+	listed, size := listedGitRepositories(upstreams, repos)
+	return gitRepositoryRows(baseURL, upstreams, listed, state, nil), size
+}
+
+// TestGitRepositoriesPageSearchSortAndPages checks q keeps the repositories
+// it matches in any case, sort orders them, and a page lists 50 and reads
+// the state of those only.
+func TestGitRepositoriesPageSearchSortAndPages(t *testing.T) {
+	cacheDir := t.TempDir()
+	upstreamDir := gitcache.UpstreamDir("up", "https://example.com")
+	const repos = gitPageSize + 2
+	for i := range repos {
+		gitCommand(t, "", "init", "--quiet", "--bare", "--initial-branch=main", filepath.Join(cacheDir, upstreamDir, "team", fmt.Sprintf("repo%02d.git", i)))
+	}
+	// The only repository with objects on disk beyond the empty ones.
+	if err := os.WriteFile(filepath.Join(cacheDir, upstreamDir, "team", "repo35.git", "objects", "padding"), make([]byte, 1<<20), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	cache, err := gitcache.New(gitcache.Options{
+		CacheDir: cacheDir, RefreshWait: time.Second, StaleMaxAge: time.Hour,
+		Client: &http.Client{}, Logger: logger, Upstreams: map[string]string{"up": upstreamDir},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cache.Close() })
+	s := &Server{cfg: &config.Config{BaseURL: "http://proxy.example"}, git: cache, logger: logger, templates: &Templates{}}
+	s.cfg.Upstream.Git = map[string]config.GitUpstream{"up": {URL: "https://example.com"}}
+	view := func(ctx context.Context, query string) string {
+		w := httptest.NewRecorder()
+		s.handleGitRepositories(w, httptest.NewRequest(http.MethodGet, "/ui/git"+query, nil).WithContext(ctx))
+		return w.Body.String()
+	}
+	listed := func(body string) []string {
+		var names []string
+		for _, m := range regexp.MustCompile(`</span> / team/(repo\d+)</div>`).FindAllStringSubmatch(body, -1) {
+			names = append(names, m[1])
+		}
+		return names
+	}
+	total := fmt.Sprintf("%d repositories in the git cache", repos)
+
+	done, stop := context.WithCancel(context.Background())
+	stop()
+	body := view(done, "")
+	if got := listed(body); len(got) != gitPageSize || got[0] != "repo00" || got[gitPageSize-1] != "repo49" {
+		t.Errorf("first page lists %v, want repo00 to repo49", got)
+	}
+	for _, want := range []string{total, "Page 1 of 2", `href="/ui/git?page=2"`, fmt.Sprintf("not read yet for %d repositories", gitPageSize)} {
+		if !strings.Contains(body, want) {
+			t.Errorf("first page lacks %q", want)
+		}
+	}
+	body = view(context.Background(), "?page=2&sort=name")
+	if got := listed(body); len(got) != 2 || got[0] != "repo50" || got[1] != "repo51" {
+		t.Errorf("second page lists %v, want repo50 and repo51", got)
+	}
+	if !strings.Contains(body, `href="/ui/git?page=1"`) || strings.Contains(body, ">Next<") {
+		t.Errorf("second page lacks a link to the first, or links a third:\n%s", body)
+	}
+	if got := listed(view(context.Background(), "?page=9")); len(got) != 2 {
+		t.Errorf("a page past the last lists %v, want the last page", got)
+	}
+
+	body = view(context.Background(), "?q=UP%2Fteam%2FREPO3&sort=size")
+	if got := listed(body); len(got) != 10 || got[0] != "repo35" || got[1] != "repo30" {
+		t.Errorf("search sorted by size lists %v, want repo30 to repo39 with repo35 first", got)
+	}
+	for _, want := range []string{total, "10 repositories match", `value="UP/team/REPO3"`, `<option value="size" selected>`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("search lacks %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "Page 1 of") {
+		t.Error("a search with one page of results shows page links")
+	}
+	if body := view(context.Background(), "?q=repo&sort=size&page=1"); !strings.Contains(body, `href="/ui/git?page=2&amp;q=repo&amp;sort=size"`) {
+		t.Errorf("next page link drops the search or the sort:\n%s", body)
+	}
+	if body := view(context.Background(), "?q=nothing"); !strings.Contains(body, "No repository matches") || !strings.Contains(body, "0 repositories match") {
+		t.Errorf("search without a match:\n%s", body)
+	}
+}
+
+// TestSortGitRepositories checks each order puts the largest or most recent
+// first, and an unknown one keeps the order by name.
+func TestSortGitRepositories(t *testing.T) {
+	now := time.Now()
+	repos := func() []gitListedRepository {
+		return []gitListedRepository{
+			{Path: "a.git", RepositoryStats: gitcache.RepositoryStats{Size: 2, Requests: 1, LastChecked: now}},
+			{Path: "b.git", RepositoryStats: gitcache.RepositoryStats{Size: 3, Requests: 9}},
+			{Path: "c.git", RepositoryStats: gitcache.RepositoryStats{Size: 1, Requests: 5, LastUsed: now, LastChecked: now.Add(time.Minute)}},
+		}
+	}
+	for sortBy, want := range map[string]string{
+		"": "a b c name", "bogus": "a b c name", "name": "a b c name", "size": "b a c size",
+		"requests": "b c a requests", "used": "c a b used", "checked": "c a b checked",
+	} {
+		list := repos()
+		used := sortGitRepositories(list, sortBy)
+		var got []string
+		for _, r := range list {
+			got = append(got, strings.TrimSuffix(r.Path, ".git"))
+		}
+		if order := strings.Join(got, " ") + " " + used; order != want {
+			t.Errorf("sort %q: %s, want %s", sortBy, order, want)
+		}
 	}
 }
 
@@ -199,10 +317,10 @@ func TestGitRepositoryRows(t *testing.T) {
 			CommitTime: time.Now().Add(-3 * time.Hour), Branches: 2, Tags: 1,
 		}, key == dir+"/acme/widgets.git"
 	}
-	rows, size := gitRepositoryRows("http://proxy.example", upstreams, []gitcache.RepositoryStats{
+	rows, size := gitRows("http://proxy.example", upstreams, []gitcache.RepositoryStats{
 		{Key: dir + "/acme/widgets.git", Size: 3 << 20, Requests: 1, LastError: "fetch_failed", LastErrorAt: failed},
 		{Key: "gone-12345678/x.git"},
-	}, state, nil)
+	}, state)
 	if len(rows) != 1 || size != 3<<20 {
 		t.Fatalf("rows %+v, size %d; want the configured upstream's one and its size", rows, size)
 	}
@@ -223,11 +341,11 @@ func TestGitRepositoryRowsHideWhatGitRefuses(t *testing.T) {
 	state := func(string) (gitcache.RepositoryState, bool) {
 		return gitcache.RepositoryState{Branch: "main", Commit: "0123456789", Subject: "Secret plans", Branches: 1}, true
 	}
-	rows, size := gitRepositoryRows("http://proxy.example", upstreams, []gitcache.RepositoryStats{
+	rows, size := gitRows("http://proxy.example", upstreams, []gitcache.RepositoryStats{
 		{Key: dir + "/acme/widgets.git", Size: 1, Refused: true, LastError: "refused"},
 		{Key: dir + "/acme/gadgets.git", Size: 2, LastError: "fetch_failed"},
 		{Key: dir + "/other/secret.git", Size: 4},
-	}, state, nil)
+	}, state)
 	if len(rows) != 2 || size != 3 {
 		t.Fatalf("rows %+v, size %d; want the two allowed repositories", rows, size)
 	}
@@ -245,9 +363,9 @@ func TestGitRepositoryRowsEscapeCloneURL(t *testing.T) {
 	upstreams := map[string]config.GitUpstream{"azure": {URL: "https://dev.azure.com"}}
 	dir := gitcache.UpstreamDir("azure", "https://dev.azure.com")
 	none := func(string) (gitcache.RepositoryState, bool) { return gitcache.RepositoryState{}, false }
-	rows, _ := gitRepositoryRows("http://proxy.example/", upstreams, []gitcache.RepositoryStats{
+	rows, _ := gitRows("http://proxy.example/", upstreams, []gitcache.RepositoryStats{
 		{Key: dir + "/org/My Project/_git/My Repo#1?x%.git"},
-	}, none, nil)
+	}, none)
 	want := "http://proxy.example/git/azure/org/My%20Project/_git/My%20Repo%231%3Fx%25.git"
 	if len(rows) != 1 || rows[0].CloneURL != want {
 		t.Errorf("rows %+v, want clone URL %s", rows, want)
@@ -293,10 +411,10 @@ func TestGitRepositoryRowsMarkOfflineUpstreams(t *testing.T) {
 		"github":   {URL: "https://github.com"},
 		"internal": {URL: "https://git.example", Offline: true},
 	}
-	rows, _ := gitRepositoryRows("http://proxy.example", upstreams, []gitcache.RepositoryStats{
+	rows, _ := gitRows("http://proxy.example", upstreams, []gitcache.RepositoryStats{
 		{Key: gitcache.UpstreamDir("github", "https://github.com") + "/acme/widgets.git"},
 		{Key: gitcache.UpstreamDir("internal", "https://git.example") + "/team/tools.git"},
-	}, func(string) (gitcache.RepositoryState, bool) { return gitcache.RepositoryState{}, false }, nil)
+	}, func(string) (gitcache.RepositoryState, bool) { return gitcache.RepositoryState{}, false })
 	offline := map[string]bool{}
 	for _, row := range rows {
 		offline[row.Upstream] = row.Offline

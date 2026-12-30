@@ -228,3 +228,23 @@ func TestFilterKeepsExemptVersions(t *testing.T) {
 		t.Errorf("withheld = %v", withheld)
 	}
 }
+
+func TestSHA256(t *testing.T) {
+	sum := strings.Repeat("ab", 32)
+	other := line("demo", "1.0.0", "") + "\n"
+	for cksum, want := range map[string]string{
+		`"` + sum + `"`:                  sum,
+		`"` + strings.ToUpper(sum) + `"`: sum,
+		`"ab"`:                           "",
+		`"` + sum + `z"`:                 "",
+		`1`:                              "",
+	} {
+		body := "not json\n" + other + `{"name":"demo","vers":"1.0.0+b","cksum":` + cksum + `}`
+		if got := SHA256([]byte(body), "1.0.0+b"); got != want {
+			t.Errorf("SHA256 with cksum %s = %q, want %q", cksum, got, want)
+		}
+	}
+	if got := SHA256([]byte(other), "1.0.0+b"); got != "" {
+		t.Errorf("SHA256 of an unlisted version = %q", got)
+	}
+}

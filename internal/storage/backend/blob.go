@@ -396,18 +396,23 @@ func (b *Blob) newWriter(ctx context.Context, path string, opts *blob.WriterOpti
 		if err == nil || attempt == newWriterAttempts || !dirVanished(err) {
 			return w, err
 		}
-		time.Sleep(time.Duration(attempt) * newWriterBackoff)
+		select {
+		case <-ctx.Done():
+			return nil, err
+		case <-time.After(time.Duration(attempt) * newWriterBackoff):
+		}
 	}
 }
 
 // dirVanished reports whether an error is how the OS reports a directory on
 // the path removed meanwhile: ENOENT on Linux, EINVAL on Darwin and
-// ERROR_ACCESS_DENIED on Windows.
+// ERROR_ACCESS_DENIED on Windows. os.MkdirAll reports EEXIST for the same
+// removal when it lands between its mkdir and its stat.
 func dirVanished(err error) bool {
 	if runtime.GOOS == osWindows && errors.Is(err, fs.ErrPermission) {
 		return true
 	}
-	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.EINVAL)
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrExist) || errors.Is(err, syscall.EINVAL)
 }
 
 func (b *Blob) Open(ctx context.Context, path string) (io.ReadCloser, error) {

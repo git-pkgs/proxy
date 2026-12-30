@@ -15,6 +15,36 @@ import (
 	"github.com/git-pkgs/proxy/internal/enrichment"
 )
 
+func TestHandlePackagesListCachedAtFormat(t *testing.T) {
+	db, err := database.Create(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	seedFilterPackage(t, db, "npm", "express")
+	fetched := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	if err := db.UpsertArtifact(&database.Artifact{
+		VersionPURL: "pkg:npm/express@1.0.0",
+		Filename:    "express.tgz",
+		UpstreamURL: "https://example.test/express.tgz",
+		StoragePath: sql.NullString{String: "express.tgz", Valid: true},
+		FetchedAt:   sql.NullTime{Time: fetched, Valid: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	handler := NewAPIHandler(enrichment.New(slog.New(slog.NewTextHandler(os.Stdout, nil))), db)
+
+	w := httptest.NewRecorder()
+	handler.HandlePackagesList(w, httptest.NewRequest("GET", "/api/packages", nil))
+	var resp PackagesListResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Results) != 1 || resp.Results[0].CachedAt != "2026-03-04T05:06:07Z" {
+		t.Errorf("results = %+v, want cached_at 2026-03-04T05:06:07Z", resp.Results)
+	}
+}
+
 func TestHandlePackagesList(t *testing.T) {
 	// Create a real database for testing
 	dir := t.TempDir()

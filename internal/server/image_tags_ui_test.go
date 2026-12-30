@@ -1,6 +1,7 @@
 package server
 
 import (
+	"database/sql"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -143,5 +144,72 @@ func TestVersionShowPageSearchesPastTheListedTags(t *testing.T) {
 	ts.handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ui/package/oci/team/app/"+layer, nil))
 	if !strings.Contains(w.Body.String(), ">oldest<") {
 		t.Errorf("status %d: version page does not name the oldest tag", w.Code)
+	}
+}
+
+// A pulled image is one row of the dashboard's recently cached list, shown
+// by its tag with the size of all its blobs, and other packages keep a row
+// per version.
+func TestDashboardRecentlyCachedCollapsesImageBlobs(t *testing.T) {
+	ts := newTestServer(t)
+	defer ts.close()
+
+	now := time.Now()
+	cache := func(pkg *database.Package, version string, size int64, at time.Time) {
+		t.Helper()
+		if err := ts.db.UpsertPackage(pkg); err != nil {
+			t.Fatalf("UpsertPackage: %v", err)
+		}
+		versionPURL := pkg.PURL + "@" + version
+		if err := ts.db.UpsertVersion(&database.Version{PURL: versionPURL, PackagePURL: pkg.PURL}); err != nil {
+			t.Fatalf("UpsertVersion: %v", err)
+		}
+		if err := ts.db.UpsertArtifact(&database.Artifact{
+			VersionPURL: versionPURL, Filename: version, UpstreamURL: "https://example.com/" + version,
+			StoragePath: sql.NullString{String: "/cache/" + version, Valid: true},
+			Size:        sql.NullInt64{Int64: size, Valid: true},
+			FetchedAt:   sql.NullTime{Time: at, Valid: true},
+		}); err != nil {
+			t.Fatalf("UpsertArtifact: %v", err)
+		}
+	}
+
+	image := &database.Package{PURL: "pkg:oci/kafbat/kafka-ui", Ecosystem: "oci", Name: "kafbat/kafka-ui"}
+	for i := range 12 {
+		digest := fmt.Sprintf("sha256:%064d", i)
+		cache(image, digest, 1024*1024, now.Add(-time.Duration(i)*time.Second))
+	}
+	if err := ts.db.RecordImageTag(image.PURL, "v1.3.0", fmt.Sprintf("sha256:%064d", 0), now); err != nil {
+		t.Fatalf("RecordImageTag: %v", err)
+	}
+	untagged := &database.Package{PURL: "pkg:oci/by/digest", Ecosystem: "oci", Name: "by/digest"}
+	cache(untagged, fmt.Sprintf("sha256:%064d", 99), 10, now.Add(-time.Hour))
+	rpm := &database.Package{PURL: "pkg:rpm/libcurl", Ecosystem: "rpm", Name: "libcurl"}
+	cache(rpm, "8.0.1", 10, now.Add(-2*time.Hour))
+	cache(rpm, "8.0.2", 10, now.Add(-3*time.Hour))
+
+	w := httptest.NewRecorder()
+	ts.handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ui/", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d", w.Code)
+	}
+	_, recent, found := strings.Cut(w.Body.String(), "Recently Cached")
+	if !found {
+		t.Fatal("dashboard has no Recently Cached panel")
+	}
+	if n := strings.Count(recent, ">kafbat/kafka-ui<"); n != 1 {
+		t.Errorf("image listed %d times, want once", n)
+	}
+	for _, want := range []string{">:v1.3.0<", ">12.0 MiB<", ">by/digest<", ">@8.0.1<", ">@8.0.2<"} {
+		if !strings.Contains(recent, want) {
+			t.Errorf("recently cached panel lacks %q", want)
+		}
+	}
+	if strings.Contains(recent, "sha256:") {
+		t.Error("recently cached panel shows a blob digest")
+	}
+	image1, digestOnly, rpm1 := strings.Index(recent, ">kafbat/kafka-ui<"), strings.Index(recent, ">by/digest<"), strings.Index(recent, ">@8.0.1<")
+	if image1 > digestOnly || digestOnly > rpm1 {
+		t.Errorf("rows at %d, %d, %d; want newest first", image1, digestOnly, rpm1)
 	}
 }

@@ -628,7 +628,7 @@ func (h *APIHandler) HandleSearch(w http.ResponseWriter, r *http.Request) {
 			Size:          result.Size,
 		}
 		if result.CachedAt.Valid {
-			searchResult.CachedAt = result.CachedAt.String
+			searchResult.CachedAt = result.CachedAt.Time.UTC().Format(time.RFC3339)
 		}
 		resp.Results = append(resp.Results, searchResult)
 	}
@@ -734,7 +734,7 @@ func (h *APIHandler) HandlePackagesList(w http.ResponseWriter, r *http.Request) 
 		}
 		cachedAt := ""
 		if pkg.CachedAt.Valid {
-			cachedAt = pkg.CachedAt.String
+			cachedAt = pkg.CachedAt.Time.UTC().Format(time.RFC3339)
 		}
 
 		resp.Results = append(resp.Results, PackageListResult{

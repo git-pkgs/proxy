@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -746,7 +747,15 @@ func outputText(stats *database.CacheStats, popular []database.PopularPackage, r
 	if len(recent) > 0 {
 		fmt.Printf("\nRecently cached:\n")
 		for _, r := range recent {
-			fmt.Printf("  %s/%s@%s (%s, %s)\n", r.Ecosystem, r.Name, r.Version, r.CachedAt.Format("2006-01-02 15:04"), formatSize(r.Size))
+			version := ""
+			switch {
+			case r.Version == "":
+			case r.Ecosystem == "oci":
+				version = ":" + r.Version
+			default:
+				version = "@" + r.Version
+			}
+			fmt.Printf("  %s/%s%s (%s, %s)\n", r.Ecosystem, r.Name, version, r.CachedAt.Format("2006-01-02 15:04"), formatSize(r.Size))
 		}
 	}
 }
@@ -790,20 +799,25 @@ func loadConfig(path string) (*config.Config, error) {
 }
 
 func setupLogger(level, format string) *slog.Logger {
-	var handler slog.Handler
+	return newLogger(os.Stderr, level, format, isJournalStream(os.Stderr, os.Getenv("JOURNAL_STREAM")))
+}
 
+func newLogger(w io.Writer, level, format string, journal bool) *slog.Logger {
 	opts := &slog.HandlerOptions{
 		Level: parseLogLevel(level),
 	}
 
-	switch strings.ToLower(format) {
-	case "json":
-		handler = slog.NewJSONHandler(os.Stderr, opts)
-	default:
-		handler = slog.NewTextHandler(os.Stderr, opts)
+	newHandler := func(w io.Writer) slog.Handler {
+		if strings.EqualFold(format, "json") {
+			return slog.NewJSONHandler(w, opts)
+		}
+		return slog.NewTextHandler(w, opts)
 	}
 
-	return slog.New(handler)
+	if journal {
+		return slog.New(newJournalHandler(w, newHandler))
+	}
+	return slog.New(newHandler(w))
 }
 
 func parseLogLevel(level string) slog.Level {

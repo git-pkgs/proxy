@@ -183,6 +183,9 @@ func TestMissingRepositoryLeavesNothingBehind(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(tc.dir, "up", "missing.git")); !os.IsNotExist(err) {
 		t.Errorf("repository directory left behind: %v", err)
 	}
+	if logs := tc.logs.String(); !strings.Contains(logs, "clone failed, repository not cached") || strings.Contains(logs, "refresh failed") {
+		t.Errorf("a failed first clone was not logged as one:\n%s", logs)
+	}
 }
 
 // TestLastUseKeepsAFirstCloneThatLandedSinceItLooked ends a use that found

@@ -48,10 +48,12 @@ type PyPIHandler struct {
 }
 
 // PyPI files are stored under pkg:pypi/{name}, the name taken from the
-// filename and normalized the way purl does it: lowercased, "_" turned into
-// "-". Package rules use the default key mapping, so pkg:pypi/Typing_Extensions
-// matches typing-extensions. Dots and runs of separators are kept, so files
-// named zope.interface-* and zope_interface-* end up under two packages.
+// filename and normalized the way purl does it: lowercased, with runs of
+// "-", "_" and "." turned into one "-". Package rules use the default key
+// mapping, so pkg:pypi/Typing_Extensions matches typing-extensions, and files
+// named zope.interface-* and zope_interface-* share pkg:pypi/zope-interface.
+// Records written before purl folded the name were re-keyed by migration
+// 027_fold_pypi_purls.
 func init() {
 	retention.Default.Register(retention.Spec{
 		Key:              "pypi",
@@ -391,9 +393,9 @@ func (h *PyPIHandler) simpleDigest(r *http.Request, name, filename string) strin
 // declaredDigest returns the SHA-256 the JSON API lists for a file, as a
 // digest for ArtifactRequest. An empty one leaves the file unchecked: the
 // upstream has no JSON API, or has dropped the file, or its JSON API failed
-// and the metadata cache served a copy from before, which another upstream
-// may have sent. A cached file is checked only against a document the
-// metadata cache holds within its TTL.
+// or is being asked again and the metadata cache served a copy from before,
+// which another upstream may have sent. A cached file is checked only against
+// a document the metadata cache holds within its TTL.
 func (h *PyPIHandler) declaredDigest(r *http.Request, name, version, filename string) string {
 	if _, hit := h.proxy.cachedMetadataState(r.Context(), "pypi", h.jsonKey(name), nil); hit != nil {
 		return pypiDigest(hit.body, filename)
@@ -402,8 +404,8 @@ func (h *PyPIHandler) declaredDigest(r *http.Request, name, version, filename st
 		return ""
 	}
 	res := h.proxy.fetchMetadataDocument(r.Context(), "pypi", h.jsonKey(name), h.jsonURL(name), contentTypeJSON, nil)
-	if res.err != nil || res.stale {
-		if err := cmp.Or(res.err, res.upstreamErr); !errors.Is(err, ErrUpstreamNotFound) {
+	if res.err != nil || res.stale || res.refreshing {
+		if err := cmp.Or(res.err, res.upstreamErr); err != nil && !errors.Is(err, ErrUpstreamNotFound) {
 			h.proxy.Logger.Warn("pypi: could not read the JSON API, serving the file unchecked",
 				"name", name, "filename", filename, "error", err)
 		}
@@ -572,7 +574,8 @@ func (h *PyPIHandler) rewriteJSONMetadata(body []byte) ([]byte, []string, error)
 // storedCooldown, and a newer one stored meanwhile decides.
 //
 // seen, when set, is called with each JSON API document read, and with nil
-// when the JSON API has none for the package.
+// when the JSON API has none for the package or the document is a copy past
+// its TTL, served while it is refreshed.
 func (h *PyPIHandler) versionInCooldown(r *http.Request, name, version string, seen func(body []byte)) (bool, error) {
 	if !h.proxy.cooldownApplies("pypi", name) || h.proxy.cooldownExempt("pypi", name, version) {
 		return false, nil
@@ -584,7 +587,11 @@ func (h *PyPIHandler) versionInCooldown(r *http.Request, name, version string, s
 				return time.Time{}, false, res.upstreamErr
 			}
 			if seen != nil {
-				seen(res.body)
+				if res.refreshing {
+					seen(nil)
+				} else {
+					seen(res.body)
+				}
 			}
 			times, err := h.parseReleaseTimes(res.body)
 			published, listed := releaseTime(times, version)

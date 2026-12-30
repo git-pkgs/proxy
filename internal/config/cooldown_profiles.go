@@ -15,9 +15,13 @@ var cooldownProfileName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 
 // Policy builds the policy for this URL's cooldown settings.
 func (c *CooldownConfig) Policy() (*cooldown.Policy, error) {
+	patterns, err := c.NormalizedPackagePatterns()
+	if err != nil {
+		return nil, err
+	}
 	return cooldown.NewPolicy(&cooldown.Config{
 		Default: c.Default, Ecosystems: c.Ecosystems, Packages: c.NormalizedPackages(),
-	}, c.PackagePatterns)
+	}, patterns)
 }
 
 // The cooldown library reads an unparsable duration as 0, which disables cooldown.
