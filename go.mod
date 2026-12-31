@@ -35,7 +35,7 @@ require (
 	github.com/swaggo/swag v1.16.6
 	github.com/ulikunitz/xz v0.5.18
 	github.com/vmihailenco/msgpack/v5 v5.4.1
-	gocloud.dev v0.50.0
+	gocloud.dev v0.51.0
 	golang.org/x/crypto v0.62.0
 	golang.org/x/mod v0.44.0
 	golang.org/x/net v0.65.0
