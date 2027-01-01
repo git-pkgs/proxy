@@ -11,19 +11,19 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/ecrpublic v1.50.3
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.3
 	github.com/aws/smithy-go v1.32.0
-	github.com/git-pkgs/archives v0.13.0
+	github.com/git-pkgs/archives v0.14.0
 	github.com/git-pkgs/artifacts v0.2.1
 	github.com/git-pkgs/cooldown v0.3.1
-	github.com/git-pkgs/enrichment v0.7.5
+	github.com/git-pkgs/enrichment v0.8.0
 	github.com/git-pkgs/gcs v0.1.0
 	github.com/git-pkgs/integrity v0.2.1
-	github.com/git-pkgs/magic v0.6.0
+	github.com/git-pkgs/magic v0.7.0
 	github.com/git-pkgs/purl v0.3.2
-	github.com/git-pkgs/registries v0.16.0
-	github.com/git-pkgs/sbom v0.2.0
+	github.com/git-pkgs/registries v0.17.0
+	github.com/git-pkgs/sbom v0.2.1
 	github.com/git-pkgs/spdx v0.3.8
-	github.com/git-pkgs/vers v0.7.2
-	github.com/git-pkgs/vulns v0.3.0
+	github.com/git-pkgs/vers v0.8.0
+	github.com/git-pkgs/vulns v0.4.0
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/jmoiron/sqlx v1.4.0
 	github.com/klauspost/compress v1.21.0
@@ -82,7 +82,7 @@ require (
 	github.com/cloudflare/circl v1.6.3 // indirect
 	github.com/cpuguy83/go-md2man/v2 v2.0.6 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
-	github.com/ecosyste-ms/ecosystems-go v0.5.0 // indirect
+	github.com/ecosyste-ms/ecosystems-go v0.5.1 // indirect
 	github.com/facebookgo/clock v0.0.0-20150410010913-600d898af40a // indirect
 	github.com/git-pkgs/pom v0.1.9 // indirect
 	github.com/github/go-spdx/v2 v2.8.0 // indirect
