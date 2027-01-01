@@ -111,10 +111,12 @@ func TestInvalidRanges(t *testing.T) {
 		// Go versions are checked with the "v", which bounds must give.
 		{PURL: "pkg:golang/example.com/mod", Vers: "vers:golang/>=1.2.0|<1.4.0"},
 		{PURL: "pkg:golang/example.com/mod", Vers: "vers:golang/>=v1.2.0|!=1.3.0"},
-		// Maven and RPM order a version with a "v" apart from one without.
+		// These types order a version with a "v" apart from one without.
 		{PURL: "pkg:maven/org.example/demo", Vers: "vers:maven/>=v1.0.0|<v2.0.0"},
 		{PURL: "pkg:maven/org.example/demo", Vers: "vers:maven/>=1.0.0|<V2.0.0"},
 		{PURL: "pkg:rpm/curl", Vers: "vers:rpm/>=8.0|!=v8.5.0"},
+		{PURL: "pkg:alpm/arch/demo", Vers: "vers:alpm/>=v1.0.0|<v2.0.0"},
+		{PURL: "pkg:conan/demo", Vers: "vers:conan/>=v1.0.0|<v2.0.0"},
 	} {
 		t.Run(entry.PURL+" "+entry.Vers, func(t *testing.T) {
 			if _, err := New([]Entry{entry}); err == nil {
