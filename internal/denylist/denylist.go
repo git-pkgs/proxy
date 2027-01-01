@@ -332,8 +332,8 @@ func addRange(ranges map[string][]versionRange, pkg *purl.PURL, versRange, reaso
 		if id.typ == "golang" && !strings.HasPrefix(bound, "v") {
 			return fmt.Errorf("%q is not a Go version; Go versions start with \"v\", as in v%s", bound, bound)
 		}
-		// Maven and RPM order v1.0 apart from 1.0, so a range with such a
-		// bound would silently leave out the versions without the "v".
+		// Where v1.0 orders apart from 1.0, a range with such a bound would
+		// silently leave out the versions without the "v".
 		if bare := strings.TrimLeft(bound, "vV"); bare != bound && vers.CompareWithScheme(bound, bare, r.Scheme) != 0 {
 			return fmt.Errorf("%q doesn't compare as %s in vers:%s; write the bound without the \"v\"", bound, bare, r.Scheme)
 		}
