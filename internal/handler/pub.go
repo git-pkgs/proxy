@@ -63,6 +63,7 @@ func (h *PubHandler) Routes() http.Handler {
 
 	// API endpoints (proxy with URL rewriting)
 	mux.HandleFunc("GET /api/packages/{name}", h.handlePackageMetadata)
+	mux.HandleFunc("GET /api/packages/{name}/advisories", h.handleAdvisories)
 
 	return mux
 }
@@ -216,6 +217,40 @@ func (h *PubHandler) handlePackageMetadata(w http.ResponseWriter, r *http.Reques
 	w.Header().Set(headerContentType, "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(rewritten)
+}
+
+// handleAdvisories serves a package's security advisories as upstream sends
+// them. Clients ask for them when the package metadata has an
+// advisoriesUpdated time, which the rewrite keeps.
+func (h *PubHandler) handleAdvisories(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if !pubPackageName.MatchString(name) {
+		http.Error(w, "invalid package name", http.StatusBadRequest)
+		return
+	}
+
+	upstreamURL := fmt.Sprintf("%s/api/packages/%s/advisories", h.upstreamURL, name)
+	res := h.proxy.lookupMetadata(r.Context(), "pub", name+"/advisories", upstreamURL, contentTypeJSON, "", pubAdvisoriesCheck)
+	if res.err != nil {
+		h.proxy.writeMetadataFetchError(w, res.err)
+		return
+	}
+	writeMetadataResult(w, r, res)
+}
+
+// pubAdvisoriesCheck refuses a response without a list of advisories, such as
+// an egress proxy's block page, before it replaces the cached copy.
+func pubAdvisoriesCheck(body []byte) error {
+	var doc struct {
+		Advisories []json.RawMessage `json:"advisories"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return fmt.Errorf("decoding pub advisories: %w", err)
+	}
+	if doc.Advisories == nil {
+		return errors.New("pub response has no list of advisories")
+	}
+	return nil
 }
 
 // rewriteMetadata rewrites archive_url fields to point at this proxy and,

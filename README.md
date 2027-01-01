@@ -338,6 +338,12 @@ Set the PUB_HOSTED_URL environment variable:
 export PUB_HOSTED_URL=http://localhost:8080/pub
 ```
 
+`dart pub get` marks packages with security advisories through the proxy too.
+The advisories come from the configured upstream, not from the proxy's own
+vulnerability data. A response without a list of advisories is refused and not
+stored. With `cache_metadata` enabled they follow `metadata_ttl`, like package
+metadata.
+
 ### PyPI (pip)
 
 Configure pip to use the proxy:

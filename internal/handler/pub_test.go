@@ -2,11 +2,13 @@ package handler
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -258,6 +260,67 @@ func TestPubRewriteMetadataLatest(t *testing.T) {
 			if result.Latest == nil || result.Latest.Version != tc.want || result.Latest.ArchiveURL != tc.wantURL {
 				t.Errorf("latest = %+v, want %s at %s", result.Latest, tc.want, tc.wantURL)
 			}
+		})
+	}
+}
+
+func TestPubAdvisories(t *testing.T) {
+	const (
+		path       = "/api/packages/http/advisories"
+		advisories = `{"advisories":[{"id":"GHSA-4rgh-jx4f-qfcq"}],"advisoriesUpdated":"2026-05-04T16:03:47Z"}`
+	)
+	for _, cacheMetadata := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cache_metadata=%v", cacheMetadata), func(t *testing.T) {
+			var block atomic.Value
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				page, blocked := block.Load().(string)
+				switch {
+				case blocked:
+					_, _ = io.WriteString(w, page)
+				case r.URL.Path == "/api/packages/http":
+					_, _ = io.WriteString(w, `{"name":"http","versions":[],"advisoriesUpdated":"2026-05-04T16:03:47Z"}`)
+				case r.URL.Path == path:
+					_, _ = io.WriteString(w, advisories)
+				case r.URL.Path == "/api/packages/path/advisories":
+					_, _ = io.WriteString(w, `{"advisories":[]}`)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer upstream.Close()
+
+			proxy, _, _, _ := setupTestProxy(t)
+			proxy.CacheMetadata = cacheMetadata
+			proxy.MetadataTTL = time.Hour
+			routes := NewPubHandlerWithUpstream(proxy, "http://localhost", upstream.URL).Routes()
+			check := func(path string, status int, want string) {
+				t.Helper()
+				w := httptest.NewRecorder()
+				routes.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+				if w.Code != status || !strings.Contains(w.Body.String(), want) {
+					t.Errorf("GET %s = %d %q, want %d with %q", path, w.Code, w.Body.String(), status, want)
+				}
+			}
+
+			check("/api/packages/http", http.StatusOK, `"advisoriesUpdated"`)
+			check(path, http.StatusOK, advisories)
+			check("/api/packages/http", http.StatusOK, `"versions"`)
+			check("/api/packages/path/advisories", http.StatusOK, `{"advisories":[]}`)
+			check("/api/packages/unknown/advisories", http.StatusNotFound, "")
+			check("/api/packages/http%3Fx/advisories", http.StatusBadRequest, "")
+
+			// The cached copy outlives a block page sent as a 200, and an outage.
+			status, want := http.StatusBadGateway, ""
+			if cacheMetadata {
+				expireCachedMetadata(t, proxy, "pub", "http/advisories")
+				status, want = http.StatusOK, advisories
+			}
+			for _, page := range []string{"<html>blocked by policy</html>", `{"error":"blocked by policy"}`} {
+				block.Store(page)
+				check(path, status, want)
+			}
+			upstream.Close()
+			check(path, status, want)
 		})
 	}
 }
