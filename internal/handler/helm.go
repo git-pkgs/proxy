@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -18,6 +19,7 @@ const (
 	helmMetadataEcosystem = "helm"
 	helmIndexFilename     = helm.IndexFilename
 	helmIndexAccept       = "application/x-yaml, text/yaml;q=0.9, */*;q=0.1"
+	helmProvenanceSuffix  = ".prov"
 	sha256HexLength       = 64
 )
 
@@ -116,6 +118,10 @@ func (h *HelmHandler) handleChart(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid chart request", http.StatusBadRequest)
 		return
 	}
+	if chart, ok := strings.CutSuffix(filename, helmProvenanceSuffix); ok {
+		h.handleProvenance(w, r, repository, upstreamURL, digest, chart)
+		return
+	}
 
 	var charts *helmChartLookup
 	if h.proxy.cooldownEnabled() {
@@ -158,12 +164,7 @@ func (h *HelmHandler) handleChart(w http.ResponseWriter, r *http.Request) {
 		downloadURL, err = h.findChartURL(charts, digest, filename)
 	}
 	if err != nil {
-		if errors.Is(err, errHelmChartNotFound) {
-			http.NotFound(w, r)
-			return
-		}
-		h.proxy.Logger.Warn("failed to read Helm index", "repository", repository, "error", err)
-		http.Error(w, "invalid Helm repository index", http.StatusBadGateway)
+		h.serveLookupError(w, r, repository, err)
 		return
 	}
 
@@ -178,6 +179,51 @@ func (h *HelmHandler) handleChart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.serveChart(w, r, repository, digest, filename, result)
+}
+
+// handleProvenance serves a chart's provenance file, which helm --verify and
+// --prov fetch from the chart's URL with .prov appended. The index has no
+// digest for it, so it goes through the metadata cache and is revalidated. The
+// key holds the chart's digest, as a chart published again is signed again.
+func (h *HelmHandler) handleProvenance(w http.ResponseWriter, r *http.Request, repository, upstreamURL, digest, chart string) {
+	index := h.fetchIndex(r.Context(), repository, upstreamURL)
+	if index.err != nil {
+		h.serveIndexError(w, index.err)
+		return
+	}
+	downloadURL, err := h.findChartDownload(repository, upstreamURL, index, digest, chart)
+	if err != nil {
+		h.serveLookupError(w, r, repository, err)
+		return
+	}
+	target := downloadURL + helmProvenanceSuffix
+	res := h.proxy.lookupMetadata(r.Context(), helmMetadataEcosystem, hashedCacheKey(digest, target),
+		target, "*/*", "identity", helmProvenanceCheck)
+	if res.err != nil {
+		h.proxy.writeMetadataFetchError(w, res.err)
+		return
+	}
+	writeMetadataResult(w, r, res)
+}
+
+// helmProvenanceCheck refuses a response that isn't a signed message, such as
+// an egress proxy's block page, before it replaces the cached copy.
+func helmProvenanceCheck(body []byte) error {
+	if !bytes.Contains(body, []byte("-----BEGIN PGP SIGNED MESSAGE-----")) {
+		return errors.New("helm provenance file has no signed message")
+	}
+	return nil
+}
+
+// serveLookupError answers a request for a chart that can't be found in the
+// repository's index.
+func (h *HelmHandler) serveLookupError(w http.ResponseWriter, r *http.Request, repository string, err error) {
+	if errors.Is(err, errHelmChartNotFound) {
+		http.NotFound(w, r)
+		return
+	}
+	h.proxy.Logger.Warn("failed to read Helm index", "repository", repository, "error", err)
+	http.Error(w, "invalid Helm repository index", http.StatusBadGateway)
 }
 
 func (h *HelmHandler) serveChart(w http.ResponseWriter, r *http.Request, repository, digest, filename string, result *CacheResult) {

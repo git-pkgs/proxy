@@ -682,8 +682,9 @@ helm repo update
 helm pull bitnami/nginx
 ```
 
-The proxy caches `index.yaml` using the normal metadata-cache settings and
-caches chart archives after verifying their SHA-256 digest from the index.
+The proxy caches `index.yaml` and provenance (`.prov`) files using the normal
+metadata-cache settings and caches chart archives after verifying their SHA-256
+digest from the index.
 
 For charts stored in an OCI registry, configure a named OCI upstream and add
 the reserved `upstream/{name}` prefix to the chart reference:

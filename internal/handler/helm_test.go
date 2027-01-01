@@ -303,6 +303,83 @@ entries:
 	}
 }
 
+// helm --verify and --prov fetch the chart's URL with .prov appended.
+func TestHelmHandler_ServesProvenance(t *testing.T) {
+	digest := helmSHA256Hex([]byte("a Helm chart"))
+	republished := helmSHA256Hex([]byte("the chart published again"))
+	var available, blocked atomic.Bool
+	available.Store(true)
+	var signatures atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case !available.Load():
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		case r.URL.Path == "/index.yaml":
+			_, _ = fmt.Fprintf(w, `apiVersion: v1
+entries:
+  demo:
+    - {digest: %[1]s, urls: [charts/signed.tgz]}
+    - {digest: %[1]s, urls: [charts/unsigned.tgz]}
+    - {digest: %[1]s, urls: [charts/new.tgz], created: %[2]s}
+    - {digest: %[3]s, urls: [charts/signed.tgz]}
+`, digest, time.Now().Add(-time.Hour).Format(time.RFC3339), republished)
+		case r.URL.Path == "/broken/index.yaml":
+			_, _ = w.Write([]byte("entries: []"))
+		case strings.HasSuffix(r.URL.Path, ".tgz.prov") && r.URL.Path != "/charts/unsigned.tgz.prov":
+			if blocked.Load() {
+				_, _ = w.Write([]byte("<html>blocked by policy</html>"))
+				return
+			}
+			_, _ = fmt.Fprintf(w, "-----BEGIN PGP SIGNED MESSAGE-----\n%d", signatures.Add(1))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	proxy, _, _, _ := setupTestProxy(t)
+	proxy.CacheMetadata = true
+	proxy.MetadataTTL = time.Hour
+	proxy.Cooldown = &cooldown.Config{Default: "3d"}
+	h := NewHelmHandler(proxy, "http://proxy.example", map[string]string{
+		"stable": upstream.URL, "broken": upstream.URL + "/broken", "missing": upstream.URL + "/missing",
+	})
+
+	signed := "/stable/charts/" + digest + "/signed.tgz.prov"
+	for _, tt := range []struct {
+		name, target string
+		status       int
+	}{
+		{"signed", signed, http.StatusOK},
+		{"unsigned", "/stable/charts/" + digest + "/unsigned.tgz.prov", http.StatusNotFound},
+		{"in cooldown", "/stable/charts/" + digest + "/new.tgz.prov", http.StatusNotFound},
+		{"not in the index", "/stable/charts/" + digest + "/other.tgz.prov", http.StatusNotFound},
+		{"another digest", "/stable/charts/" + strings.Repeat("a", 64) + "/signed.tgz.prov", http.StatusNotFound},
+		{"invalid index", "/broken/charts/" + digest + "/signed.tgz.prov", http.StatusBadGateway},
+		{"no index", "/missing/charts/" + digest + "/signed.tgz.prov", http.StatusNotFound},
+	} {
+		if w := serveHelmRequest(h, tt.target); w.Code != tt.status {
+			t.Errorf("%s: status = %d, want %d: %s", tt.name, w.Code, tt.status, w.Body.String())
+		}
+	}
+
+	// A chart published again under the same URL has a signature of its own.
+	again := serveHelmRequest(h, "/stable/charts/"+republished+"/signed.tgz.prov")
+	if !strings.HasSuffix(again.Body.String(), "\n2") {
+		t.Errorf("republished chart: signature = %q, want the second one", again.Body.String())
+	}
+
+	// The cached copy outlives a block page sent as a 200, and an outage.
+	proxy.MetadataTTL = 0
+	blocked.Store(true)
+	for _, up := range []bool{true, false} {
+		available.Store(up)
+		if w := serveHelmRequest(h, signed); w.Code != http.StatusOK || !strings.HasSuffix(w.Body.String(), "\n1") {
+			t.Errorf("upstream up %t: cached provenance = %d %q, want the first one", up, w.Code, w.Body.String())
+		}
+	}
+}
+
 func TestNormalizeHelmDigest(t *testing.T) {
 	digest := strings.Repeat("a", 64)
 	for _, input := range []string{digest, "sha256:" + digest, "SHA256:" + strings.ToUpper(digest)} {
