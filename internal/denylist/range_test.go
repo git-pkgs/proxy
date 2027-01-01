@@ -1,6 +1,9 @@
 package denylist
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestRanges(t *testing.T) {
 	p, err := New([]Entry{
@@ -108,10 +111,31 @@ func TestInvalidRanges(t *testing.T) {
 		// Go versions are checked with the "v", which bounds must give.
 		{PURL: "pkg:golang/example.com/mod", Vers: "vers:golang/>=1.2.0|<1.4.0"},
 		{PURL: "pkg:golang/example.com/mod", Vers: "vers:golang/>=v1.2.0|!=1.3.0"},
+		// Maven and RPM order a version with a "v" apart from one without.
+		{PURL: "pkg:maven/org.example/demo", Vers: "vers:maven/>=v1.0.0|<v2.0.0"},
+		{PURL: "pkg:maven/org.example/demo", Vers: "vers:maven/>=1.0.0|<V2.0.0"},
+		{PURL: "pkg:rpm/curl", Vers: "vers:rpm/>=8.0|!=v8.5.0"},
 	} {
 		t.Run(entry.PURL+" "+entry.Vers, func(t *testing.T) {
 			if _, err := New([]Entry{entry}); err == nil {
 				t.Fatal("invalid range accepted")
+			}
+		})
+	}
+}
+
+// TestRangeBoundsWithV checks that a bound with a "v" still blocks versions
+// without it where the scheme compares the two as equal.
+func TestRangeBoundsWithV(t *testing.T) {
+	for _, pkg := range []string{"pkg:npm/demo", "pkg:pypi/demo", "pkg:composer/acme/demo", "pkg:conda/demo"} {
+		t.Run(pkg, func(t *testing.T) {
+			scheme, _, _ := strings.Cut(strings.TrimPrefix(pkg, "pkg:"), "/")
+			p, err := New([]Entry{{PURL: pkg, Vers: "vers:" + scheme + "/>=v1.0.0|<v2.0.0"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !p.Denied(pkg+"@1.5.0") || p.Denied(pkg+"@2.0.0") {
+				t.Errorf("1.5.0 denied = %v, 2.0.0 denied = %v, want true and false", p.Denied(pkg+"@1.5.0"), p.Denied(pkg+"@2.0.0"))
 			}
 		})
 	}
