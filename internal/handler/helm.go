@@ -198,7 +198,7 @@ func (h *HelmHandler) handleProvenance(w http.ResponseWriter, r *http.Request, r
 	}
 	target := downloadURL + helmProvenanceSuffix
 	res := h.proxy.lookupMetadata(r.Context(), helmMetadataEcosystem, hashedCacheKey(digest, target),
-		target, "*/*", "identity", helmProvenanceCheck)
+		target, "*/*", "identity", helmProvenanceCheck(digest))
 	if res.err != nil {
 		h.proxy.writeMetadataFetchError(w, res.err)
 		return
@@ -207,12 +207,19 @@ func (h *HelmHandler) handleProvenance(w http.ResponseWriter, r *http.Request, r
 }
 
 // helmProvenanceCheck refuses a response that isn't a signed message, such as
-// an egress proxy's block page, before it replaces the cached copy.
-func helmProvenanceCheck(body []byte) error {
-	if !bytes.Contains(body, []byte("-----BEGIN PGP SIGNED MESSAGE-----")) {
-		return errors.New("helm provenance file has no signed message")
+// an egress proxy's block page, or that signs another chart, as when the chart
+// was published again after the index was cached, before it replaces the
+// cached copy.
+func helmProvenanceCheck(digest string) func([]byte) error {
+	return func(body []byte) error {
+		if !bytes.Contains(body, []byte("-----BEGIN PGP SIGNED MESSAGE-----")) {
+			return errors.New("helm provenance file has no signed message")
+		}
+		if !bytes.Contains(body, []byte("sha256:"+digest)) {
+			return errors.New("helm provenance file is for another chart")
+		}
+		return nil
 	}
-	return nil
 }
 
 // serveLookupError answers a request for a chart that can't be found in the

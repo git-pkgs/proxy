@@ -310,6 +310,8 @@ func TestHelmHandler_ServesProvenance(t *testing.T) {
 	var available, blocked atomic.Bool
 	available.Store(true)
 	var signatures atomic.Int32
+	var published atomic.Value
+	published.Store(digest)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case !available.Load():
@@ -330,7 +332,8 @@ entries:
 				_, _ = w.Write([]byte("<html>blocked by policy</html>"))
 				return
 			}
-			_, _ = fmt.Fprintf(w, "-----BEGIN PGP SIGNED MESSAGE-----\n%d", signatures.Add(1))
+			_, _ = fmt.Fprintf(w, "-----BEGIN PGP SIGNED MESSAGE-----\nfiles:\n  chart.tgz: sha256:%s\n%d",
+				published.Load(), signatures.Add(1))
 		default:
 			http.NotFound(w, r)
 		}
@@ -364,18 +367,27 @@ entries:
 	}
 
 	// A chart published again under the same URL has a signature of its own.
+	published.Store(republished)
 	again := serveHelmRequest(h, "/stable/charts/"+republished+"/signed.tgz.prov")
 	if !strings.HasSuffix(again.Body.String(), "\n2") {
 		t.Errorf("republished chart: signature = %q, want the second one", again.Body.String())
 	}
 
-	// The cached copy outlives a block page sent as a 200, and an outage.
+	// The cached copy outlives the republished chart's signature, a block
+	// page sent as a 200, and an outage.
 	proxy.MetadataTTL = 0
-	blocked.Store(true)
-	for _, up := range []bool{true, false} {
-		available.Store(up)
+	for _, tt := range []struct {
+		name        string
+		blocked, up bool
+	}{
+		{"another chart's signature", false, true},
+		{"block page", true, true},
+		{"outage", true, false},
+	} {
+		blocked.Store(tt.blocked)
+		available.Store(tt.up)
 		if w := serveHelmRequest(h, signed); w.Code != http.StatusOK || !strings.HasSuffix(w.Body.String(), "\n1") {
-			t.Errorf("upstream up %t: cached provenance = %d %q, want the first one", up, w.Code, w.Body.String())
+			t.Errorf("%s: cached provenance = %d %q, want the first one", tt.name, w.Code, w.Body.String())
 		}
 	}
 }
