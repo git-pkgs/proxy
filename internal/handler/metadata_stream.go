@@ -54,7 +54,7 @@ func (p *Proxy) serveMetadataEntry(w http.ResponseWriter, r *http.Request, ecosy
 // It reports false, having written nothing, when the document could not be
 // stored or opened, and the request should take the buffered path instead.
 func (p *Proxy) relayStoredMetadata(w http.ResponseWriter, r *http.Request, upstreamURL, ecosystem, cacheKey, accept, acceptEncoding string) bool {
-	res := p.storedMetadata(r.Context(), ecosystem, cacheKey, upstreamURL, accept, acceptEncoding, nil, "")
+	res := p.storedMetadata(r.Context(), ecosystem, cacheKey, upstreamURL, accept, acceptEncoding, nil, "", 0)
 	if errors.Is(res.err, errMetadataNotStored) {
 		return false
 	}

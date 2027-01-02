@@ -154,7 +154,8 @@ func (h *ChefHandler) serveDocument(w http.ResponseWriter, r *http.Request, docu
 		return
 	}
 
-	upstream := h.proxy.fetchMetadataDocument(r.Context(), chefEcosystem, cacheKey, upstreamURL, contentTypeJSON, nil)
+	document := metadataDocument{ecosystem: chefEcosystem, cacheKey: cacheKey, upstreamURL: upstreamURL, accept: contentTypeJSON}
+	upstream := h.proxy.fetchDocument(r.Context(), document)
 	if err := upstream.err; err != nil {
 		if errors.Is(err, ErrUpstreamNotFound) {
 			http.Error(w, "not found", http.StatusNotFound)
@@ -168,7 +169,7 @@ func (h *ChefHandler) serveDocument(w http.ResponseWriter, r *http.Request, docu
 		return
 	}
 
-	rewritten, err := h.proxy.cachedRewrite(r.Context(), chefEcosystem, h.proxyURL, cacheKey, upstream.body, upstream.digest,
+	rewritten, err := h.proxy.rewriteDocument(r.Context(), h.proxyURL, document, &upstream, nil,
 		func(body []byte) ([]byte, []string, error) {
 			out, err := rewrite(body)
 			return out, nil, err

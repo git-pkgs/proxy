@@ -453,7 +453,7 @@ func (h *NPMHandler) storedPackument(ctx context.Context, packumentURL, accept, 
 			gone = row.ContentDigest
 		}
 	}
-	res := h.proxy.storedMetadata(ctx, "npm", cacheKey, packumentURL, accept, "", h.packumentStreamValidator(), gone)
+	res := h.proxy.storedMetadata(ctx, "npm", cacheKey, packumentURL, accept, "", h.packumentStreamValidator(), gone, 0)
 	if errors.Is(res.err, errMetadataNotStored) {
 		res.err = errInMemory
 	}
@@ -482,7 +482,7 @@ func (h *NPMHandler) lookupStoredPackument(ctx context.Context, packumentURL, ac
 		return fetched, err
 	}
 	h.proxy.Logger.Warn("stored npm metadata is missing or changed, fetching it again", "url", packumentURL, "error", err)
-	fetched = h.proxy.storedMetadata(ctx, "npm", cacheKey, packumentURL, accept, "", h.packumentStreamValidator(), fetched.entry.ContentDigest)
+	fetched = h.proxy.storedMetadata(ctx, "npm", cacheKey, packumentURL, accept, "", h.packumentStreamValidator(), fetched.entry.ContentDigest, 0)
 	if errors.Is(fetched.err, errMetadataNotStored) {
 		fetched.err = errInMemory
 	}

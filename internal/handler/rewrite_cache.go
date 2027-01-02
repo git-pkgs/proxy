@@ -300,11 +300,7 @@ func (c *rewriteCache) rewriteKeeping(ctx context.Context, key string, in []byte
 		return rewriteWithETag(in, rewrite)
 	}
 	return c.produce(ctx, key, expiry, keep, func() (rewrittenMetadata, error) {
-		m, err := rewriteWithETag(in, rewrite)
-		if err == nil {
-			m.gzipped = gzipIfSmaller(m.plain)
-		}
-		return m, err
+		return rewriteGzipped(in, rewrite)
 	})
 }
 
@@ -359,6 +355,15 @@ func rewriteWithETag(in []byte, rewrite func([]byte) ([]byte, error)) (rewritten
 		return rewrittenMetadata{}, err
 	}
 	return rewrittenMetadata{plain: out, metadataValidators: metadataValidators{etag: metadataETag(out)}, size: len(out)}, nil
+}
+
+// rewriteGzipped is rewriteWithETag with a gzip copy of the output.
+func rewriteGzipped(in []byte, rewrite func([]byte) ([]byte, error)) (rewrittenMetadata, error) {
+	m, err := rewriteWithETag(in, rewrite)
+	if err == nil {
+		m.gzipped = gzipIfSmaller(m.plain)
+	}
+	return m, err
 }
 
 // gzipIfSmaller returns body gzip-compressed, or nil when compressing does
@@ -525,6 +530,15 @@ func (p *Proxy) cachedRewrite(ctx context.Context, ecosystem, proxyURL, name str
 // It returns errMetadataNotStored without the rewrite cache, which the
 // result has to be kept in.
 func (p *Proxy) streamedRewrite(ctx context.Context, ecosystem, proxyURL, name string, entry *records.MetadataEntry, variant []string, rewrite func(open func() (io.ReadCloser, error), w io.Writer) error) (rewrittenMetadata, error) {
+	return p.rewriteStored(ctx, ecosystem, proxyURL, name, entry, variant, func(open func() (io.ReadCloser, error)) (rewrittenMetadata, error) {
+		return gzipRewrite(func(w io.Writer) error { return rewrite(open, w) })
+	})
+}
+
+// rewriteStored is streamedRewrite for a rewrite that build makes with its
+// validators and gzip copy. build runs only when the rewrite isn't cached,
+// so the stored document isn't read otherwise.
+func (p *Proxy) rewriteStored(ctx context.Context, ecosystem, proxyURL, name string, entry *records.MetadataEntry, variant []string, build func(open func() (io.ReadCloser, error)) (rewrittenMetadata, error)) (rewrittenMetadata, error) {
 	if p.rewrites == nil {
 		return rewrittenMetadata{}, errMetadataNotStored
 	}
@@ -544,9 +558,7 @@ func (p *Proxy) streamedRewrite(ctx context.Context, ecosystem, proxyURL, name s
 		// The rewrite runs to completion for the cache even when the
 		// caller leaves.
 		readCtx := context.WithoutCancel(ctx)
-		return gzipRewrite(func(w io.Writer) error {
-			return rewrite(func() (io.ReadCloser, error) { return p.openStoredMetadata(readCtx, entry) }, w)
-		})
+		return build(func() (io.ReadCloser, error) { return p.openStoredMetadata(readCtx, entry) })
 	})
 	if err == nil {
 		m.lastModified = p.metadataDate(ecosystem, proxyURL, name, m.etag)

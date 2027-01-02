@@ -321,7 +321,7 @@ func TestNPMStreamedVersionBlobMissing(t *testing.T) {
 func TestNPMStreamedPackumentChangedInStorage(t *testing.T) {
 	u := newStreamUpstream(t, bigPackument(10))
 	proxy, store, _ := streamProxy(t, u)
-	stored := proxy.storedMetadata(t.Context(), "npm", "big", u.URL+"/big", contentTypeJSON, "", nil, "")
+	stored := proxy.storedMetadata(t.Context(), "npm", "big", u.URL+"/big", contentTypeJSON, "", nil, "", 0)
 	if stored.err != nil {
 		t.Fatal(stored.err)
 	}

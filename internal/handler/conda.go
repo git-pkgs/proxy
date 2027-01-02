@@ -249,12 +249,12 @@ func (h *CondaHandler) repodata(ctx context.Context, key, url string, refresh bo
 		p.Logger.Info("cooldown: cached metadata lacks the version, fetching it again", "ecosystem", "conda", "url", url)
 		entry, _ := p.storedMetadataEntryState(ctx, "conda", key, "gzip", "")
 		flightKey := storedMetadataKey("conda", key, url, "*/*", "gzip")
-		res = p.storedMetadataMiss(ctx, flightKey, "conda", key, url, "*/*", "gzip", nil, "", entry)
+		res = p.storedMetadataMiss(ctx, flightKey, "conda", key, url, "*/*", "gzip", nil, "", 0, entry)
 		if res.stale {
 			res.err = res.upstreamErr
 		}
 	} else {
-		res = p.storedMetadata(ctx, "conda", key, url, "*/*", "gzip", nil, "")
+		res = p.storedMetadata(ctx, "conda", key, url, "*/*", "gzip", nil, "", 0)
 	}
 	if res.entry != nil {
 		res.digest = res.entry.ContentDigest
@@ -272,7 +272,7 @@ func (h *CondaHandler) openRepodata(ctx context.Context, key, url string, res *m
 	p := h.proxy
 	body, err := p.openMetadataEntry(ctx, "conda", key, res.entry)
 	if err != nil {
-		*res = p.storedMetadata(ctx, "conda", key, url, "*/*", "gzip", nil, res.entry.ContentDigest)
+		*res = p.storedMetadata(ctx, "conda", key, url, "*/*", "gzip", nil, res.entry.ContentDigest, 0)
 		if res.err != nil {
 			return nil, "", res.err
 		}

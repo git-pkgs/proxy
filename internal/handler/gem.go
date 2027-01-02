@@ -241,10 +241,14 @@ func gemVersionsContentType(contentType string) string {
 
 func (h *GemHandler) rewriteVersionsBody(body []byte, overrides map[string]gem.FilteredIndex) []byte {
 	out, skipped := gem.RewriteVersions(body, overrides)
+	h.logSkippedVersions(skipped)
+	return out
+}
+
+func (h *GemHandler) logSkippedVersions(skipped []string) {
 	for _, gemName := range skipped {
 		h.proxy.Logger.Debug("gem /versions checksum mismatch, serving gem unmodified", "gem", gemName)
 	}
-	return out
 }
 
 // handleVersions rewrites the lines of gems whose cached compact indexes cooldown filters.
@@ -263,35 +267,11 @@ func (h *GemHandler) handleVersions(w http.ResponseWriter, r *http.Request) {
 	}
 
 	parts := versionsOverrideParts(overrides)
-	if entry := h.proxy.freshMetadataEntry("gem", "versions"); entry != nil && h.proxy.rewrites != nil {
-		m, err := h.proxy.streamedRewrite(r.Context(), "gem", h.proxyURL, "versions", entry, parts,
-			func(open func() (io.ReadCloser, error), out io.Writer) error {
-				return readStored(open, func(in io.Reader) error {
-					raw, err := h.proxy.ReadMetadata(in)
-					if err != nil {
-						return err
-					}
-					body, err := h.proxy.decodedMetadataBody(metadataResult{
-						body:            raw,
-						contentEncoding: entry.ContentEncoding,
-					})
-					if err != nil {
-						return err
-					}
-					_, err = out.Write(h.rewriteVersionsBody(body, overrides))
-					return err
-				})
-			})
-		if err == nil {
-			serveRewrittenMetadataIdentityAs(w, r, m, gemVersionsContentType(entry.ContentType))
-			return
-		}
-		if r.Context().Err() != nil {
-			return
-		}
+	upstreamURL := h.upstreamURL + "/versions"
+	if h.serveStreamedVersions(w, r, upstreamURL, parts, overrides) {
+		return
 	}
 
-	upstreamURL := h.upstreamURL + "/versions"
 	res := h.proxy.lookupMetadata(r.Context(), "gem", "versions", upstreamURL, "*/*", "identity", nil)
 	if res.err != nil {
 		if errors.Is(res.err, ErrMetadataTooLarge) {
@@ -324,6 +304,55 @@ func (h *GemHandler) handleVersions(w http.ResponseWriter, r *http.Request) {
 
 	markStale(w, res.stale)
 	serveRewrittenMetadataIdentityAs(w, r, m, gemVersionsContentType(res.contentType))
+}
+
+// serveStreamedVersions serves /versions rewritten from storage line by
+// line. The document is streamed there from upstream first when needed, so
+// neither it nor its rewrite is held in memory uncompressed, and
+// metadata_max_size doesn't apply to it.
+//
+// It reports false when it leaves the request to the in-memory rewrite:
+// without the metadata or the rewrite cache, and when the document can't be
+// stored or read back.
+func (h *GemHandler) serveStreamedVersions(w http.ResponseWriter, r *http.Request, upstreamURL string, parts []string, overrides map[string]gem.FilteredIndex) bool {
+	if h.proxy.rewrites == nil {
+		return false
+	}
+	res := h.proxy.storedMetadata(r.Context(), "gem", "versions", upstreamURL, "*/*", "identity", nil, "", 0)
+	switch {
+	case errors.Is(res.err, errMetadataNotStored):
+		return false
+	case errors.Is(res.err, ErrMetadataTooLarge):
+		h.proxy.Logger.Warn("gem /versions exceeds metadata_stream_max_size, streaming unmodified", "error", res.err)
+		h.proxy.proxyMetadataStream(w, r, upstreamURL, "identity", "*/*")
+		return true
+	case res.err != nil:
+		h.proxy.writeMetadataFetchError(w, res.err)
+		return true
+	}
+	entry := res.entry
+	m, err := h.proxy.streamedRewrite(r.Context(), "gem", h.proxyURL, "versions", entry, parts,
+		func(open func() (io.ReadCloser, error), out io.Writer) error {
+			skipped, err := gem.RewriteVersionsStream(func() (io.ReadCloser, error) {
+				in, err := open()
+				if err != nil {
+					return nil, err
+				}
+				return decodedMetadataReader(in, entry.ContentEncoding)
+			}, out, overrides)
+			h.logSkippedVersions(skipped)
+			return err
+		})
+	if err != nil {
+		if r.Context().Err() != nil {
+			return true // the client left while waiting on a shared rewrite
+		}
+		h.proxy.Logger.Warn("failed to rewrite stored gem /versions, rewriting in memory", "error", err)
+		return false
+	}
+	markStale(w, res.stale)
+	serveRewrittenMetadataIdentityAs(w, r, m, gemVersionsContentType(entry.ContentType))
+	return true
 }
 
 // cooldownFiltered logs a version a compact index was served without and

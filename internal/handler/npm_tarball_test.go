@@ -423,7 +423,7 @@ func TestNPMTarballCooldownRefreshIgnoresSharedStale(t *testing.T) {
 	blocked.Store(true)
 	other := make(chan error, 1)
 	go func() {
-		res := p.storedMetadata(context.Background(), "npm", cacheKey, packumentURL, accept, "", h.packumentStreamValidator(), "")
+		res := p.storedMetadata(context.Background(), "npm", cacheKey, packumentURL, accept, "", h.packumentStreamValidator(), "", 0)
 		other <- res.err
 	}()
 	<-arrived

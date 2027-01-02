@@ -22,7 +22,7 @@ func (h *HelmHandler) MirrorChart(ctx context.Context, repository, chart, versio
 	if index.err != nil {
 		return nil, fmt.Errorf("fetching the %s index: %w", repository, index.err)
 	}
-	charts, err := h.chartLookup(repository, upstreamURL, index)
+	charts, err := h.chartLookup(ctx, repository, upstreamURL, index)
 	if err != nil {
 		return nil, err
 	}

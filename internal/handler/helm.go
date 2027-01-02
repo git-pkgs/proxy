@@ -88,13 +88,17 @@ func (h *HelmHandler) handleIndex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rewritten, err := h.proxy.cachedRewrite(r.Context(), helmMetadataEcosystem, h.proxyURL, cacheKey, index.body, index.digest,
+	rewritten, err := h.proxy.rewriteDocument(r.Context(), h.proxyURL, h.indexDocument(repository, upstreamURL), &index, nil,
 		func(body []byte) ([]byte, []string, error) {
 			return h.rewriteIndex(repository, upstreamURL, body)
 		})
 	if err != nil {
 		if r.Context().Err() != nil {
 			return // the client left while waiting on a shared rewrite
+		}
+		if index.err != nil {
+			h.serveIndexError(w, index.err)
+			return
 		}
 		h.proxy.Logger.Warn("failed to rewrite Helm index", "repository", repository, "error", err)
 		http.Error(w, "invalid Helm repository index", http.StatusBadGateway)
@@ -159,7 +163,7 @@ func (h *HelmHandler) handleChart(w http.ResponseWriter, r *http.Request) {
 			h.serveIndexError(w, index.err)
 			return
 		}
-		downloadURL, err = h.findChartDownload(repository, upstreamURL, index, digest, filename)
+		downloadURL, err = h.findChartDownload(r.Context(), repository, upstreamURL, index, digest, filename)
 	} else {
 		downloadURL, err = h.findChartURL(charts, digest, filename)
 	}
@@ -191,7 +195,7 @@ func (h *HelmHandler) handleProvenance(w http.ResponseWriter, r *http.Request, r
 		h.serveIndexError(w, index.err)
 		return
 	}
-	downloadURL, err := h.findChartDownload(repository, upstreamURL, index, digest, chart)
+	downloadURL, err := h.findChartDownload(r.Context(), repository, upstreamURL, index, digest, chart)
 	if err != nil {
 		h.serveLookupError(w, r, repository, err)
 		return
@@ -258,14 +262,17 @@ func (h *HelmHandler) repositoryForRequest(r *http.Request) (name, upstreamURL s
 }
 
 func (h *HelmHandler) fetchIndex(ctx context.Context, repository, upstreamURL string) metadataResult {
-	return h.proxy.fetchMetadataDocument(
-		ctx,
-		helmMetadataEcosystem,
-		h.indexCacheKey(repository, upstreamURL),
-		upstreamURL+"/"+helmIndexFilename,
-		helmIndexAccept,
-		nil,
-	)
+	return h.proxy.fetchDocument(ctx, h.indexDocument(repository, upstreamURL))
+}
+
+// indexDocument names a repository's index for fetchDocument.
+func (h *HelmHandler) indexDocument(repository, upstreamURL string) metadataDocument {
+	return metadataDocument{
+		ecosystem:   helmMetadataEcosystem,
+		cacheKey:    h.indexCacheKey(repository, upstreamURL),
+		upstreamURL: upstreamURL + "/" + helmIndexFilename,
+		accept:      helmIndexAccept,
+	}
 }
 
 func (h *HelmHandler) indexCacheKey(repository, upstreamURL string) string {
@@ -308,8 +315,8 @@ func (h *HelmHandler) rewriteIndex(repository, upstreamURL string, body []byte) 
 // findChartDownload returns the upstream URL of a chart in the index. Parsing
 // a large index takes a while, so the charts it lists are kept per
 // repository for as long as the stored index stays the same.
-func (h *HelmHandler) findChartDownload(repository, upstreamURL string, index metadataResult, digest, filename string) (string, error) {
-	charts, err := h.chartLookup(repository, upstreamURL, index)
+func (h *HelmHandler) findChartDownload(ctx context.Context, repository, upstreamURL string, index metadataResult, digest, filename string) (string, error) {
+	charts, err := h.chartLookup(ctx, repository, upstreamURL, index)
 	if err != nil {
 		return "", err
 	}
@@ -338,9 +345,10 @@ type (
 )
 
 // chartLookup returns the charts the index lists, parsing it only when the
-// last lookup built for the repository came from other bytes. An index
+// last lookup built for the repository came from other bytes; an index left
+// in storage isn't read otherwise. An index
 // without a digest, read with the metadata cache off, is parsed every time.
-func (h *HelmHandler) chartLookup(repository, upstreamURL string, index metadataResult) (*helmChartLookup, error) {
+func (h *HelmHandler) chartLookup(ctx context.Context, repository, upstreamURL string, index metadataResult) (*helmChartLookup, error) {
 	key := repository + "\x00" + upstreamURL
 	if index.digest != "" {
 		h.lookupMu.Lock()
@@ -351,7 +359,11 @@ func (h *HelmHandler) chartLookup(repository, upstreamURL string, index metadata
 		}
 	}
 
-	lookup, err := h.buildChartLookup(upstreamURL, index.body)
+	body, err := h.proxy.documentBody(ctx, h.indexDocument(repository, upstreamURL), &index)
+	if err != nil {
+		return nil, err
+	}
+	lookup, err := h.buildChartLookup(upstreamURL, body)
 	if err != nil {
 		return nil, err
 	}
@@ -385,7 +397,7 @@ func (h *HelmHandler) downloadChartLookup(r *http.Request, repository, upstreamU
 		if res.err != nil {
 			return nil, res.err
 		}
-		return h.chartLookup(repository, upstreamURL, *res)
+		return h.chartLookup(r.Context(), repository, upstreamURL, *res)
 	}, func(charts *helmChartLookup) bool {
 		return charts.Lists(digest, filename)
 	})

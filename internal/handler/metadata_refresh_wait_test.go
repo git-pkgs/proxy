@@ -264,7 +264,7 @@ func storedDoc(t *testing.T, proxy *Proxy, u *heldUpstream, gone string) metadat
 	t.Helper()
 	done := make(chan metadataResult, 1)
 	go func() {
-		done <- proxy.storedMetadata(context.Background(), "npm", "doc", u.URL+"/doc", contentTypeJSON, "", nil, gone)
+		done <- proxy.storedMetadata(context.Background(), "npm", "doc", u.URL+"/doc", contentTypeJSON, "", nil, gone, 0)
 	}()
 	select {
 	case res := <-done:

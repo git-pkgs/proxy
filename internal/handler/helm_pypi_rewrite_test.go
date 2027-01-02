@@ -143,7 +143,7 @@ func TestHelmChartLookupFollowsIndex(t *testing.T) {
 		return h.fetchIndex(context.Background(), "stable", upstream.URL)
 	}
 
-	first, err := h.findChartDownload("stable", upstream.URL, index(), digestA, "a-1.0.0.tgz")
+	first, err := h.findChartDownload(t.Context(), "stable", upstream.URL, index(), digestA, "a-1.0.0.tgz")
 	if err != nil || first != upstream.URL+"/a-1.0.0.tgz" {
 		t.Fatalf("lookup = %q, %v", first, err)
 	}
@@ -151,7 +151,7 @@ func TestHelmChartLookupFollowsIndex(t *testing.T) {
 	if lookup == nil {
 		t.Fatal("chart lookup was not kept")
 	}
-	if _, err := h.findChartDownload("stable", upstream.URL, index(), digestB, "b-1.0.0.tgz"); !errors.Is(err, errHelmChartNotFound) {
+	if _, err := h.findChartDownload(t.Context(), "stable", upstream.URL, index(), digestB, "b-1.0.0.tgz"); !errors.Is(err, errHelmChartNotFound) {
 		t.Fatalf("lookup of unlisted chart: %v", err)
 	}
 	if h.lookups["stable\x00"+upstream.URL] != lookup {
@@ -161,7 +161,7 @@ func TestHelmChartLookupFollowsIndex(t *testing.T) {
 	// A new index from upstream lists a new chart.
 	withB.Store(true)
 	proxy.MetadataTTL = 0
-	got, err := h.findChartDownload("stable", upstream.URL, index(), digestB, "b-1.0.0.tgz")
+	got, err := h.findChartDownload(t.Context(), "stable", upstream.URL, index(), digestB, "b-1.0.0.tgz")
 	if err != nil || got != upstream.URL+"/b-1.0.0.tgz" {
 		t.Fatalf("lookup in new index = %q, %v", got, err)
 	}

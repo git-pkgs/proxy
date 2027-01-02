@@ -7,7 +7,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"slices"
 	"strings"
@@ -284,14 +286,49 @@ func (p *Proxy) decodedMetadataBody(res metadataResult) ([]byte, error) {
 	switch strings.ToLower(strings.TrimSpace(res.contentEncoding)) {
 	case "", "identity":
 		return res.body, nil
+	}
+	in, err := decodedMetadataReader(io.NopCloser(bytes.NewReader(res.body)), res.contentEncoding)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = in.Close() }()
+	return p.ReadMetadata(in)
+}
+
+// decodedMetadataReader reads in without its Content-Encoding. Closing it
+// closes in, which is closed already when it returns an error.
+func decodedMetadataReader(in io.ReadCloser, contentEncoding string) (io.ReadCloser, error) {
+	switch strings.ToLower(strings.TrimSpace(contentEncoding)) {
+	case "", "identity":
+		return in, nil
 	case "gzip", "x-gzip":
-		zr, err := gzip.NewReader(bytes.NewReader(res.body))
+		zr, err := gzip.NewReader(in)
 		if err != nil {
+			_ = in.Close()
 			return nil, err
 		}
-		defer func() { _ = zr.Close() }()
-		return p.ReadMetadata(zr)
+		return &gunzipReader{Reader: zr, in: in}, nil
 	default:
-		return nil, fmt.Errorf("unsupported content encoding %q", res.contentEncoding)
+		_ = in.Close()
+		return nil, fmt.Errorf("unsupported content encoding %q", contentEncoding)
 	}
 }
+
+// gunzipReader reads the gzip stream in decompressed. At its end it reads
+// in to the end as well, where a stored document's digest is checked.
+type gunzipReader struct {
+	*gzip.Reader
+	in io.ReadCloser
+}
+
+func (g *gunzipReader) Read(b []byte) (int, error) {
+	n, err := g.Reader.Read(b)
+	if errors.Is(err, io.EOF) {
+		if _, drainErr := io.Copy(io.Discard, g.in); drainErr != nil {
+			return n, drainErr
+		}
+	}
+	return n, err
+}
+
+func (g *gunzipReader) Close() error { return g.in.Close() }
