@@ -22,7 +22,7 @@ import (
 //
 // It reports false, having written nothing, when the request should take the
 // buffered path instead: no fresh row, a row without a digest or size, a
-// document over the metadata size limit, or one that can't be opened.
+// document over metadata_stream_max_size, or one that can't be opened.
 func (p *Proxy) serveCachedMetadata(w http.ResponseWriter, r *http.Request, ecosystem, cacheKey string) bool {
 	return p.serveStoredMetadata(w, r, ecosystem, cacheKey, false)
 }
@@ -51,9 +51,13 @@ func (p *Proxy) serveMetadataEntry(w http.ResponseWriter, r *http.Request, ecosy
 // copy is checked against its digest as it streams, the cache row's
 // fetched_at is moved on, and the copy is sent as on a hit.
 //
+// stored, when given, runs with the document's row and when it was read,
+// before the document is sent: a slow client would otherwise leave another
+// request time to replace it.
+//
 // It reports false, having written nothing, when the document could not be
 // stored or opened, and the request should take the buffered path instead.
-func (p *Proxy) relayStoredMetadata(w http.ResponseWriter, r *http.Request, upstreamURL, ecosystem, cacheKey, accept, acceptEncoding string) bool {
+func (p *Proxy) relayStoredMetadata(w http.ResponseWriter, r *http.Request, upstreamURL, ecosystem, cacheKey, accept, acceptEncoding string, stored func(*records.MetadataEntry, time.Time)) bool {
 	res := p.storedMetadata(r.Context(), ecosystem, cacheKey, upstreamURL, accept, acceptEncoding, nil, "")
 	if errors.Is(res.err, errMetadataNotStored) {
 		return false
@@ -61,6 +65,9 @@ func (p *Proxy) relayStoredMetadata(w http.ResponseWriter, r *http.Request, upst
 	if res.err != nil {
 		p.writeMetadataFetchError(w, res.err)
 		return true
+	}
+	if stored != nil {
+		stored(res.entry, time.Now())
 	}
 	// storedMetadata counted the hit or miss already. A copy read from the
 	// cache past its TTL is being refreshed, not served for a failed upstream.
@@ -106,7 +113,7 @@ func (p *Proxy) writeMetadataEntry(w http.ResponseWriter, r *http.Request, ecosy
 
 // freshMetadataEntry returns the metadata cache row for ecosystem and
 // cacheKey when its document can be streamed: the row is within its TTL and
-// records a sha256 digest and a size within the metadata size limit. It
+// records a sha256 digest and a size within metadata_stream_max_size. It
 // returns nil otherwise.
 func (p *Proxy) freshMetadataEntry(ecosystem, cacheKey string) *records.MetadataEntry {
 	return p.storedMetadataEntry(ecosystem, cacheKey, false)
@@ -132,11 +139,12 @@ func (p *Proxy) storedMetadataEntry(ecosystem, cacheKey string, immutable bool) 
 }
 
 // streamableMetadata reports whether entry records a sha256 digest and a
-// size within the metadata size limit, so its document can be streamed.
+// size within metadata_stream_max_size, so its document can be streamed.
+// Callers that read it into memory apply metadata_max_size as they do.
 func (p *Proxy) streamableMetadata(entry *records.MetadataEntry) bool {
-	limit := p.MetadataMaxSize
+	limit := p.MetadataStreamMaxSize
 	if limit <= 0 {
-		limit = defaultMetadataMaxSize
+		limit = defaultMetadataStreamMaxSize
 	}
 	return strings.HasPrefix(entry.ContentDigest, "sha256:") && entry.Size >= 0 && entry.Size <= limit
 }

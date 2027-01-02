@@ -2385,11 +2385,13 @@ func (p *Proxy) ProxyCached(w http.ResponseWriter, r *http.Request, upstreamURL,
 	p.proxyCachedWithEncoding(w, r, upstreamURL, ecosystem, cacheKey, "identity", nil, acceptHeaders...)
 }
 
-// metadataHooks are optional callbacks for proxyCachedWithEncoding: hit runs
-// after a fresh cached row is served, with that row and when it was read, and
-// fetched runs with a fetched document before it is written.
+// metadataHooks are optional callbacks for proxyCachedWithEncoding. stored
+// runs with the row of a document served from storage and when it was read:
+// after a fresh cached row is served, and before one that was just fetched or
+// revalidated is. fetched runs with a document that could not be stored,
+// before it is written.
 type metadataHooks struct {
-	hit     func(entry *records.MetadataEntry, seen time.Time)
+	stored  func(entry *records.MetadataEntry, seen time.Time)
 	fetched func(body []byte, contentType, contentEncoding string)
 }
 
@@ -2405,11 +2407,15 @@ func (p *Proxy) proxyCachedWithEncoding(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	if hooks != nil && hooks.hit != nil {
+	var stored func(*records.MetadataEntry, time.Time)
+	if hooks != nil {
+		stored = hooks.stored
+	}
+	if stored != nil {
 		if entry := p.freshMetadataEntry(ecosystem, cacheKey); entry != nil {
 			seen := time.Now()
 			if p.serveCachedMetadata(w, r, ecosystem, cacheKey) {
-				hooks.hit(entry, seen)
+				stored(entry, seen)
 				return
 			}
 		}
@@ -2421,7 +2427,7 @@ func (p *Proxy) proxyCachedWithEncoding(w http.ResponseWriter, r *http.Request, 
 	if len(acceptHeaders) > 0 && acceptHeaders[0] != "" {
 		accept = acceptHeaders[0]
 	}
-	if hooks == nil && p.relayStoredMetadata(w, r, upstreamURL, ecosystem, cacheKey, accept, acceptEncoding) {
+	if p.relayStoredMetadata(w, r, upstreamURL, ecosystem, cacheKey, accept, acceptEncoding, stored) {
 		return
 	}
 	res := p.lookupMetadata(r.Context(), ecosystem, cacheKey, upstreamURL, accept, acceptEncoding, nil)

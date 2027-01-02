@@ -22,6 +22,10 @@ type releaseArchive struct {
 	release                func(index string) string
 }
 
+func blake2bHex(body []byte) string {
+	return listedSum{kind: sumBLAKE2b}.of(body)
+}
+
 func indexBody(gen int32) string { return fmt.Sprintf("index generation %d\n", gen) }
 
 func (a *releaseArchive) serve(w http.ResponseWriter, r *http.Request) {
@@ -380,5 +384,60 @@ func TestALTIndexCheckedAgainstStoredBytes(t *testing.T) {
 	getBody(t, h, contents)
 	if n := hits[contents].Load(); n != 2 {
 		t.Errorf("contents_index fetched from upstream %d times, want 2", n)
+	}
+}
+
+// TestListedIndexOverMaxSizeIsCached checks that an index a release file
+// lists is relayed through storage, so one over metadata_max_size, which
+// bounds the release file read into memory, is cached like any other, and
+// replaced once upstream publishes another.
+func TestListedIndexOverMaxSizeIsCached(t *testing.T) {
+	const (
+		releasePath = "/dists/stable/InRelease"
+		indexPath   = "/dists/stable/main/binary-amd64/Packages"
+	)
+	var index atomic.Value
+	index.Store(strings.Repeat("v1", 4096))
+	u := newCountingUpstream(t, func(path string) (string, bool) {
+		body := index.Load().(string)
+		switch path {
+		case releasePath:
+			return fmt.Sprintf("Suite: stable\nSHA256:\n %s %d main/binary-amd64/Packages\n", sha256Hex(body), len(body)), true
+		case indexPath:
+			return body, true
+		}
+		return "", false
+	})
+	proxy, db, _, _ := setupTestProxy(t)
+	proxy.CacheMetadata = true
+	proxy.MetadataTTL = time.Hour
+	proxy.MetadataMaxSize = 1024
+	handler := NewDebianHandler(proxy, "http://proxy.test", u.server.URL, nil)
+	h := handler.Routes()
+	get := func(path, want string) {
+		t.Helper()
+		if w := goGet(h, path); w.Code != http.StatusOK || want != "" && w.Body.String() != want {
+			t.Fatalf("GET %s = %d, %d bytes, want the %d-byte index", path, w.Code, w.Body.Len(), len(want))
+		}
+	}
+
+	get(releasePath, "")
+	for range 2 {
+		get(indexPath, index.Load().(string))
+	}
+	if got := u.count(indexPath); got != 1 {
+		t.Errorf("upstream requests for the index = %d, want 1", got)
+	}
+
+	index.Store(strings.Repeat("v2", 4096))
+	if err := db.ExpireMetadataEntry("debian", handler.metadataCacheKeyFor("", handler.upstreamURL, strings.TrimPrefix(releasePath, "/"))); err != nil {
+		t.Fatal(err)
+	}
+	get(releasePath, "")
+	for range 2 {
+		get(indexPath, index.Load().(string))
+	}
+	if got := u.count(indexPath); got != 2 {
+		t.Errorf("upstream requests for the index after it changed = %d, want 2", got)
 	}
 }
