@@ -252,7 +252,7 @@ The package rule covers every release and asset in that repository, but each cac
 | `cargo` | yes | `pkg:cargo/serde`, the crate name as published; case, `-` and `_` have to match, so `pkg:cargo/inflector` doesn't cover `Inflector`. |
 | `composer` | yes | `pkg:composer/symfony/console`; case doesn't matter. A key without a vendor is refused. |
 | `conan` | yes | `pkg:conan/zlib`, the recipe name; a rule covers every version, revision and user/channel of it. |
-| `conda` | yes | `pkg:conda/conda-forge/numpy`, with the channel as the namespace; the package name's case doesn't matter. A key without a channel is refused. |
+| `conda` | yes | `pkg:conda/conda-forge/numpy`, with the channel as the namespace; the package name's case doesn't matter. A rule covers the package under every label of the channel, such as `conda-forge/label/numpy_rc`. A key without a channel, or with a label, is refused. |
 | `cran` | yes | `pkg:cran/ggplot2`, the package name as published, case included (`pkg:cran/Rcpp`). A rule covers source and binary builds alike. |
 | `deb` | yes | `pkg:deb/curl`; case doesn't matter. A vendor namespace such as `pkg:deb/debian/curl` is accepted and dropped, so a rule covers the package from every configured archive. Debian and Ubuntu archives only keep the current version per suite, so an evicted older one can't be fetched again. |
 | `freebsd` | yes | `pkg:bsd/freebsd/zsh`, the package name as published, case included (`pkg:bsd/freebsd/FreeBSD-acct`). A rule covers the package in every configured repository and ABI. Only packages under `Hashed/` are cached, and mirrors keep only the current build, so an evicted older one can't be fetched again. |
@@ -2060,7 +2060,8 @@ Names and versions are compared the way each ecosystem treats them:
   them by digest directly.
 - A conda entry covers the package in every channel. Add a `channel` qualifier,
   such as `pkg:conda/numpy@1.26.4?channel=conda-forge`, to deny it in one
-  channel only.
+  channel only. Name the channel without a label: the entry covers every label
+  of it, and an entry that names one is refused.
 - A Terraform or OpenTofu provider entry names the namespace and type in
   lowercase, without the registry hostname: `pkg:terraform/hashicorp/random@3.6.0`.
   It covers the provider on every registry in `upstream.terraform`, however

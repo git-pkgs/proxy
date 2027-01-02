@@ -31,9 +31,10 @@ func init() {
 
 // condaRetentionKey maps a package rule to the stored package PURL. It
 // takes the channel from the namespace, or from the name in the stored
-// form. Downloads are routed as /{channel}/{arch}/{filename}, so the channel
-// is always one path segment; a key without a channel, with more segments
-// or with an empty one is refused, since no stored package looks like that.
+// form. Downloads are routed as /{channel}/{arch}/{filename} and stored
+// without the channel's label, so the channel is always one path segment; a
+// key without a channel, with more segments or with an empty one is refused,
+// since no stored package looks like that.
 // The package name is lowercased the way conda treats it; the channel stays
 // as the URL had it.
 func condaRetentionKey(p *purl.PURL) (string, bool) {
@@ -100,7 +101,23 @@ func (h *CondaHandler) Routes() http.Handler {
 	// Package downloads (cache these)
 	mux.HandleFunc("GET /{channel}/{arch}/{filename}", h.handleDownload)
 
-	return mux
+	return joinCondaLabel(mux)
+}
+
+// joinCondaLabel makes a channel with a label, such as
+// nvidia/label/cuda-12.1.0, match {channel}. Routes are matched on the
+// escaped path, so it escapes the slashes inside the channel there. Path,
+// which upstream URLs and metadata cache keys are built from, stays as sent.
+func joinCondaLabel(next http.Handler) http.Handler {
+	const parts = 5 // "", channel, "label", label, rest
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := strings.SplitN(r.URL.EscapedPath(), "/", parts)
+		if len(p) == parts && p[2] == "label" {
+			r = r.Clone(r.Context())
+			r.URL.RawPath = "/" + strings.Join(p[1:parts-1], "%2F") + "/" + p[parts-1]
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // handleDownload serves a package file, fetching and caching from upstream if needed.
@@ -130,8 +147,11 @@ func (h *CondaHandler) handleDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Include channel in package name
-	packageName := channel + "/" + name
+	// Include channel in package name. A label only selects some of the
+	// channel's files, so it is left out: denylist entries and retention
+	// rules for the channel cover them, and the cached copy is shared.
+	baseChannel, _, _ := strings.Cut(channel, "/label/")
+	packageName := baseChannel + "/" + name
 
 	h.proxy.Logger.Debug("conda download request",
 		"channel", channel, "arch", arch, "name", name, "version", version)

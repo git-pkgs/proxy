@@ -19,6 +19,7 @@ var doubleEscapedTargets = []string{
 	"/go/golang.org/x/text/@v/v0.3.%2530.zip",
 	"/cran/src/contrib/ggplot2_3.4.0.tar.g%257a",
 	"/conda/conda-forge/linux-64/numpy-1.26.0-py312_0.cond%2561",
+	"/conda/nvidia/label/cuda-12.1.0/linux-64/cuda-nvcc-12.1.105-0.cond%2561",
 	"/nuget/v3-flatcontainer/newtonsoft.json/13.0.%2531/newtonsoft.json.13.0.1.nupkg",
 	"/conan/v2/files/zlib/1.%2533/_/_/rev/recipe/conanfile.py",
 	"/debian/pool/main/c/curl/curl_8.5.%2530-2_amd64.deb",
