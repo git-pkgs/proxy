@@ -57,6 +57,7 @@ func TestUnmatchableEntriesAreRefused(t *testing.T) {
 		"pkg:julia/Example@0.5.3",
 		// Go versions start with "v"; OSV writes them without.
 		"pkg:golang/example.com/mod@1.0.0",
+		"pkg:conda/cuda-nvcc@12.1.105?channel=nvidia/label/cuda-12.1.0", "pkg:conda/nvidia/label/cuda-12.1.0/cuda-nvcc@12.1.105",
 	} {
 		t.Run(value, func(t *testing.T) {
 			if _, err := New(purls(value)); err == nil {

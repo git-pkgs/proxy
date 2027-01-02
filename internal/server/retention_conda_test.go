@@ -22,6 +22,7 @@ const (
 	condaForgeNumpyPath = "/conda-forge/linux-64/numpy-1.24.0-py311h64a7726_0.conda"
 	condaAnacondaNumpy  = "/anaconda/linux-64/numpy-1.24.0-py311h08b1b3b_0.conda"
 	condaRequestsPath   = "/conda-forge/noarch/requests-2.31.0-pyhd8ed1ab_0.conda"
+	condaLabelNumpyPath = "/conda-forge/label/numpy_rc/linux-64/numpy-2.0.0rc1-py312h22e1c76_0.conda"
 )
 
 // condaRetentionUpstream serves package files the way conda.anaconda.org
@@ -31,7 +32,7 @@ func condaRetentionUpstream(t *testing.T) (*httptest.Server, *atomic.Int64) {
 	var downloads atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case condaForgeNumpyPath, condaAnacondaNumpy, condaRequestsPath:
+		case condaForgeNumpyPath, condaAnacondaNumpy, condaRequestsPath, condaLabelNumpyPath:
 			downloads.Add(1)
 			_, _ = io.WriteString(w, "conda package bytes")
 		default:
@@ -158,15 +159,17 @@ func TestCondaRetentionRefusesKeysWithoutChannel(t *testing.T) {
 }
 
 // A package rule with the channel as the namespace reaches the package in
-// that channel only; the same package from another channel and other
-// packages fall under the conda rule.
+// that channel only, under any label; the same package from another channel
+// and other packages fall under the conda rule.
 func TestCondaRetentionPackageRule(t *testing.T) {
 	upstream, _ := condaRetentionUpstream(t)
 	srv, db := newCondaRetentionProxy(t, upstream)
 	const forgeNumpy, anacondaNumpy, requests = "linux-64/numpy-1.24.0-py311h64a7726_0.conda", "linux-64/numpy-1.24.0-py311h08b1b3b_0.conda", "noarch/requests-2.31.0-pyhd8ed1ab_0.conda"
+	const labelNumpy = "linux-64/numpy-2.0.0rc1-py312h22e1c76_0.conda"
 	condaGet(t, srv.URL+condaForgeNumpyPath)
 	condaGet(t, srv.URL+condaAnacondaNumpy)
 	condaGet(t, srv.URL+condaRequestsPath)
+	condaGet(t, srv.URL+condaLabelNumpyPath)
 
 	var stored string
 	art := condaArtifact(t, db, forgeNumpy)
@@ -178,7 +181,7 @@ func TestCondaRetentionPackageRule(t *testing.T) {
 	}
 
 	old := time.Now().Add(-30 * retentionDay)
-	for _, filename := range []string{forgeNumpy, anacondaNumpy, requests} {
+	for _, filename := range []string{forgeNumpy, anacondaNumpy, requests, labelNumpy} {
 		condaBackdate(t, db, filename, old, old)
 	}
 	cfg := config.Default()
@@ -192,6 +195,9 @@ func TestCondaRetentionPackageRule(t *testing.T) {
 
 	if !condaArtifact(t, db, forgeNumpy).StoragePath.Valid {
 		t.Error("conda-forge numpy evicted despite its never-evict rule")
+	}
+	if !condaArtifact(t, db, labelNumpy).StoragePath.Valid {
+		t.Error("numpy from a label of conda-forge evicted despite its never-evict rule")
 	}
 	if condaArtifact(t, db, anacondaNumpy).StoragePath.Valid {
 		t.Error("anaconda numpy kept by the rule for conda-forge")

@@ -208,6 +208,9 @@ func unmatchable(pkg *purl.PURL) string {
 	if pkg.Type == "golang" && pkg.Version != "" && !strings.HasPrefix(pkg.Version, "v") {
 		return fmt.Sprintf("Go versions start with \"v\", as in v%s", pkg.Version)
 	}
+	if strings.Contains(identify(pkg).channel, "/label/") {
+		return "a conda channel is named without its label, and the entry then covers every label of it"
+	}
 	return ""
 }
 
