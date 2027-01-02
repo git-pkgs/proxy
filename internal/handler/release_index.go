@@ -9,6 +9,8 @@ import (
 	"encoding/hex"
 	"encoding/xml"
 	"errors"
+	"hash"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -73,27 +75,31 @@ type listedSum struct {
 	kind sumKind
 }
 
+// newHash returns a hash of k.
+func (k sumKind) newHash() hash.Hash {
+	switch k {
+	case sumBLAKE2b:
+		h, err := blake2b.New512(nil)
+		if err != nil {
+			panic(err) // no key is a valid key
+		}
+		return h
+	case sumMD5:
+		return md5.New()
+	default:
+		return sha256.New()
+	}
+}
+
 // of returns body's checksum of s's kind.
 func (s listedSum) of(body []byte) string {
-	switch s.kind {
-	case sumBLAKE2b:
-		return blake2bHex(body)
-	case sumMD5:
-		sum := md5.Sum(body)
-		return hex.EncodeToString(sum[:])
-	default:
-		sum := sha256.Sum256(body)
-		return hex.EncodeToString(sum[:])
-	}
+	h := s.kind.newHash()
+	_, _ = h.Write(body)
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func (s listedSum) matches(body []byte) bool {
 	return s.of(body) == s.hex
-}
-
-func blake2bHex(body []byte) string {
-	sum := blake2b.Sum512(body)
-	return hex.EncodeToString(sum[:])
 }
 
 // knownSum is a checksum of the document a cache row records under
@@ -117,6 +123,9 @@ func (p *Proxy) proxyListedIndex(w http.ResponseWriter, r *http.Request, upstrea
 		}
 	}
 	p.recordMetadataCacheMiss(ecosystem)
+	if p.relayListedIndex(w, r, upstreamURL, ecosystem, cacheKey, release, want) {
+		return
+	}
 	res := p.refreshMetadata(r.Context(), ecosystem, cacheKey, upstreamURL, "*/*", "identity", nil)
 	if errors.Is(res.err, ErrMetadataTooLarge) {
 		p.proxyMetadataStream(w, r, upstreamURL, "identity", "*/*")
@@ -131,13 +140,56 @@ func (p *Proxy) proxyListedIndex(w http.ResponseWriter, r *http.Request, upstrea
 		p.sharedProxy().indexSums.Store(ecosystem+"\x00"+cacheKey, knownSum{contentDigest: res.digest, sum: want})
 	}
 	if !res.stale && !matches {
-		p.Logger.Info("index does not match the cached release file, expiring it",
-			"ecosystem", ecosystem, "url", upstreamURL)
-		if err := p.DB.ExpireMetadataEntry(ecosystem, release.cacheKey); err != nil {
-			p.Logger.Warn("failed to expire cached release file", "ecosystem", ecosystem, "error", err)
-		}
+		p.expireRelease(ecosystem, upstreamURL, release)
 	}
 	writeMetadataResult(w, r, res)
+}
+
+// relayListedIndex answers a request for an index whose cached copy isn't
+// the one release lists: the index is streamed from upstream into storage,
+// or the stored copy revalidated, and sent from there.
+//
+// It reports false, having written nothing, when the index could not be
+// stored or opened, and has to be read into memory instead.
+func (p *Proxy) relayListedIndex(w http.ResponseWriter, r *http.Request, upstreamURL, ecosystem, cacheKey string, release *cachedRelease, want listedSum) bool {
+	if p.MetadataTTL <= 0 || containsPathTraversal(cacheKey) {
+		return false
+	}
+	// The cached copy is within its TTL, yet not the one wanted, so only a
+	// row that changed since is an answer.
+	entry, _ := p.storedMetadataEntryState(r.Context(), ecosystem, cacheKey, "identity", "")
+	key := storedMetadataKey(ecosystem, cacheKey, upstreamURL, "*/*", "identity") + "\x00refresh"
+	res := p.storedMetadataMiss(r.Context(), key, ecosystem, cacheKey, upstreamURL, "*/*", "identity", nil, "", entry)
+	switch {
+	case errors.Is(res.err, errMetadataNotStored):
+		return false
+	case errors.Is(res.err, ErrMetadataTooLarge):
+		p.proxyMetadataStream(w, r, upstreamURL, "identity", "*/*")
+		return true
+	case res.err != nil:
+		p.writeMetadataFetchError(w, res.err)
+		return true
+	}
+	if !res.stale && !p.entryMatchesListing(r.Context(), ecosystem, cacheKey, res.entry, want) {
+		p.expireRelease(ecosystem, upstreamURL, release)
+	}
+	// A stale copy can be within its TTL here, so its age doesn't tell.
+	markStale(w, res.stale)
+	if !p.writeMetadataEntry(w, r, ecosystem, cacheKey, res.entry, false, false) {
+		w.Header().Del("Warning")
+		return false
+	}
+	return true
+}
+
+// expireRelease expires the cached release file an index from upstream
+// doesn't match, so the next request for it fetches the current one.
+func (p *Proxy) expireRelease(ecosystem, indexURL string, release *cachedRelease) {
+	p.Logger.Info("index does not match the cached release file, expiring it",
+		"ecosystem", ecosystem, "url", indexURL)
+	if err := p.DB.ExpireMetadataEntry(ecosystem, release.cacheKey); err != nil {
+		p.Logger.Warn("failed to expire cached release file", "ecosystem", ecosystem, "error", err)
+	}
 }
 
 // entryMatchesListing reports whether the document entry records is the one
@@ -155,11 +207,15 @@ func (p *Proxy) entryMatchesListing(ctx context.Context, ecosystem, cacheKey str
 			return k.sum.hex == want.hex
 		}
 	}
-	body, _, err := p.readCachedMetadata(ctx, entry, nil)
-	if err != nil || !matchesEntryDigest(entry, body) {
+	h := want.kind.newHash()
+	err := readStored(func() (io.ReadCloser, error) { return p.openStoredMetadata(ctx, entry) }, func(r io.Reader) error {
+		_, err := io.Copy(h, r)
+		return err
+	})
+	if err != nil {
 		return false
 	}
-	got := listedSum{hex: want.of(body), kind: want.kind}
+	got := listedSum{hex: hex.EncodeToString(h.Sum(nil)), kind: want.kind}
 	known.Store(key, knownSum{contentDigest: entry.ContentDigest, sum: got})
 	return got.hex == want.hex
 }

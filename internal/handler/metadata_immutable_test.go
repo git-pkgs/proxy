@@ -254,13 +254,13 @@ func TestRPMContentAddressed(t *testing.T) {
 }
 
 // TestImmutableMetadataOverSizeLimitIsStreamed checks that a checksum-named
-// repodata file too large to buffer is streamed from upstream rather than
-// refused.
+// repodata file over metadata_stream_max_size is streamed from upstream
+// rather than refused, and not stored.
 func TestImmutableMetadataOverSizeLimitIsStreamed(t *testing.T) {
 	const path = "/os/repodata/" + "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae" + "-filelists.xml.gz"
 	u := newCountingUpstream(t, func(string) (string, bool) { return "large document", true })
 	proxy, db, _, _ := setupTestProxy(t)
-	proxy.MetadataMaxSize = 4
+	proxy.MetadataStreamMaxSize = 4
 	h := NewRPMHandlerWithUpstream(proxy, "http://localhost:8080", u.server.URL).Routes()
 
 	if w := goGet(h, path); w.Code != http.StatusOK || w.Body.String() != "large document" {
@@ -268,5 +268,57 @@ func TestImmutableMetadataOverSizeLimitIsStreamed(t *testing.T) {
 	}
 	if entry, _ := db.GetMetadataCache("rpm", hashedCacheKey(u.server.URL, strings.TrimPrefix(path, "/"))); entry != nil {
 		t.Error("stored a document over the size limit")
+	}
+}
+
+// TestImmutableMetadataOverMaxSizeIsCached checks that metadata_max_size,
+// which bounds documents read into memory, doesn't keep a checksum-named
+// repodata file from being cached.
+func TestImmutableMetadataOverMaxSizeIsCached(t *testing.T) {
+	const path = "/os/repodata/" + "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae" + "-filelists.xml.gz"
+	for _, cacheMetadata := range []bool{false, true} {
+		u := newCountingUpstream(t, func(string) (string, bool) { return "large document", true })
+		proxy, _, _, _ := setupTestProxy(t)
+		proxy.CacheMetadata = cacheMetadata
+		proxy.MetadataMaxSize = 4
+		h := NewRPMHandlerWithUpstream(proxy, "http://localhost:8080", u.server.URL).Routes()
+
+		for range 2 {
+			if w := goGet(h, path); w.Code != http.StatusOK || w.Body.String() != "large document" {
+				t.Fatalf("got %d %q, want the upstream document", w.Code, w.Body.String())
+			}
+		}
+		if got := u.count(path); got != 1 {
+			t.Errorf("cache_metadata=%v: upstream requests = %d, want 1", cacheMetadata, got)
+		}
+	}
+}
+
+// TestImmutableMetadataRefetchedWhenBlobIsGone checks that a document whose
+// row outlived its stored bytes is fetched again.
+func TestImmutableMetadataRefetchedWhenBlobIsGone(t *testing.T) {
+	const path = "/example.com/!mod/@v/v1.0.0.mod"
+	u := goImmutableUpstream(t)
+	proxy, db, store, _ := setupTestProxy(t)
+	h := NewGoHandlerWithUpstream(proxy, "http://localhost:8080", u.server.URL).Routes()
+	get := func() {
+		t.Helper()
+		if w := goGet(h, path); w.Code != http.StatusOK || w.Body.String() != "module example.com/Mod\n" {
+			t.Fatalf("got %d %q, want the upstream document", w.Code, w.Body.String())
+		}
+	}
+
+	get()
+	entry, err := db.GetMetadataCache("golang", "example.com/Mod/@v/v1.0.0.mod")
+	if err != nil || entry == nil {
+		t.Fatalf("document not stored: %v", err)
+	}
+	if err := store.Delete(context.Background(), entry.StoragePath); err != nil {
+		t.Fatal(err)
+	}
+	get()
+	get()
+	if got := u.count(path); got != 2 {
+		t.Errorf("upstream requests = %d, want 2", got)
 	}
 }

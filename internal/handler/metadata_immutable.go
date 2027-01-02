@@ -24,14 +24,24 @@ import (
 var errImmutableDigest = errors.New("stored metadata does not match its digest")
 
 // proxyImmutable answers a request for an immutable metadata document: from
-// the metadata cache when it is stored, otherwise fetched once and stored. A
-// document over the metadata size limit is streamed from upstream instead,
-// uncached.
+// the metadata cache when it is stored, otherwise streamed from upstream into
+// storage once and served from there. A document over
+// metadata_stream_max_size is streamed from upstream instead, uncached.
 func (p *Proxy) proxyImmutable(w http.ResponseWriter, r *http.Request, upstreamURL, ecosystem, cacheKey, accept string) {
 	if p.serveStoredMetadata(w, r, ecosystem, cacheKey, true) {
 		return
 	}
-	res := p.fetchImmutableMetadata(r.Context(), ecosystem, cacheKey, upstreamURL, accept)
+	res := p.storeImmutableMetadata(r.Context(), ecosystem, cacheKey, upstreamURL, accept)
+	if res.entry != nil && p.writeMetadataEntry(w, r, ecosystem, cacheKey, res.entry, true, false) {
+		metrics.RecordMetadataCacheMiss(ecosystem)
+		return
+	}
+	if res.entry != nil || errors.Is(res.err, errMetadataNotStored) {
+		// Storage can't hold or return it, so it is read into memory.
+		res = p.fetchImmutableMetadata(r.Context(), ecosystem, cacheKey, upstreamURL, accept)
+	} else {
+		metrics.RecordMetadataCacheMiss(ecosystem)
+	}
 	if errors.Is(res.err, ErrMetadataTooLarge) {
 		p.proxyMetadataStream(w, r, upstreamURL, "identity", accept)
 		return
@@ -42,6 +52,29 @@ func (p *Proxy) proxyImmutable(w http.ResponseWriter, r *http.Request, upstreamU
 	}
 	res.stale = false
 	writeMetadataResult(w, r, res)
+}
+
+// storeImmutableMetadata streams an immutable document from upstream into
+// storage, as sent (Accept-Encoding: identity), and returns its cache row.
+// Concurrent requests for it share the fetch. Its error is
+// errMetadataNotStored when the document can't be kept in storage.
+func (p *Proxy) storeImmutableMetadata(ctx context.Context, ecosystem, cacheKey, upstreamURL, accept string) metadataResult {
+	if p.DB == nil || p.Storage == nil {
+		return metadataResult{err: errMetadataNotStored}
+	}
+	if containsPathTraversal(cacheKey) {
+		return metadataResult{err: fmt.Errorf("invalid cache key: %q", cacheKey)}
+	}
+	key := metadataCoalesceKey(ecosystem, cacheKey, upstreamURL, accept, "identity", false) + "\x00immutable\x00stored"
+	res, _ := p.coalesceMetadata(ctx, key, func(fetchCtx context.Context) metadataResult {
+		// A fetch that finished since the caller looked has stored it.
+		if entry := p.storedMetadataEntry(ecosystem, cacheKey, true); entry != nil && p.storedCopyConfirmed(fetchCtx, entry, false) {
+			return metadataResult{entry: entry}
+		}
+		entry, err := p.storeUpstreamMetadata(fetchCtx, ecosystem, cacheKey, upstreamURL, accept, "identity", nil, nil)
+		return metadataResult{entry: entry, err: err}
+	})
+	return res
 }
 
 // fetchImmutableMetadata returns an immutable metadata document from the

@@ -116,7 +116,7 @@ func (h *APKHandler) serveSnapshot(w http.ResponseWriter, r *http.Request, repos
 func (h *APKHandler) serveMetadataWithSnapshot(w http.ResponseWriter, r *http.Request, upstream, cacheKey string) {
 	ctx := context.WithoutCancel(r.Context())
 	h.proxy.proxyCachedWithEncoding(w, r, upstream, apkEcosystem, cacheKey, "identity", &metadataHooks{
-		hit: func(entry *records.MetadataEntry, seen time.Time) {
+		stored: func(entry *records.MetadataEntry, seen time.Time) {
 			h.recordStoredSnapshot(ctx, cacheKey, entry, seen)
 		},
 		fetched: func(body []byte, contentType, contentEncoding string) {

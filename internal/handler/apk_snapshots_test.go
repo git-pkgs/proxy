@@ -380,3 +380,28 @@ func TestAPKSnapshots_CacheHit(t *testing.T) {
 		t.Fatalf("%d snapshots after a second hit on the same version, want 1", n)
 	}
 }
+
+// TestAPKSnapshots_IndexOverMaxSize checks that an index is relayed through
+// storage with snapshots on too, so one over metadata_max_size is cached and
+// each version of it kept.
+func TestAPKSnapshots_IndexOverMaxSize(t *testing.T) {
+	upstream := newAPKSnapshotUpstream(t)
+	h, db := newSnapshotAPKHandler(t, upstream.server.URL)
+	h.proxy.MetadataMaxSize = 4
+	h.proxy.MetadataTTL = time.Hour
+
+	for i, version := range []string{"index v1", "index v2"} {
+		upstream.index.Store(version)
+		if _, err := db.Exec(`UPDATE metadata_cache SET fetched_at = NULL`); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			expectAPKResponse(t, h, "/alpine"+apkSnapshotIndexPath, http.StatusOK, version)
+		}
+		if got := snapshotCount(t, db); got != i+1 {
+			t.Fatalf("snapshots after %q = %d, want %d", version, got, i+1)
+		}
+	}
+	today := time.Now().UTC().Format(apkSnapshotDateLayout)
+	expectAPKResponse(t, h, "/alpine@"+today+apkSnapshotIndexPath, http.StatusOK, "index v2")
+}
