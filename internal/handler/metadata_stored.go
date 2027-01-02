@@ -38,7 +38,10 @@ var errStoredMetadataChanged = errors.New("stored metadata changed while it was 
 // set, the document is stored as upstream sent it, with its
 // Content-Encoding, to be relayed rather than read; with it empty, Go
 // decompresses it and it is stored uncompressed.
-func (p *Proxy) storedMetadata(ctx context.Context, ecosystem, cacheKey, upstreamURL, accept, acceptEncoding string, validate func(io.Reader) error, gone string) metadataResult {
+//
+// maxSize caps the document: one over it isn't stored, and a stale row is
+// served instead. 0 stands for metadata_stream_max_size.
+func (p *Proxy) storedMetadata(ctx context.Context, ecosystem, cacheKey, upstreamURL, accept, acceptEncoding string, validate func(io.Reader) error, gone string, maxSize int64) metadataResult {
 	if !p.CacheMetadata || p.DB == nil || p.Storage == nil || p.MetadataTTL <= 0 {
 		return metadataResult{err: errMetadataNotStored}
 	}
@@ -53,7 +56,7 @@ func (p *Proxy) storedMetadata(ctx context.Context, ecosystem, cacheKey, upstrea
 	}
 	key := storedMetadataKey(ecosystem, cacheKey, upstreamURL, accept, acceptEncoding)
 	miss := func(ctx context.Context) metadataResult {
-		return p.storedMetadataMiss(ctx, key, ecosystem, cacheKey, upstreamURL, accept, acceptEncoding, validate, gone, nil)
+		return p.storedMetadataMiss(ctx, key, ecosystem, cacheKey, upstreamURL, accept, acceptEncoding, validate, gone, maxSize, nil)
 	}
 	// A copy the caller named as gone is not usable, so it waits.
 	if usableStoredMetadataFor(entry, acceptEncoding) && p.servesWhileRefreshing(ecosystem, entry) {
@@ -73,7 +76,7 @@ func storedMetadataKey(ecosystem, cacheKey, upstreamURL, accept, acceptEncoding 
 // of, sharing the fetch among concurrent callers with the same key. A forced
 // refresh waits for the cached row to change, including a 304 that only
 // advances fetched_at.
-func (p *Proxy) storedMetadataMiss(ctx context.Context, key, ecosystem, cacheKey, upstreamURL, accept, acceptEncoding string, validate func(io.Reader) error, gone string, revalidate *records.MetadataEntry) metadataResult {
+func (p *Proxy) storedMetadataMiss(ctx context.Context, key, ecosystem, cacheKey, upstreamURL, accept, acceptEncoding string, validate func(io.Reader) error, gone string, maxSize int64, revalidate *records.MetadataEntry) metadataResult {
 	state := func(ctx context.Context) (*records.MetadataEntry, bool) {
 		entry, fresh := p.storedMetadataEntryState(ctx, ecosystem, cacheKey, acceptEncoding, gone)
 		if fresh && revalidate != nil && entry.ContentDigest == revalidate.ContentDigest && entry.FetchedAt.Equal(revalidate.FetchedAt) {
@@ -107,7 +110,7 @@ func (p *Proxy) storedMetadataMiss(ctx context.Context, key, ecosystem, cacheKey
 		}
 		res := metadataResult{err: errSharedFetchAbandoned}
 		defer func() { release(res.err != nil || res.stale) }()
-		res = p.fetchStoredMetadata(fetchCtx, ecosystem, cacheKey, upstreamURL, accept, acceptEncoding, validate, entry)
+		res = p.fetchStoredMetadata(fetchCtx, ecosystem, cacheKey, upstreamURL, accept, acceptEncoding, validate, maxSize, entry)
 		return res
 	})
 	return res
@@ -143,14 +146,14 @@ func usableStoredMetadataFor(entry *records.MetadataEntry, acceptEncoding string
 // revalidating entry when there is one, and falls back to entry when
 // upstream fails or validate rejects what it sent. A failure to store is
 // returned as it is, for the caller to read the document into memory.
-func (p *Proxy) fetchStoredMetadata(ctx context.Context, ecosystem, cacheKey, upstreamURL, accept, acceptEncoding string, validate func(io.Reader) error, entry *records.MetadataEntry) metadataResult {
+func (p *Proxy) fetchStoredMetadata(ctx context.Context, ecosystem, cacheKey, upstreamURL, accept, acceptEncoding string, validate func(io.Reader) error, maxSize int64, entry *records.MetadataEntry) metadataResult {
 	revalidate := entry
 	if !usableStoredMetadataFor(entry, acceptEncoding) {
 		revalidate = nil
 	}
-	stored, err := p.storeUpstreamMetadata(ctx, ecosystem, cacheKey, upstreamURL, accept, acceptEncoding, validate, revalidate)
+	stored, err := p.storeUpstreamMetadata(ctx, ecosystem, cacheKey, upstreamURL, accept, acceptEncoding, validate, maxSize, revalidate)
 	if errors.Is(err, errStale304) {
-		stored, err = p.storeUpstreamMetadata(ctx, ecosystem, cacheKey, upstreamURL, accept, acceptEncoding, validate, nil)
+		stored, err = p.storeUpstreamMetadata(ctx, ecosystem, cacheKey, upstreamURL, accept, acceptEncoding, validate, maxSize, nil)
 	}
 	if err == nil {
 		return metadataResult{entry: stored}
@@ -182,7 +185,7 @@ func (p *Proxy) staleStoredMetadata(ecosystem, cacheKey, acceptEncoding string, 
 //
 // With validate, the document is staged under a path of its own and checked
 // there first, so one validate rejects never replaces the stored copy.
-func (p *Proxy) storeUpstreamMetadata(ctx context.Context, ecosystem, cacheKey, upstreamURL, accept, acceptEncoding string, validate func(io.Reader) error, entry *records.MetadataEntry) (*records.MetadataEntry, error) {
+func (p *Proxy) storeUpstreamMetadata(ctx context.Context, ecosystem, cacheKey, upstreamURL, accept, acceptEncoding string, validate func(io.Reader) error, maxSize int64, entry *records.MetadataEntry) (*records.MetadataEntry, error) {
 	resp, err := p.requestUpstreamMetadata(ctx, upstreamURL, entry, accept, acceptEncoding)
 	if err != nil {
 		return nil, err
@@ -218,7 +221,10 @@ func (p *Proxy) storeUpstreamMetadata(ctx context.Context, ecosystem, cacheKey, 
 	if lm := resp.Header.Get(headerLastModified); lm != "" {
 		meta.lastModified, _ = http.ParseTime(lm)
 	}
-	limit := p.MetadataStreamMaxSize
+	limit := maxSize
+	if limit <= 0 {
+		limit = p.MetadataStreamMaxSize
+	}
 	if limit <= 0 {
 		limit = defaultMetadataStreamMaxSize
 	}

@@ -58,7 +58,7 @@ entries:
 	if !strings.Contains(response.Body.String(), ociURL) || !strings.Contains(response.Body.String(), helm.ChartProxyURL(h.proxyURL, "mixed", digest, "demo-1.0.0.tgz")) {
 		t.Fatalf("incorrectly rewritten index: %s", response.Body.String())
 	}
-	download, err := h.findChartDownload("mixed", upstream.URL, metadataResult{body: []byte(index)}, digest, "demo-1.0.0.tgz")
+	download, err := h.findChartDownload(t.Context(), "mixed", upstream.URL, metadataResult{body: []byte(index)}, digest, "demo-1.0.0.tgz")
 	if err != nil || download != upstream.URL+"/demo-1.0.0.tgz" {
 		t.Fatalf("HTTP chart lookup = %q, %v", download, err)
 	}
@@ -136,11 +136,11 @@ func TestHelmIndexOmitsMalformedChartReleases(t *testing.T) {
 			if !strings.Contains(string(rewritten), helm.ChartProxyURL(h.proxyURL, "mixed", goodDigest, "demo-1.0.0.tgz")) {
 				t.Fatalf("valid release missing from rewritten index: %s", rewritten)
 			}
-			download, err := h.findChartDownload("mixed", "https://charts.example", metadataResult{body: []byte(index)}, goodDigest, "demo-1.0.0.tgz")
+			download, err := h.findChartDownload(t.Context(), "mixed", "https://charts.example", metadataResult{body: []byte(index)}, goodDigest, "demo-1.0.0.tgz")
 			if err != nil || download != "https://charts.example/demo-1.0.0.tgz" {
 				t.Fatalf("chart lookup = %q, %v", download, err)
 			}
-			if _, err := h.findChartDownload("mixed", "https://charts.example", metadataResult{body: []byte(index)}, strings.Repeat("b", 64), "demo-1.0.0.tgz"); !errors.Is(err, errHelmChartNotFound) {
+			if _, err := h.findChartDownload(t.Context(), "mixed", "https://charts.example", metadataResult{body: []byte(index)}, strings.Repeat("b", 64), "demo-1.0.0.tgz"); !errors.Is(err, errHelmChartNotFound) {
 				t.Fatalf("omitted release lookup error = %v, want errHelmChartNotFound", err)
 			}
 		})

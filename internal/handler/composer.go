@@ -174,7 +174,8 @@ func (h *ComposerHandler) handlePackageMetadata(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	upstream := h.proxy.fetchMetadataDocument(r.Context(), "composer", cacheKey, upstreamURL, contentTypeJSON, nil)
+	document := metadataDocument{ecosystem: "composer", cacheKey: cacheKey, upstreamURL: upstreamURL, accept: contentTypeJSON}
+	upstream := h.proxy.fetchDocument(r.Context(), document)
 	if err := upstream.err; err != nil {
 		if errors.Is(err, ErrUpstreamNotFound) {
 			http.Error(w, "not found", http.StatusNotFound)
@@ -188,7 +189,7 @@ func (h *ComposerHandler) handlePackageMetadata(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	rewritten, err := h.proxy.cachedRewrite(r.Context(), "composer", h.proxyURL, cacheKey, upstream.body, upstream.digest, h.rewriteMetadataKeeping)
+	rewritten, err := h.proxy.rewriteDocument(r.Context(), h.proxyURL, document, &upstream, nil, h.rewriteMetadataKeeping)
 	if err != nil {
 		if r.Context().Err() != nil {
 			return // the client left while waiting on a shared rewrite
@@ -199,9 +200,7 @@ func (h *ComposerHandler) handlePackageMetadata(w http.ResponseWriter, r *http.R
 			return
 		}
 		h.proxy.Logger.Warn("failed to rewrite metadata, proxying original", "error", err)
-		markStale(w, upstream.stale)
-		w.Header().Set(headerContentType, "application/json")
-		_, _ = w.Write(upstream.body)
+		h.proxy.serveUnrewritten(w, r, document, &upstream, contentTypeJSON)
 		return
 	}
 

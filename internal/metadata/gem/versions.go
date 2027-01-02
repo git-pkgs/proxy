@@ -1,9 +1,12 @@
 package gem
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/md5"
 	"encoding/hex"
+	"errors"
+	"io"
 )
 
 // FilteredIndex describes a gem's cooldown-filtered compact index entry for
@@ -23,7 +26,6 @@ func IndexMD5(body []byte) string {
 
 type gemTrack struct {
 	override        FilteredIndex
-	lastLineIdx     int
 	lastRowMD5      string
 	lastRetainedIdx int
 	anyChanged      bool
@@ -35,66 +37,92 @@ type gemTrack struct {
 // apply, along with the names of overridden gems skipped because their final
 // /versions checksum did not match override.SourceMD5.
 func RewriteVersions(body []byte, overrides map[string]FilteredIndex) ([]byte, []string) {
-	if len(overrides) == 0 || len(body) == 0 {
-		return body, nil
-	}
-
-	bodyStart := compactIndexBodyStart(body)
-	tracks, seenOrder := scanVersionTracks(body[bodyStart:], overrides)
-	if len(tracks) == 0 {
-		return body, nil
-	}
-
-	skipped, anyRewrite := validateVersionTracks(tracks, seenOrder)
-	if !anyRewrite {
-		return body, skipped
-	}
-
-	return writeRewrittenVersions(body, bodyStart, tracks), skipped
+	var out bytes.Buffer
+	out.Grow(len(body))
+	// Neither reading from nor writing to memory fails.
+	skipped, _ := RewriteVersionsStream(func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(body)), nil
+	}, &out, overrides)
+	return out.Bytes(), skipped
 }
 
-func scanVersionTracks(data []byte, overrides map[string]FilteredIndex) (map[string]*gemTrack, []string) {
+// RewriteVersionsStream is RewriteVersions for a document too large to hold
+// in memory. It reads the document twice, opening it with open each time:
+// which line of a gem carries its checksum is only known at the end.
+func RewriteVersionsStream(open func() (io.ReadCloser, error), w io.Writer, overrides map[string]FilteredIndex) ([]string, error) {
 	tracks := make(map[string]*gemTrack, len(overrides))
 	seenOrder := make([]string, 0, len(overrides))
-
-	scanLines(data, func(lineIdx int, line, _ []byte) {
-		nameBytes, verBytes, md5Bytes, ok := parseVersionsLine(line)
-		if !ok {
-			return
+	// The header ends with the first "---" line. Without one there is none.
+	bodyStart := 0
+	err := readLines(open, func(lineIdx int, line, _ []byte) error {
+		if bodyStart == 0 && string(line) == "---" {
+			bodyStart = lineIdx + 1
+			clear(tracks)
+			seenOrder = seenOrder[:0]
+			return nil
 		}
-		ov, exists := overrides[string(nameBytes)]
-		if !exists {
-			return
-		}
-		name := string(nameBytes)
-		tr, tracked := tracks[name]
-		if !tracked {
-			tr = &gemTrack{
-				override:        ov,
-				lastLineIdx:     -1,
-				lastRetainedIdx: -1,
-			}
-			tracks[name] = tr
-			seenOrder = append(seenOrder, name)
-		}
-		tr.lastLineIdx = lineIdx
-		tr.lastRowMD5 = string(md5Bytes)
-
-		kept, dropped := filterVersions(verBytes, ov.Withheld)
-		if dropped {
-			tr.anyChanged = true
-		}
-		if len(kept) > 0 {
-			tr.lastRetainedIdx = lineIdx
-		}
+		seenOrder = trackVersionsLine(tracks, seenOrder, lineIdx, line, overrides)
+		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	skipped := validateVersionTracks(tracks, seenOrder)
 
-	return tracks, seenOrder
+	out := bufio.NewWriter(w)
+	err = readLines(open, func(lineIdx int, line, eol []byte) error {
+		if lineIdx >= bodyStart {
+			if nameBytes, verBytes, md5Bytes, ok := parseVersionsLine(line); ok {
+				tr := tracks[string(nameBytes)]
+				if tr != nil && !tr.skip && (tr.anyChanged || lineIdx == tr.lastRetainedIdx) {
+					return writeVersionLine(out, nameBytes, verBytes, md5Bytes, eol, tr, lineIdx)
+				}
+			}
+		}
+		_, _ = out.Write(line)
+		_, err := out.Write(eol)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return skipped, out.Flush()
 }
 
-func validateVersionTracks(tracks map[string]*gemTrack, seenOrder []string) ([]string, bool) {
+// trackVersionsLine notes line in the track of the gem it lists, when
+// overrides has one, and returns seenOrder with the gem added the first time.
+func trackVersionsLine(tracks map[string]*gemTrack, seenOrder []string, lineIdx int, line []byte, overrides map[string]FilteredIndex) []string {
+	nameBytes, verBytes, md5Bytes, ok := parseVersionsLine(line)
+	if !ok {
+		return seenOrder
+	}
+	ov, exists := overrides[string(nameBytes)]
+	if !exists {
+		return seenOrder
+	}
+	name := string(nameBytes)
+	tr, tracked := tracks[name]
+	if !tracked {
+		tr = &gemTrack{override: ov, lastRetainedIdx: -1}
+		tracks[name] = tr
+		seenOrder = append(seenOrder, name)
+	}
+	tr.lastRowMD5 = string(md5Bytes)
+
+	kept, dropped := filterVersions(verBytes, ov.Withheld)
+	if dropped {
+		tr.anyChanged = true
+	}
+	if len(kept) > 0 {
+		tr.lastRetainedIdx = lineIdx
+	}
+	return seenOrder
+}
+
+// validateVersionTracks marks the gems whose lines stay as they are, and
+// returns those left alone because their checksum isn't the override's.
+func validateVersionTracks(tracks map[string]*gemTrack, seenOrder []string) []string {
 	var skipped []string
-	anyRewrite := false
 	for _, name := range seenOrder {
 		tr := tracks[name]
 		if tr.override.SourceMD5 != "" && tr.lastRowMD5 != tr.override.SourceMD5 {
@@ -102,105 +130,70 @@ func validateVersionTracks(tracks map[string]*gemTrack, seenOrder []string) ([]s
 			skipped = append(skipped, name)
 			continue
 		}
-		if tr.anyChanged || (tr.lastRetainedIdx >= 0 && tr.lastRowMD5 != tr.override.MD5) {
-			anyRewrite = true
-		} else {
-			tr.skip = true
-		}
+		tr.skip = !tr.anyChanged && (tr.lastRetainedIdx < 0 || tr.lastRowMD5 == tr.override.MD5)
 	}
-	return skipped, anyRewrite
+	return skipped
 }
 
-func writeRewrittenVersions(body []byte, bodyStart int, tracks map[string]*gemTrack) []byte {
-	var out bytes.Buffer
-	out.Grow(len(body))
-	out.Write(body[:bodyStart])
-
-	scanLines(body[bodyStart:], func(lineIdx int, line, eol []byte) {
-		nameBytes, verBytes, md5Bytes, ok := parseVersionsLine(line)
-		if !ok {
-			out.Write(line)
-			out.Write(eol)
-			return
-		}
-		tr := tracks[string(nameBytes)]
-		if tr == nil || tr.skip || (!tr.anyChanged && lineIdx != tr.lastRetainedIdx) {
-			out.Write(line)
-			out.Write(eol)
-			return
-		}
-		writeVersionLine(&out, nameBytes, verBytes, md5Bytes, eol, tr, lineIdx)
-	})
-
-	return out.Bytes()
-}
-
-func writeVersionLine(out *bytes.Buffer, nameBytes, verBytes, md5Bytes, eol []byte, tr *gemTrack, lineIdx int) {
+// writeVersionLine writes a gem's line without its withheld versions, or
+// nothing when none are left. out keeps its first error.
+func writeVersionLine(out *bufio.Writer, nameBytes, verBytes, md5Bytes, eol []byte, tr *gemTrack, lineIdx int) error {
 	kept, _ := filterVersions(verBytes, tr.override.Withheld)
 	if len(kept) == 0 {
-		return
+		return nil
 	}
-	out.Write(nameBytes)
-	out.WriteByte(' ')
+	_, _ = out.Write(nameBytes)
+	_ = out.WriteByte(' ')
 	for i, v := range kept {
 		if i > 0 {
-			out.WriteByte(',')
+			_ = out.WriteByte(',')
 		}
-		out.Write(v)
+		_, _ = out.Write(v)
 	}
-	out.WriteByte(' ')
+	_ = out.WriteByte(' ')
 	if lineIdx == tr.lastRetainedIdx && tr.override.MD5 != "" {
-		out.WriteString(tr.override.MD5)
+		_, _ = out.WriteString(tr.override.MD5)
 	} else {
-		out.Write(md5Bytes)
+		_, _ = out.Write(md5Bytes)
 	}
-	out.Write(eol)
+	_, err := out.Write(eol)
+	return err
 }
 
-func compactIndexBodyStart(body []byte) int {
-	pos := 0
-	for pos < len(body) {
-		nl := bytes.IndexByte(body[pos:], '\n')
-		var line []byte
-		var next int
-		if nl < 0 {
-			line = body[pos:]
-			next = len(body)
-		} else {
-			line = body[pos : pos+nl]
-			next = pos + nl + 1
-		}
-		if bytes.Equal(bytes.TrimSuffix(line, []byte{'\r'}), []byte("---")) {
-			return next
-		}
-		pos = next
+// readLines calls fn with each line of the document open opens and its line
+// ending. Both are only valid until fn returns.
+func readLines(open func() (io.ReadCloser, error), fn func(lineIdx int, line, eol []byte) error) error {
+	in, err := open()
+	if err != nil {
+		return err
 	}
-	return 0
-}
-
-func scanLines(data []byte, fn func(lineIdx int, line, eol []byte)) {
-	pos := 0
-	lineIdx := 0
-	for pos < len(data) {
-		nl := bytes.IndexByte(data[pos:], '\n')
-		if nl < 0 {
-			line := data[pos:]
-			var eol []byte
-			if bytes.HasSuffix(line, []byte{'\r'}) {
-				line = line[:len(line)-1]
-				eol = data[len(data)-1:]
+	defer func() { _ = in.Close() }()
+	r := bufio.NewReader(in)
+	var long []byte
+	for lineIdx := 0; ; lineIdx++ {
+		full, err := r.ReadSlice('\n')
+		if errors.Is(err, bufio.ErrBufferFull) {
+			long = long[:0]
+			for errors.Is(err, bufio.ErrBufferFull) {
+				long = append(long, full...)
+				full, err = r.ReadSlice('\n')
 			}
-			fn(lineIdx, line, eol)
-			return
+			long = append(long, full...)
+			full = long
 		}
-		lineEnd := pos + nl
-		eolStart := lineEnd
-		if lineEnd > pos && data[lineEnd-1] == '\r' {
-			eolStart = lineEnd - 1
+		if err != nil && !errors.Is(err, io.EOF) {
+			return err
 		}
-		fn(lineIdx, data[pos:eolStart], data[eolStart:lineEnd+1])
-		pos = lineEnd + 1
-		lineIdx++
+		if len(full) > 0 {
+			line := bytes.TrimSuffix(full, []byte{'\n'})
+			line = bytes.TrimSuffix(line, []byte{'\r'})
+			if err := fn(lineIdx, line, full[len(line):]); err != nil {
+				return err
+			}
+		}
+		if err != nil {
+			return nil
+		}
 	}
 }
 

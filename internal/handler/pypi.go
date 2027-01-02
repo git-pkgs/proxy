@@ -140,7 +140,8 @@ func (h *PyPIHandler) handleSimplePackage(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	upstream := h.proxy.fetchMetadataDocument(r.Context(), "pypi", cacheKey, upstreamURL, accept, nil)
+	document := metadataDocument{ecosystem: "pypi", cacheKey: cacheKey, upstreamURL: upstreamURL, accept: accept}
+	upstream := h.proxy.fetchDocument(r.Context(), document)
 	if err := upstream.err; err != nil {
 		if errors.Is(err, ErrUpstreamNotFound) {
 			http.Error(w, "not found", http.StatusNotFound)
@@ -153,7 +154,6 @@ func (h *PyPIHandler) handleSimplePackage(w http.ResponseWriter, r *http.Request
 		http.Error(w, "upstream request failed", http.StatusBadGateway)
 		return
 	}
-	contentType := upstream.contentType
 
 	// When cooldown applies, fetch JSON metadata to get version timestamps
 	var filteredVersions map[string]bool
@@ -166,10 +166,10 @@ func (h *PyPIHandler) handleSimplePackage(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	isJSON := isJSONMediaType(contentType)
-	digest := variantDigest(upstream.digest, upstream.body, h.simpleRewriteVariant(name, contentType, filteredVersions)...)
-	rewritten, err := h.proxy.cachedRewrite(r.Context(), "pypi", h.proxyURL, cacheKey, upstream.body, digest, func(body []byte) ([]byte, []string, error) {
-		if isJSON {
+	rewritten, err := h.proxy.rewriteDocument(r.Context(), h.proxyURL, document, &upstream, func(contentType string) []string {
+		return h.simpleRewriteVariant(name, contentType, filteredVersions)
+	}, func(body []byte) ([]byte, []string, error) {
+		if isJSONMediaType(upstream.contentType) {
 			out, err := h.rewriteSimpleJSON(name, body, filteredVersions)
 			return out, nil, err
 		}
@@ -186,17 +186,14 @@ func (h *PyPIHandler) handleSimplePackage(w http.ResponseWriter, r *http.Request
 			return
 		}
 		h.proxy.Logger.Warn("failed to rewrite pypi simple json, proxying original", "error", err)
-		w.Header().Set(headerContentType, contentType)
 		ensureVaryAccept(w.Header())
-		markStale(w, upstream.stale)
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(upstream.body)
+		h.proxy.serveUnrewritten(w, r, document, &upstream, upstream.contentType)
 		return
 	}
 
 	ensureVaryAccept(w.Header())
 	markStale(w, upstream.stale)
-	serveRewrittenMetadataAs(w, r, rewritten, contentType)
+	serveRewrittenMetadataAs(w, r, rewritten, upstream.contentType)
 }
 
 // simpleRewriteVariant returns what a simple page rewrite depends on besides
@@ -521,7 +518,8 @@ func (h *PyPIHandler) proxyAndRewriteJSON(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	upstream := h.proxy.fetchMetadataDocument(r.Context(), "pypi", cacheKey, upstreamURL, contentTypeJSON, nil)
+	document := metadataDocument{ecosystem: "pypi", cacheKey: cacheKey, upstreamURL: upstreamURL, accept: contentTypeJSON}
+	upstream := h.proxy.fetchDocument(r.Context(), document)
 	if err := upstream.err; err != nil {
 		if errors.Is(err, ErrUpstreamNotFound) {
 			http.Error(w, "not found", http.StatusNotFound)
@@ -535,7 +533,7 @@ func (h *PyPIHandler) proxyAndRewriteJSON(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	rewritten, err := h.proxy.cachedRewrite(r.Context(), "pypi", h.proxyURL, cacheKey, upstream.body, upstream.digest, h.rewriteJSONMetadata)
+	rewritten, err := h.proxy.rewriteDocument(r.Context(), h.proxyURL, document, &upstream, nil, h.rewriteJSONMetadata)
 	if err != nil {
 		if r.Context().Err() != nil {
 			return // the client left while waiting on a shared rewrite
@@ -546,9 +544,7 @@ func (h *PyPIHandler) proxyAndRewriteJSON(w http.ResponseWriter, r *http.Request
 			return
 		}
 		h.proxy.Logger.Warn("failed to rewrite metadata, proxying original", "error", err)
-		markStale(w, upstream.stale)
-		w.Header().Set(headerContentType, "application/json")
-		_, _ = w.Write(upstream.body)
+		h.proxy.serveUnrewritten(w, r, document, &upstream, contentTypeJSON)
 		return
 	}
 
