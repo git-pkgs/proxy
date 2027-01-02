@@ -724,6 +724,22 @@ Replace your existing sources.list entries (on newer releases also
 sudo apt update
 ```
 
+On Debian 13 (trixie) and later the default sources use
+`mirror+file:///etc/apt/mirrors/debian.list`, so you can point those mirror
+lists at the proxy instead of editing the sources:
+
+```bash
+echo http://localhost:8080/debian > /etc/apt/mirrors/debian.list
+echo http://localhost:8080/debian/security > /etc/apt/mirrors/debian-security.list
+sudo apt update
+```
+
+`/debian/security` is only served when the security archive is configured as a
+named repository (`upstream.debian_repositories.security`); see
+[Debian archives](docs/configuration.md#debian-archives). `deb-src` works, but
+only the `Sources` indexes are cached: `.dsc` files and source tarballs under
+`pool/` are passed through to the upstream without caching.
+
 There is no proxy key to install. The proxy serves the upstream's signed
 `InRelease` and `Release` files unchanged, so APT verifies them with the
 upstream archive's own key from the distribution's keyring package:
